@@ -1,0 +1,135 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import pandas as pd
+
+from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
+from zalo_analyzer.core.services.dataframe import build_dataframe
+from zalo_analyzer.core.store.case_store import CaseStore, Query, attachments_from_meta, update_meta, write_case
+
+TS = 1_700_000_000_000
+
+
+def sample_result(n=60) -> ParseResult:
+    msgs = []
+    for i in range(n):
+        msgs.append(Message(
+            sender_id=1 + i % 3, conversation_id=100 + i % 4, receiver_id=1, timestamp_ms=None if i == 7 else TS + i * 60_000,
+            content=f"Xin chào số {i}" if i % 2 else f"Tạm biệt ĐỖ số {i}", local_path="/a/b.jpg" if i == 3 else "",
+            status="Đã bị xóa" if i in (5, 9) else ("Đã bị sửa/thu hồi" if i == 11 else ""),
+            note="giải thích" if i in (5, 9, 11) else "", binnet_detail="a=1" if i == 2 else "",
+            binnet_raw=b"\x00\x00\x00\x01\x00\x00\x00\x00" if i == 2 else None,
+            origin="WAL khung #3" if i in (5, 9, 11) else "", source_file="x/y.db"))
+    return ParseResult("android", Path("/img"), [Account(1, "Chủ máy")],
+                       {1: "Chủ máy", 2: "Nguyễn Văn Á", 3: "Bạn C", 100: "Nhóm A", 101: "Nhóm B"}, msgs, 4,
+                       [AttachmentSource("Pictures/Zalo", archive=Path("/i.zip"), archive_prefix="a/b")])
+
+
+class CaseStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "c.sqlite"
+        self.result = sample_result()
+        self.meta = write_case(self.path, self.result)
+        self.store = CaseStore(self.path)
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_meta_and_visible_columns(self):
+        m = self.store.meta()
+        self.assertEqual((m["message_count"], m["recovered_total"], m["recovered_deleted"], m["recovered_edited"],
+                          m["recovered_attr"]), (60, 3, 2, 1, 0))
+        self.assertEqual(m["accounts"], [{"id": 1, "name": "Chủ máy"}])
+        self.assertIn("status", m["visible"])
+        self.assertNotIn("metadata", m["visible"])           # cột rỗng bị ẩn
+        self.assertEqual(sum(r[2] for r in m["summary"]), 60)
+        att = attachments_from_meta(m)[0]
+        self.assertEqual((att.archive, att.archive_prefix), (Path("/i.zip"), "a/b"))
+
+    def test_page_matches_dataframe_builder(self):
+        """case DB phải cho kết quả giống hệt build_dataframe (so sánh toàn bộ)."""
+        for tz in (0, 7, 5.5):
+            expected = build_dataframe(self.result, tz)
+            got = self.store.to_dataframe(tz)
+            pd.testing.assert_frame_equal(got.astype(str), expected.astype(str), check_dtype=False)
+
+    def test_paging_and_count(self):
+        q = Query()
+        self.assertEqual(self.store.count(q, 7), 60)
+        p1 = self.store.page(q, 0, 25, 7)
+        p3 = self.store.page(q, 50, 25, 7)
+        self.assertEqual((len(p1), len(p3)), (25, 10))
+        self.assertEqual(p1[0][0], 1)
+        times = [r[1][1] for r in p1 if r[1][1]]
+        self.assertEqual(times, sorted(times))                # mặc định theo thời gian
+        self.assertEqual(self.store.page(q, 0, 100, 7)[-1][1][1], "")   # tin không có thời gian xếp cuối
+
+    def test_timezone_is_a_display_only_change(self):
+        a = self.store.page(Query(), 0, 1, 0)[0][1][1]
+        b = self.store.page(Query(), 0, 1, 7)[0][1][1]
+        self.assertEqual((a, b), ("2023-11-14 22:13:20", "2023-11-15 05:13:20"))
+
+    def test_search_is_case_insensitive_including_vietnamese(self):
+        count = lambda **kw: self.store.count(Query(**kw), 7)
+        self.assertEqual(count(text="đỗ", column="content"), 30)      # 'ĐỖ' viết hoa trong dữ liệu
+        self.assertEqual(count(text="nguyễn văn á", column="sender_name"), 20)
+        self.assertEqual(count(text="XIN CHÀO"), 30)                   # mọi cột
+        self.assertEqual(count(text="nhóm a"), 15)                    # tìm trong tên hội thoại
+        self.assertEqual(count(text="2023-11-15 05:13"), 1)            # tìm theo thời gian đang hiển thị (UTC+7)
+        self.assertEqual(count(text="2023-11-14 22:13", column="time"), 0)
+        self.assertEqual(count(text="x", column="content", status="*"), 3)
+        self.assertEqual(count(status="*"), 3)
+        self.assertEqual(count(status="Đã bị xóa"), 2)
+        self.assertEqual(count(status="Đã bị sửa/thu hồi"), 1)
+        self.assertEqual(count(status="Chỉ đổi thuộc tính"), 0)
+
+    def test_exact_jump_and_sort(self):
+        self.assertEqual(self.store.count(Query(text="101", column="conversation_id", exact=True), 7), 15)
+        rows = self.store.page(Query(sort_key="content", ascending=False), 0, 3, 7)
+        contents = [r[1][4] for r in rows]                         # cột Nội dung là cột thứ 4 trong dữ liệu hiển thị
+        self.assertEqual(contents, sorted(contents, key=str.lower, reverse=True))
+        asc = self.store.page(Query(sort_key="time", ascending=False), 0, 1, 7)
+        self.assertNotEqual(asc[0][1][1], "")                       # NULL vẫn xếp cuối khi sắp xếp giảm dần
+
+    def test_row_detail_and_rows(self):
+        row = self.store.row(6, 7)
+        self.assertEqual(row["STT"], "6")
+        self.assertEqual(row["Trạng thái"], "Đã bị xóa")
+        self.assertEqual(row["Giải thích phục hồi"], "giải thích")
+        self.assertIn("Cấu trúc TLV", self.store.row(3, 7)["BinNet gốc (cấu trúc và hex)"])   # id 3 = i 2
+        self.assertNotIn("BinNet gốc (cấu trúc và hex)", self.store.row(4, 7))
+        self.assertTrue(row["Thời gian (UTC+7)"])
+        self.assertEqual([r["STT"] for r in self.store.rows([3, 1, 2], 7)], ["1", "2", "3"])
+        self.assertEqual(self.store.row(9999, 7), {})
+
+    def test_update_meta_and_readonly(self):
+        update_meta(self.path, {"sha256": "abc"})
+        fresh = CaseStore(self.path)
+        self.assertEqual(fresh.meta()["sha256"], "abc")
+        with self.assertRaises(sqlite3.OperationalError):
+            fresh.con.execute("DELETE FROM messages")
+        fresh.close()
+
+    def test_rejects_non_case_file_and_bad_columns(self):
+        other = Path(self.tmp.name) / "other.sqlite"
+        sqlite3.connect(other).close()
+        with self.assertRaises(ValueError):
+            CaseStore(other).meta()
+        with self.assertRaises(ValueError):
+            self.store.count(Query(text="x", column="id; DROP TABLE messages"), 0)   # chống SQL injection
+
+    def test_empty_result(self):
+        path = Path(self.tmp.name) / "e.sqlite"
+        write_case(path, ParseResult("ios", Path("/x")))
+        s = CaseStore(path)
+        self.assertEqual((s.count(Query(), 0), s.page(Query(), 0, 10, 0)), (0, []))
+        self.assertEqual(len(s.to_dataframe(0)), 0)
+        s.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

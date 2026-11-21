@@ -1,0 +1,74 @@
+"""Hằng số dùng chung: tên bảng, tên file, đường dẫn tương đối, nhãn cột."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+APP_NAME = "Zalo Analyzer"
+APP_VERSION = "3.0.0"
+APP_AUTHOR = "K3n"
+
+# Thư mục gốc của project (hoặc thư mục chứa file .exe khi đóng gói bằng PyInstaller)
+if getattr(sys, "frozen", False):
+    PROJECT_ROOT = Path(sys.executable).resolve().parent
+else:
+    PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+FIREBASE_CONFIG_FILE = PROJECT_ROOT / "config" / "firebase_config.json"
+REPORT_TEMPLATE = PROJECT_ROOT / "Report.docx"
+THEME_DIRS = (PROJECT_ROOT / "themes", PROJECT_ROOT)
+
+# --------------------------------------------------------------------------- #
+# Đường dẫn nhận diện (so khớp trên đường dẫn đã chuẩn hóa: '/', chữ thường)
+# --------------------------------------------------------------------------- #
+ANDROID_ZALO_SUFFIXES = ("data/data/com.zing.zalo", "data/user/0/com.zing.zalo")
+ANDROID_DATABASES_DIR = "databases"
+ANDROID_MEDIA_SUFFIX = "pictures/zalo"
+ANDROID_MAIN_DB_NAME = "zalo"
+ANDROID_CONTACT_BIN_FILES = ("phone_contact_list_server_version.bin", "phonecontactlist.bin")
+
+IOS_FRONTBOARD_SUFFIX = "private/var/mobile/Library/FrontBoard"
+IOS_APP_STATE_DB = "applicationState.db"
+IOS_ZALO_BUNDLE_ID = "vn.com.vng.zingalo"
+IOS_CHAT_DBS_DIR = "chat_dbs"
+IOS_PROFILE_DB = "profile.sqlite"
+IOS_CHAT_DB = "chat.sqlite"
+IOS_CHATGROUP_DB = "chatgroup.sqlite"
+
+# --------------------------------------------------------------------------- #
+# Đọc database
+# --------------------------------------------------------------------------- #
+# True: sao chép DB (+ -wal/-shm) sang thư mục tạm rồi mới đọc -> không bao giờ
+# chạm vào file gốc và vẫn áp dụng được dữ liệu trong WAL.
+SNAPSHOT_DATABASES = True
+
+# --------------------------------------------------------------------------- #
+# Hiển thị
+# --------------------------------------------------------------------------- #
+DEFAULT_TZ_HOURS = 7.0  # Việt Nam. Có thể đổi trên giao diện; dữ liệu gốc luôn lưu UTC.
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+TABLE_FONT_SIZE = 9
+
+# Thứ tự cột = thứ tự hiển thị: các cột cần đọc nhất (thời gian, người gửi/nhận, nội dung) nằm bên trái
+COLUMN_LABELS = {
+    "time": "Thời gian",
+    "direction": "Chiều",
+    "status": "Trạng thái",
+    "sender_name": "Tên người gửi",
+    "receiver_name": "Tên người nhận",
+    "content": "Nội dung",
+    "attachment": "File đính kèm",
+    "note": "Giải thích phục hồi",
+    "conversation_name": "Tên hội thoại",
+    "sender_id": "ID người gửi",
+    "conversation_id": "ID hội thoại",
+    "local_path": "Đường dẫn",
+    "binnet": "Dữ liệu BinNet",
+    "metadata": "Metadata",
+    "origin": "Nguồn phục hồi",
+    "source": "Nguồn dữ liệu",
+}
+# ẩn nếu toàn bộ rỗng
+OPTIONAL_COLUMNS = ("direction", "status", "attachment", "note", "local_path", "binnet", "metadata", "origin")
+# Tham số kỹ thuật của BinNet không còn là cột của bảng; xem trong hộp thoại chi tiết (nhấp đúp dòng)
+BINNET_DETAIL_LABEL = "BinNet - tham số"

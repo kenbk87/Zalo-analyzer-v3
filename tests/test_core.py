@@ -1,0 +1,194 @@
+"""Test lõi bằng dữ liệu giả lập. Chạy: python -m unittest discover -s tests -v"""
+import json
+import plistlib
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from zalo_analyzer.core.parsers.binnet import BinNetError, binnet_to_dict, parse_binnet, render_binnet
+from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
+from zalo_analyzer.core.services.dataframe import build_dataframe
+from zalo_analyzer.core.timeutil import format_tz, parse_tz
+
+# Mẫu BinNet thật từ bytedata.txt (đã sửa "" -> ")
+SAMPLE = (b'\x00\x00\x00\x06\x00\x00\x00\x93\x00\x00\x00,\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00-\x00\x00\x00\x13'
+          b'recommened.calltime\x00\x00\x00.\x00\x00\x005{"calltype":0,"callback":1,"reason":-1,"duration":77}'
+          b'\x00\x00\x00/\x00\x00\x00\x101 ph\xc3\xbat 17 gi\xc3\xa2y\x00\x00\x000\x00\x00\x00\x0fhttps://zalo.me'
+          b'\x00\x00\x00\x0f\x00\x00\x00?\x00\x00\x00\xbf\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\xc0\x00\x00\x00\x02'
+          b'\x00\x00\x00\x00\x00\xc3\x00\x00\x00\x01\x00\x00\x00\x00\xc6\x00\x00\x00\x02\x00\x00\x00\x00\x00\xc7'
+          b'\x00\x00\x00\x02\xff\xff\x00\x00\x00\xca\x00\x00\x00\x04\x00\x00\x00\x00')
+TS = 1_700_000_000_000  # 2023-11-14 22:13:20 UTC
+
+
+def make_db(path: Path, ddl: list[str], inserts: list[tuple[str, tuple]] = ()):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path)
+    for s in ddl:
+        con.execute(s)
+    for sql, params in inserts:
+        con.execute(sql, params)
+    con.commit()
+    con.close()
+
+
+class BinNetTests(unittest.TestCase):
+    def test_sample_structure(self):
+        secs = parse_binnet(SAMPLE)
+        self.assertEqual([s.section_id for s in secs], [6, 15])
+        d = binnet_to_dict(SAMPLE)
+        self.assertEqual(d[6][0x2d], "recommened.calltime")
+        self.assertEqual(json.loads(d[6][0x2e])["duration"], 77)
+        self.assertEqual(d[6][0x30], "https://zalo.me")
+        self.assertIn("1 phút 17 giây", render_binnet(SAMPLE))
+
+    def test_truncated_falls_back(self):
+        with self.assertRaises(BinNetError):
+            parse_binnet(SAMPLE[:50])
+        self.assertTrue(render_binnet(SAMPLE[:50]))  # fallback ASCII, không ném lỗi
+
+    def test_empty(self):
+        self.assertEqual(render_binnet(None), "")
+        self.assertEqual(render_binnet(b""), "")
+
+
+class TimeTests(unittest.TestCase):
+    def test_roundtrip(self):
+        for h in (0, 7, -5, 5.5):
+            self.assertEqual(parse_tz(format_tz(h)), h)
+        with self.assertRaises(ValueError):
+            parse_tz("GMT+7")
+
+
+class AndroidTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.zalo = self.root / "data" / "data" / "com.zing.zalo"
+        self.dbdir = self.zalo / "databases"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _contacts(self):
+        make_db(self.dbdir / "zalo", [
+            "CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT)",
+            "CREATE TABLE chat_content (senderUid TEXT, senderName TEXT, message TEXT, ownerId TEXT,"
+            " timestamp INTEGER, localpath TEXT, currentUserUid TEXT)",
+            "CREATE TABLE contact_profile_zalo (uid TEXT, dpn TEXT)",
+            "CREATE TABLE group_info_v6 (id TEXT, name TEXT)",
+        ], [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy')", ()),
+            ("INSERT INTO contact_profile_5 VALUES ('222','Bạn A')", ()),
+            ("INSERT INTO group_info_v6 VALUES ('900','Nhóm X')", ())])
+        (self.dbdir / "phonecontactlist.bin").write_text(
+            json.dumps([{"zaloUid": 333, "displayName": "Bạn B"}]), encoding="utf-8")
+
+    def test_per_conversation(self):
+        self._contacts()
+        ddl = ["CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"]
+        make_db(self.dbdir / "111" / "222.db", ddl, [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'xin chào', '', ?)", (TS, SAMPLE)),
+            ("INSERT INTO ChatContent VALUES (111, ?, '0912345678', '/a.jpg', NULL)", (TS + 1000,))])
+        make_db(self.dbdir / "111" / "group_900.db", ddl, [
+            ("INSERT INTO ChatContent VALUES (333, ?, 'chào nhóm', '', NULL)", (TS + 2000,))])
+        (self.zalo.parent.parent.parent / "sdcard" / "media" / "Pictures" / "Zalo").mkdir(parents=True)
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.platform, "android")
+        self.assertEqual([a.id for a in result.accounts], [111])
+        self.assertEqual(result.conversation_count, 2)
+        self.assertEqual(len(result.messages), 3)
+        self.assertEqual(len(result.attachments), 1)
+
+        df = build_dataframe(result, 7)
+        self.assertIn("Thời gian (UTC+7)", df.columns)
+        row = df.iloc[0]
+        self.assertEqual(row["Thời gian (UTC+7)"], "2023-11-15 05:13:20")  # 22:13:20 UTC + 7h
+        self.assertEqual(row["Tên người gửi"], "Bạn A")
+        self.assertEqual(row["Tên người nhận"], "Chủ máy")      # đối tác gửi -> chủ máy nhận
+        self.assertEqual(df.iloc[1]["Tên người nhận"], "Bạn A")  # chủ máy gửi -> đối tác nhận
+        self.assertEqual(df.iloc[2]["Tên hội thoại"], "Nhóm X")
+        self.assertIn("Dữ liệu BinNet", df.columns)
+        self.assertEqual(build_dataframe(result, 0).iloc[0]["Thời gian (UTC)"], "2023-11-14 22:13:20")
+
+    def test_single_db_variant(self):
+        self._contacts()
+        # tạo lại DB 'zalo' với schema cũ (xóa file cũ trước)
+        (self.dbdir / "zalo").unlink()
+        make_db(self.dbdir / "zalo", [
+            "CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT)",
+            "CREATE TABLE chat_content (senderUid TEXT, senderName TEXT, message TEXT, ownerId TEXT,"
+            " timestamp INTEGER, localpath TEXT, currentUserUid TEXT)",
+        ], [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy')", ()),
+            ("INSERT INTO contact_profile_5 VALUES ('222','Bạn A')", ()),
+            ("INSERT INTO chat_content VALUES ('222','Bạn A','hi','222',?, '', '111')", (TS,)),
+            ("INSERT INTO chat_content VALUES ('111','Chủ máy','hello','group_900',?, '', '111')", (TS + 1,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual(len(result.messages), 2)
+        df = build_dataframe(result, 0)
+        self.assertEqual(df.iloc[0]["Tên người nhận"], "Chủ máy")
+        self.assertEqual(df.iloc[1]["ID hội thoại"], "900")
+
+    def test_original_db_not_modified(self):
+        self._contacts()
+        before = (self.dbdir / "zalo").read_bytes()
+        AnalysisService().run(self.root)
+        self.assertEqual(before, (self.dbdir / "zalo").read_bytes())
+
+    def test_unknown_image(self):
+        with self.assertRaises(PlatformNotFoundError):
+            AnalysisService().run(self.root)
+
+
+class IOSTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.app = self.root / "private/var/mobile/Containers/Data/Application/UUID-1"
+        fb = self.root / "private/var/mobile/Library/FrontBoard"
+        blob = plistlib.dumps({"bundleIdentifier": "vn.com.vng.zingalo", "bundlePath": "/x",
+                               "sandboxPath": "/private/var/mobile/Containers/Data/Application/UUID-1"},
+                              fmt=plistlib.FMT_BINARY)
+        make_db(fb / "applicationState.db", [
+            "CREATE TABLE application_identifier_tab (id INTEGER, application_identifier TEXT)",
+            "CREATE TABLE kvs (application_identifier INTEGER, key INTEGER, value BLOB)",
+        ], [("INSERT INTO application_identifier_tab VALUES (5, 'vn.com.vng.zingalo')", ()),
+            ("INSERT INTO kvs VALUES (5, 1, ?)", (blob,))])
+        make_db(self.app / "Documents/profile.sqlite", [
+            "CREATE TABLE BuddyEntity (zaloid INTEGER, displayname TEXT)",
+            "CREATE TABLE ExtFriendRequestEntity (zaloid INTEGER, displayname TEXT)",
+            "CREATE TABLE ProfileEntity (userid INTEGER, displayname TEXT)",
+        ], [("INSERT INTO BuddyEntity VALUES (222, 'Bạn A')", ()),
+            ("INSERT INTO ProfileEntity VALUES (111, 'Chủ máy')", ())])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_chat_dbs_variant(self):
+        make_db(self.app / "Documents/chat_dbs/111/222.db", [
+            "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
+            [("INSERT INTO ChatContent VALUES (222, ?, 'iOS hi', '', NULL)", (TS,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.platform, "ios")
+        self.assertEqual([a.id for a in result.accounts], [111])
+        self.assertEqual(build_dataframe(result, 0).iloc[0]["Tên người nhận"], "Chủ máy")
+
+    def test_chat_sqlite_variant(self):
+        make_db(self.app / "Documents/chat.sqlite", [
+            "CREATE TABLE ChatEntity (userid INTEGER, fuid INTEGER, tuid INTEGER, message TEXT, ts INTEGER, metadata BLOB)"],
+            [("INSERT INTO ChatEntity VALUES (111, 222, 111, 'a', ?, NULL)", (TS,)),
+             ("INSERT INTO ChatEntity VALUES (111, 111, 222, 'b', ?, NULL)", (TS + 1,))])
+        make_db(self.app / "Documents/chatgroup.sqlite", [
+            "CREATE TABLE ChatGroupEntity (fuid INTEGER, tuid INTEGER, message TEXT, ts INTEGER, metadata BLOB)",
+            "CREATE TABLE GroupEntity (groupid INTEGER, name TEXT)"],
+            [("INSERT INTO ChatGroupEntity VALUES (222, 900, 'g', ?, NULL)", (TS + 2,)),
+             ("INSERT INTO GroupEntity VALUES (900, 'Nhóm X')", ())])
+        result = AnalysisService().run(self.root)
+        self.assertEqual(len(result.messages), 3)
+        self.assertEqual(result.conversation_count, 2)
+        df = build_dataframe(result, 0)
+        self.assertEqual(df.iloc[2]["Tên hội thoại"], "Nhóm X")
+
+
+if __name__ == "__main__":
+    unittest.main()

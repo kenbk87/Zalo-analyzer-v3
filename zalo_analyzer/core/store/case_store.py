@@ -1,0 +1,316 @@
+"""Cơ sở dữ liệu kết quả (case DB) - SQLite.
+
+Tiến trình phân tích ghi toàn bộ tin nhắn vào đây; giao diện chỉ đọc từng TRANG bằng SQL. Nhờ vậy:
+  * giao diện không phải giữ/nhận hàng triệu đối tượng Python (không treo, ít RAM),
+  * lọc / sắp xếp / phân trang do SQLite thực hiện (nhả GIL khi chạy),
+  * đổi múi giờ chỉ là định dạng lại một trang (thời gian lưu dạng mili-giây UTC),
+  * kết quả được lưu lại, có thể mở lại mà không cần phân tích lại.
+Các cột *_l là bản chữ thường của cột văn bản để tìm kiếm không phân biệt hoa/thường (kể cả tiếng Việt).
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from zalo_analyzer.config.constants import APP_NAME, APP_VERSION, BINNET_DETAIL_LABEL, COLUMN_LABELS, OPTIONAL_COLUMNS
+from zalo_analyzer.core.models import AttachmentSource, ParseResult
+from zalo_analyzer.core.parsers.binnet import dump_binnet
+from zalo_analyzer.core.recovery.labels import STATUS_DELETED, STATUS_EDITED, STATUS_ATTR
+from zalo_analyzer.core.services.attachments import direction_of, resolve_attachment
+from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
+from zalo_analyzer.core.services.dataframe import format_times, time_label
+
+KEYS = list(COLUMN_LABELS)                       # thứ tự hiển thị
+TEXT_KEYS = [k for k in KEYS if k != "time"]
+SHADOW = {"sender_name": "sender_name_l", "receiver_name": "receiver_name_l",
+          "conversation_name": "conversation_name_l", "content": "content_l"}
+SORTABLE = set(KEYS) | {"id"}
+BATCH = 20_000
+SUMMARY_LIMIT = 5000
+
+_COLUMNS = ["id", "ts", "direction", "status", "note", "sender_name", "receiver_name", "content", "attachment",
+            "attachment_ref", "conversation_name", "sender_id", "conversation_id", "local_path", "binnet",
+            "binnet_detail", "binnet_raw", "metadata", "origin", "source",
+            "sender_name_l", "receiver_name_l", "conversation_name_l", "content_l"]
+_DDL = """
+CREATE TABLE messages (
+  id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, status TEXT, note TEXT, sender_name TEXT, receiver_name TEXT,
+  content TEXT, attachment TEXT, attachment_ref TEXT, conversation_name TEXT, sender_id TEXT, conversation_id TEXT,
+  local_path TEXT, binnet TEXT, binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT,
+  sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+"""
+_INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
+_OPTIONAL_ATTR = {"status": "status", "note": "note", "local_path": "local_path", "binnet": "binnet",
+                  "metadata": "metadata", "origin": "origin"}
+
+
+@dataclass(frozen=True)
+class Query:
+    text: str = ""
+    column: str | None = None        # khóa cột (vd. 'content'); None = mọi cột
+    exact: bool = False
+    status: str | None = None        # None = mọi tin; '*' = mọi tin phục hồi; hoặc đúng một trạng thái
+    sort_key: str | None = None      # None = thứ tự thời gian (cột id)
+    ascending: bool = True
+
+    def filter_key(self) -> tuple:
+        return (self.text.strip(), self.column, self.exact, self.status)
+
+
+# ===================================================================== ghi
+def write_case(path: str | Path, result: ParseResult, reporter: Reporter = NULL_REPORTER,
+               extra_meta: dict | None = None) -> dict:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        Path(str(path) + suffix).unlink(missing_ok=True)
+
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA journal_mode=OFF")
+    con.execute("PRAGMA synchronous=OFF")
+    con.executescript(_DDL)
+    contacts = result.contacts
+
+    def name(i):
+        return contacts.get(i, "") if i is not None else ""
+
+    def sid(i):
+        return "" if i is None else str(i)
+
+    ordered = sorted(result.messages, key=lambda m: (m.timestamp_ms is None, m.timestamp_ms or 0))
+    flags = dict.fromkeys(OPTIONAL_COLUMNS, False)
+    have_sources, files = bool(result.attachments), result.attachment_files
+    att_total = att_found = 0
+    batch, total = [], max(len(ordered), 1)
+    for i, m in enumerate(ordered, 1):
+        sn, rn, cn = name(m.sender_id), name(m.receiver_id), name(m.conversation_id)
+        for key, attr in _OPTIONAL_ATTR.items():
+            if not flags[key] and getattr(m, attr):
+                flags[key] = True
+        direction = direction_of(m)
+        attachment, ref = resolve_attachment(m.local_path, files, have_sources)
+        if direction:
+            flags["direction"] = True
+        if attachment:
+            flags["attachment"] = True
+            att_total += 1
+            att_found += ref is not None
+        batch.append((i, m.timestamp_ms, direction, m.status, m.note, sn, rn, m.content, attachment, ref, cn,
+                      sid(m.sender_id), sid(m.conversation_id), m.local_path, m.binnet, m.binnet_detail, m.binnet_raw,
+                      m.metadata, m.origin, m.source_file, sn.lower(), rn.lower(), cn.lower(), m.content.lower()))
+        if len(batch) >= BATCH:
+            con.executemany(_INSERT, batch)
+            batch.clear()
+            reporter.progress(round(i / total * 100, 2))
+    if batch:
+        con.executemany(_INSERT, batch)
+    con.execute("CREATE INDEX idx_conv ON messages(conversation_id)")
+
+    summary = [list(r) for r in con.execute(
+        "SELECT conversation_id, conversation_name, COUNT(*), MIN(ts), MAX(ts) FROM messages "
+        "GROUP BY conversation_id, conversation_name ORDER BY COUNT(*) DESC LIMIT ?", (SUMMARY_LIMIT,))]
+    first, last = con.execute("SELECT MIN(ts), MAX(ts) FROM messages").fetchone()
+    by_status = dict(con.execute("SELECT status, COUNT(*) FROM messages WHERE status != '' GROUP BY status"))
+
+    meta = {
+        "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
+        "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "platform": result.platform, "source_dir": str(result.source_dir),
+        "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
+        "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
+        "message_count": len(ordered), "recovered_total": sum(by_status.values()),
+        "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
+        "recovered_attr": by_status.get(STATUS_ATTR, 0),
+        "attachment_total": att_total, "attachment_found": att_found,
+        "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
+        "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,
+                         "archive": str(a.archive) if a.archive else None, "archive_prefix": a.archive_prefix}
+                        for a in result.attachments],
+        "summary": summary, "first_ts": first, "last_ts": last, "warnings": result.warnings,
+    }
+    meta.update(extra_meta or {})
+    con.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in meta.items()])
+    con.commit()
+    con.close()
+    return meta
+
+
+def update_meta(path: str | Path, values: dict) -> None:
+    con = sqlite3.connect(path)
+    con.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)",
+                    [(k, json.dumps(v, ensure_ascii=False)) for k, v in values.items()])
+    con.commit()
+    con.close()
+
+
+def attachments_from_meta(meta: dict) -> list[AttachmentSource]:
+    return [AttachmentSource(a["label"], Path(a["path"]) if a.get("path") else None,
+                             Path(a["archive"]) if a.get("archive") else None, a.get("archive_prefix"))
+            for a in meta.get("attachments", [])]
+
+
+# ===================================================================== đọc
+class CaseStore:
+    """Kết nối chỉ-đọc. Mỗi luồng dùng một CaseStore riêng (sqlite3 không chia sẻ kết nối giữa các luồng)."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
+        self._meta: dict | None = None
+
+    def close(self) -> None:
+        self.con.close()
+
+    # -- metadata -------------------------------------------------------------------
+    def meta(self) -> dict:
+        if self._meta is None:
+            try:
+                rows = self.con.execute("SELECT key, value FROM meta").fetchall()
+            except sqlite3.Error as exc:
+                raise ValueError(f"Không phải file kết quả của {APP_NAME}: {exc}") from exc
+            self._meta = {k: json.loads(v) for k, v in rows}
+        return self._meta
+
+    def visible_keys(self) -> list[str]:
+        vis = self.meta().get("visible", KEYS)
+        return [k for k in KEYS if k in vis]
+
+    def labels(self, tz_hours: float) -> list[str]:
+        return [time_label(tz_hours) if k == "time" else COLUMN_LABELS[k] for k in self.visible_keys()]
+
+    # -- truy vấn ---------------------------------------------------------------------
+    def _where(self, q: Query, tz_hours: float) -> tuple[str, list]:
+        clauses, params = [], []
+        text = q.text.strip()
+        if text:
+            if q.column is not None and q.column not in KEYS:
+                raise ValueError(f"Cột không hợp lệ: {q.column}")
+            if q.exact and q.column:
+                clauses.append(f"{q.column} = ?")
+                params.append(text)
+            else:
+                needle = text.lower()
+                keys = [q.column] if q.column else ["time"] + [k for k in TEXT_KEYS if k in self.visible_keys()]
+                parts = []
+                for k in keys:
+                    if k == "time":
+                        expr = "strftime('%Y-%m-%d %H:%M:%S', ts / 1000 + ?, 'unixepoch')"
+                        params.append(int(round(tz_hours * 3600)))
+                    else:
+                        expr = SHADOW.get(k) or f"lower({k})"
+                    parts.append(f"instr({expr}, ?) > 0")
+                    params.append(needle)
+                clauses.append("(" + " OR ".join(parts) + ")")
+        if q.status == "*":
+            clauses.append("status != ''")
+        elif q.status:
+            clauses.append("status = ?")
+            params.append(q.status)
+        return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
+
+    @staticmethod
+    def _order(q: Query) -> str:
+        key = q.sort_key or "id"
+        if key not in SORTABLE:
+            raise ValueError(f"Không thể sắp xếp theo {key}")
+        d = "ASC" if q.ascending else "DESC"
+        if key == "id":
+            return f" ORDER BY id {d}"
+        if key == "time":
+            return f" ORDER BY ts IS NULL, ts {d}, id"
+        return f" ORDER BY {key} COLLATE NOCASE {d}, id"
+
+    def count(self, q: Query, tz_hours: float) -> int:
+        if not q.filter_key()[0] and not q.status:
+            return int(self.meta()["message_count"])
+        where, params = self._where(q, tz_hours)
+        return self.con.execute(f"SELECT COUNT(*) FROM messages{where}", params).fetchone()[0]
+
+    def _select_cols(self) -> list[str]:
+        return ["id", "ts"] + [k for k in self.visible_keys() if k != "time"]
+
+    def _display(self, rows: list[tuple], tz_hours: float) -> list[tuple[int, tuple[str, ...]]]:
+        if not rows:
+            return []
+        times = format_times(np.array([np.nan if r[1] is None else r[1] for r in rows], dtype="float64"), tz_hours)
+        keys = self.visible_keys()
+        out = []
+        for r, t in zip(rows, times):
+            vals = iter(r[2:])
+            out.append((r[0], (str(r[0]), *[t if k == "time" else _s(next(vals)) for k in keys])))
+        return out
+
+    def page(self, q: Query, offset: int, limit: int, tz_hours: float) -> list[tuple[int, tuple[str, ...]]]:
+        where, params = self._where(q, tz_hours)
+        sql = f"SELECT {', '.join(self._select_cols())} FROM messages{where}{self._order(q)} LIMIT ? OFFSET ?"
+        return self._display(self.con.execute(sql, [*params, limit, offset]).fetchall(), tz_hours)
+
+    def rows(self, ids: list[int], tz_hours: float) -> list[dict[str, str]]:
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        sql = f"SELECT {', '.join(self._select_cols())} FROM messages WHERE id IN ({marks}) ORDER BY id"
+        labels = ["STT", *self.labels(tz_hours)]
+        return [dict(zip(labels, vals)) for _id, vals in self._display(self.con.execute(sql, ids).fetchall(), tz_hours)]
+
+    def row(self, row_id: int, tz_hours: float) -> dict[str, str]:
+        """Một dòng đầy đủ, kèm các thông tin chỉ hiện ở hộp thoại chi tiết: tham số BinNet, vị trí file đính kèm
+        trong ảnh, cấu trúc TLV + hex của BinNet gốc."""
+        found = self.rows([row_id], tz_hours)
+        if not found:
+            return {}
+        row = found[0]
+        raw, detail, ref = self.con.execute(
+            "SELECT binnet_raw, binnet_detail, attachment_ref FROM messages WHERE id = ?", (row_id,)).fetchone()
+        if detail:
+            row[BINNET_DETAIL_LABEL] = detail
+        if ref:
+            idx, rel = ref.split("\t", 1)
+            label = self.meta()["attachments"][int(idx)]["label"]
+            row["File đính kèm - vị trí trong ảnh"] = f"{label}/{rel}"
+        if raw:
+            row["BinNet gốc (cấu trúc và hex)"] = dump_binnet(raw)
+        return row
+
+    def attachment_ref(self, row_id: int) -> tuple[int, str] | None:
+        """(chỉ số nguồn đính kèm, đường dẫn tương đối) nếu file có trong ảnh."""
+        r = self.con.execute("SELECT attachment_ref FROM messages WHERE id = ?", (row_id,)).fetchone()
+        if not r or not r[0]:
+            return None
+        idx, rel = r[0].split("\t", 1)
+        return int(idx), rel
+
+    def attachment_links(self) -> list[str | None]:
+        """Theo thứ tự id: đường dẫn tương đối tới file trong thư mục xuất (Attachments/<nhãn>/<đường dẫn>)."""
+        labels = [a["label"] for a in self.meta().get("attachments", [])]
+        out: list[str | None] = []
+        for (ref,) in self.con.execute("SELECT attachment_ref FROM messages ORDER BY id"):
+            if ref:
+                idx, rel = ref.split("\t", 1)
+                out.append(f"Attachments/{labels[int(idx)]}/{rel}")
+            else:
+                out.append(None)
+        return out
+
+    # -- xuất toàn bộ ----------------------------------------------------------------------
+    def to_dataframe(self, tz_hours: float) -> pd.DataFrame:
+        keys = self.visible_keys()
+        cols = ["id", "ts"] + [k for k in keys if k != "time"]
+        df = pd.read_sql_query(f"SELECT {', '.join(cols)} FROM messages ORDER BY id", self.con)
+        out = pd.DataFrame(index=pd.RangeIndex(1, len(df) + 1, name="STT"))
+        ts = df["ts"].to_numpy(dtype="float64", na_value=np.nan) if hasattr(df["ts"], "to_numpy") else df["ts"]
+        for k in keys:
+            label = time_label(tz_hours) if k == "time" else COLUMN_LABELS[k]
+            out[label] = format_times(ts, tz_hours) if k == "time" else df[k].fillna("").to_numpy(dtype=object)
+        return out
+
+
+def _s(v) -> str:
+    return "" if v is None else str(v)

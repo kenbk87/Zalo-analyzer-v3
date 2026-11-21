@@ -1,0 +1,507 @@
+"""Giao diện chính. Chỉ chứa widget; mọi xử lý nghiệp vụ nằm ở controller/core."""
+from __future__ import annotations
+
+import numbers
+import os
+import tkinter as tk
+import webbrowser
+from pathlib import Path
+from tkinter import filedialog as fd
+from tkinter import messagebox as ms
+from tkinter import scrolledtext, ttk
+
+from zalo_analyzer.app.controller import AppController
+from zalo_analyzer.app.settings import load_settings, save_settings
+from zalo_analyzer.app.theme import bar_colors, current_engine, load_themes, theme_report, use_theme
+from zalo_analyzer.app.widgets import ConversationSidebar, PercentBar, ResultTable, RowDetailDialog
+from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, REPORT_TEMPLATE
+from zalo_analyzer.core.timeutil import TZ_CHOICES, format_ms, parse_tz
+from zalo_analyzer.core.services.summary import SUMMARY_COLUMNS
+from zalo_analyzer.core.store.case_store import Query
+
+try:  # tùy chọn: pip install tkinter-tooltip
+    from tktooltip import ToolTip
+except ImportError:  # pragma: no cover
+    ToolTip = None
+
+ARCHIVE_TYPES = [("Ảnh nén", "*.zip *.tar *.gz *.tgz"), ("Tất cả", "*.*")]
+
+
+class MainView(ttk.Frame):
+    def __init__(self, master: tk.Tk):
+        super().__init__(master)
+        self.master = master
+        self.style = ttk.Style(master)
+        self.settings = load_settings()
+        self.last_export_dir: str | None = self.settings.get("last_export_dir") or None
+        self._analyze_widgets: list[ttk.Widget] = []
+        self._last_meta: dict | None = None
+        # Style 'Switch' chỉ có trong theme Forest; thiếu theme thì dùng Checkbutton thường
+        self._switch = {"style": "Switch"} if "forest-dark" in self.style.theme_names() else {}
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(2, weight=1)
+        self._build_menu()
+        self._build_header()
+        self._build_source()
+        self._build_tabs()
+        self._build_actions()
+        self._build_status()
+
+        self.controller = AppController(self)
+        self._apply_settings()
+        self._bind_keys()
+        master.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(100, self._poll)
+        self.append_logs([f"Giao diện: {current_engine()}", *theme_report().splitlines()[1:]])
+
+    # ================================================================ dựng giao diện
+    def _build_menu(self) -> None:
+        bar = tk.Menu(self.master)
+        file_menu = tk.Menu(bar, tearoff=False)
+        file_menu.add_command(label="Mở file ảnh...", accelerator="Ctrl+O", command=self._pick_archive)
+        file_menu.add_command(label="Mở thư mục ảnh đã giải nén...", command=self._pick_folder)
+        file_menu.add_command(label="Mở kết quả đã lưu (.sqlite)...", command=self._pick_case)
+        file_menu.add_separator()
+        file_menu.add_command(label="Xuất dữ liệu...", accelerator="Ctrl+E", command=self._on_export)
+        file_menu.add_command(label="Tạo báo cáo...", command=self._on_report)
+        file_menu.add_separator()
+        file_menu.add_command(label="Thoát", command=self._on_close)
+        bar.add_cascade(label="Tệp", menu=file_menu)
+
+        view_menu = tk.Menu(bar, tearoff=False)
+        self.dark_var = tk.BooleanVar(value=True)
+        view_menu.add_checkbutton(label="Giao diện tối", variable=self.dark_var, command=self._on_theme)
+        view_menu.add_command(label="Tìm trong kết quả", accelerator="Ctrl+F", command=self._focus_search)
+        bar.add_cascade(label="Xem", menu=view_menu)
+
+        help_menu = tk.Menu(bar, tearoff=False)
+        help_menu.add_command(label="Chẩn đoán giao diện (theme)...", command=self._theme_diagnostics)
+        help_menu.add_command(label="Chọn thư mục theme (.tcl)...", command=self._pick_theme_dir)
+        help_menu.add_separator()
+        help_menu.add_command(label="Giới thiệu", command=self._about)
+        bar.add_cascade(label="Trợ giúp", menu=help_menu)
+        self.master.config(menu=bar)
+
+    def _build_header(self) -> None:
+        header = ttk.Frame(self, padding=(12, 10, 12, 4))
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(header, text="Phân tích dữ liệu ứng dụng Zalo từ ảnh thiết bị di động",
+                  style="Muted.TLabel").grid(row=1, column=0, sticky="w")
+        right = ttk.Frame(header)
+        right.grid(row=0, column=1, rowspan=2, sticky="e")
+        ttk.Label(right, text="Múi giờ hiển thị:").pack(side="left", padx=(0, 6))
+        self.tz_var = tk.StringVar(value="UTC+7")
+        tz = ttk.Combobox(right, textvariable=self.tz_var, values=TZ_CHOICES, width=9, state="readonly")
+        tz.pack(side="left", padx=(0, 16))
+        tz.bind("<<ComboboxSelected>>", self._on_tz_change)
+        ttk.Checkbutton(right, text="Giao diện tối", variable=self.dark_var, command=self._on_theme,
+                        **self._switch).pack(side="left")
+
+    def _build_source(self) -> None:
+        wrap = ttk.Frame(self)
+        wrap.grid(row=1, column=0, sticky="ew", padx=12, pady=(6, 2))
+        wrap.columnconfigure(1, weight=1)
+        self.source_toggle = ttk.Button(wrap, text="▾ Nguồn dữ liệu", command=self._toggle_source)
+        self.source_toggle.grid(row=0, column=0, sticky="w")
+        self.source_summary = tk.StringVar(value="")
+        ttk.Label(wrap, textvariable=self.source_summary, style="Muted.TLabel").grid(row=0, column=1, sticky="w", padx=10)
+
+        box = ttk.LabelFrame(wrap, text="Nguồn dữ liệu", padding=(10, 6))
+        box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.source_box = box
+        self._source_collapsed = False
+        box.columnconfigure(1, weight=1)
+        self.source_var, self.workdir_var = tk.StringVar(), tk.StringVar()
+
+        ttk.Label(box, text="Ảnh / thư mục:").grid(row=0, column=0, sticky="e", padx=(0, 6))
+        ttk.Entry(box, textvariable=self.source_var).grid(row=0, column=1, sticky="ew", pady=3)
+        b1 = ttk.Button(box, text="Chọn file ảnh...", command=self._pick_archive)
+        b1.grid(row=0, column=2, padx=(8, 0))
+        b2 = ttk.Button(box, text="Chọn thư mục...", command=self._pick_folder)
+        b2.grid(row=0, column=3, padx=(6, 0))
+
+        ttk.Label(box, text="Thư mục làm việc:").grid(row=1, column=0, sticky="e", padx=(0, 6))
+        ttk.Entry(box, textvariable=self.workdir_var).grid(row=1, column=1, sticky="ew", pady=3)
+        b3 = ttk.Button(box, text="Chọn...", command=self._pick_workdir)
+        b3.grid(row=1, column=2, padx=(8, 0))
+
+        self.full_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(box, text="Giải nén toàn bộ ảnh (chậm, tốn dung lượng)",
+                        variable=self.full_var).grid(row=2, column=1, sticky="w")
+        self.recover_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(box, text="Phục hồi tin nhắn đã xóa/đã sửa (phân tích file WAL và vùng trống của DB)",
+                        variable=self.recover_var).grid(row=3, column=1, columnspan=3, sticky="w")
+        ttk.Label(box, text="File .zip/.tar/.tar.gz: chỉ trích xuất các file cần thiết. "
+                            "Thư mục đã giải nén: phân tích trực tiếp.",
+                  style="Muted.TLabel").grid(row=4, column=1, columnspan=3, sticky="w")
+
+        self.btn_analyze = ttk.Button(box, text="Phân tích", style="Accent.TButton", command=self._on_analyze)
+        self.btn_analyze.grid(row=1, column=3, rowspan=3, padx=(6, 0), sticky="ns")
+        self._analyze_widgets += [b1, b2, b3, self.btn_analyze]
+
+    def _toggle_source(self) -> None:
+        self._set_source_collapsed(not self._source_collapsed)
+
+    def _set_source_collapsed(self, collapsed: bool, summary: str = "") -> None:
+        """Thu gọn khung nguồn sau khi phân tích xong để bảng dữ liệu có nhiều chỗ hơn."""
+        self._source_collapsed = collapsed
+        if collapsed:
+            self.source_box.grid_remove()
+            self.source_toggle.config(text="▸ Nguồn dữ liệu")
+            self.source_summary.set(summary or self.source_summary.get())
+        else:
+            self.source_box.grid()
+            self.source_toggle.config(text="▾ Nguồn dữ liệu")
+            self.source_summary.set("")
+
+    def _build_tabs(self) -> None:
+        self.notebook = ttk.Notebook(self)
+        self.notebook.grid(row=2, column=0, sticky="nsew", padx=12, pady=6)
+
+        # -- Tin nhắn
+        msg_tab = ttk.Frame(self.notebook, padding=8)
+        msg_tab.columnconfigure(0, weight=1)
+        msg_tab.rowconfigure(0, weight=1)
+        split = ttk.PanedWindow(msg_tab, orient="horizontal")
+        split.grid(row=0, column=0, sticky="nsew")
+        self.sidebar = ConversationSidebar(split, on_select=self._on_sidebar_select)
+        split.add(self.sidebar, weight=1)
+        self.table = ResultTable(split, on_detail=self._show_detail, on_query_change=self._sync_sidebar)
+        split.add(self.table, weight=5)
+        self.empty_label = ttk.Label(
+            msg_tab, justify="center", style="Muted.TLabel",
+            text="Chưa có dữ liệu\n\nNhấn Ctrl+O để chọn file ảnh (.zip / .tar), hoặc chọn thư mục đã giải nén,\n"
+                 "rồi bấm Phân tích. Có thể mở lại kết quả đã lưu ở menu Tệp.")
+        self.empty_label.place(relx=0.5, rely=0.45, anchor="center")
+        self.notebook.add(msg_tab, text="  Tin nhắn  ")
+
+        # -- Tổng quan
+        ov = ttk.Frame(self.notebook, padding=10)
+        ov.columnconfigure(1, weight=1)
+        ov.rowconfigure(1, weight=1)
+        cards = ttk.Frame(ov)
+        cards.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 10))
+        self.kpi_vars: dict[str, tk.StringVar] = {}
+        for i, caption in enumerate(["Tin nhắn", "Hội thoại", "Liên hệ", "Tin phục hồi", "Có đính kèm"]):
+            cards.columnconfigure(i, weight=1, uniform="kpi")
+            card = ttk.LabelFrame(cards, text=caption, padding=(12, 6))
+            card.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            self.kpi_vars[caption] = tk.StringVar(value="—")
+            ttk.Label(card, textvariable=self.kpi_vars[caption], style="Kpi.TLabel").pack(anchor="w")
+        info = ttk.LabelFrame(ov, text="Thông tin phân tích", padding=10)
+        info.grid(row=1, column=0, sticky="ns", padx=(0, 10))
+        self.info_vars: dict[str, tk.StringVar] = {}
+        for r, key in enumerate(["Nền tảng", "ID chủ tài khoản", "Tên chủ tài khoản", "Số hội thoại",
+                                 "Số tin nhắn", "Tin nhắn phục hồi", "Số liên hệ", "Từ", "Đến"]):
+            ttk.Label(info, text=f"{key}:").grid(row=r, column=0, sticky="w", pady=3)
+            self.info_vars[key] = tk.StringVar(value="—")
+            ttk.Label(info, textvariable=self.info_vars[key], style="Value.TLabel", wraplength=260).grid(
+                row=r, column=1, sticky="w", padx=(10, 0))
+        ttk.Label(info, text="SHA-256 file ảnh:").grid(row=9, column=0, sticky="nw", pady=3)
+        self.sha_var = tk.StringVar(value="—")
+        sha = ttk.Entry(info, textvariable=self.sha_var, state="readonly", width=34)
+        sha.grid(row=9, column=1, sticky="w", padx=(10, 0))
+
+        conv = ttk.LabelFrame(ov, text="Hội thoại (nhấp đúp để lọc trong tab Tin nhắn)", padding=8)
+        conv.grid(row=1, column=1, sticky="nsew")
+        conv.columnconfigure(0, weight=1)
+        conv.rowconfigure(0, weight=1)
+        self.conv_tree = ttk.Treeview(conv, columns=SUMMARY_COLUMNS, show="headings", selectmode="browse")
+        for col, w in zip(SUMMARY_COLUMNS, (120, 240, 100, 150, 150)):
+            self.conv_tree.heading(col, text=col)
+            self.conv_tree.column(col, width=w, anchor="e" if col == "Số tin nhắn" else "w")
+        sb = ttk.Scrollbar(conv, orient="vertical", command=self.conv_tree.yview)
+        self.conv_tree.configure(yscrollcommand=sb.set)
+        self.conv_tree.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+        self.conv_tree.bind("<Double-1>", self._on_conversation_pick)
+        self.notebook.add(ov, text="  Tổng quan  ")
+
+        # -- Nhật ký
+        log = ttk.Frame(self.notebook, padding=8)
+        log.columnconfigure(0, weight=1)
+        log.rowconfigure(0, weight=1)
+        self.log_box = scrolledtext.ScrolledText(log, state="disabled", wrap="word")
+        self.log_box.grid(row=0, column=0, sticky="nsew")
+        self.notebook.add(log, text="  Nhật ký  ")
+
+    def _build_actions(self) -> None:
+        box = ttk.LabelFrame(self, text="Xuất dữ liệu", padding=(10, 6))
+        box.grid(row=3, column=0, sticky="ew", padx=12, pady=6)
+        self.fmt_var = tk.StringVar(value="xlsx")
+        for i, (text, value) in enumerate([("Excel (.xlsx)", "xlsx"), ("HTML", "html"), ("CSV", "csv")]):
+            ttk.Radiobutton(box, text=text, variable=self.fmt_var, value=value).grid(row=0, column=i, padx=(0, 12))
+        self.attach_var = tk.BooleanVar(value=True)
+        self.delete_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(box, text="Kèm tệp đính kèm", variable=self.attach_var).grid(row=0, column=3, padx=(12, 12))
+        ttk.Checkbutton(box, text="Xóa thư mục làm việc sau khi xuất",
+                        variable=self.delete_var).grid(row=0, column=4, padx=(0, 12))
+        box.columnconfigure(5, weight=1)
+        self.btn_export = ttk.Button(box, text="Xuất", style="Accent.TButton", command=self._on_export)
+        self.btn_export.grid(row=0, column=6, padx=4)
+        self.btn_open = ttk.Button(box, text="Mở thư mục xuất", command=self._on_open)
+        self.btn_open.grid(row=0, column=7, padx=4)
+        self.btn_report = ttk.Button(box, text="Tạo báo cáo", command=self._on_report)
+        self.btn_report.grid(row=0, column=8, padx=(4, 0))
+        if ToolTip:
+            ToolTip(self.btn_report, "Tạo báo cáo .docx từ template Report.docx")
+
+    def _build_status(self) -> None:
+        bar = ttk.Frame(self, padding=(12, 2, 12, 8))
+        bar.grid(row=4, column=0, sticky="ew")
+        bar.columnconfigure(0, weight=1)
+        self.status_var = tk.StringVar(value="Sẵn sàng")
+        ttk.Label(bar, textvariable=self.status_var).grid(row=0, column=0, sticky="w")
+        self.stat_var = tk.StringVar(value="")
+        ttk.Label(bar, textvariable=self.stat_var, style="Muted.TLabel").grid(row=0, column=1, sticky="e", padx=(0, 16))
+        self.progress = PercentBar(bar, width=280, height=22)
+        self.progress.grid(row=0, column=2, sticky="e", padx=(0, 8))
+        self.btn_cancel = ttk.Button(bar, text="Hủy tác vụ", command=self._on_cancel, state="disabled")
+        self.btn_cancel.grid(row=0, column=3, sticky="e")
+
+    # ================================================================ cài đặt, phím tắt
+    def _apply_settings(self) -> None:
+        s = self.settings
+        self.dark_var.set(bool(s["dark"]))
+        use_theme(self.master, self.style, self.dark_var.get())
+        self.table.set_dark(self.dark_var.get())
+        self.progress.set_colors(bar_colors(self.dark_var.get()))
+        self.tz_var.set(s["tz"] if s["tz"] in TZ_CHOICES else "UTC+7")
+        self.controller.tz_hours = parse_tz(self.tz_var.get())
+        self.fmt_var.set(s["format"])
+        self.attach_var.set(bool(s["with_attachments"]))
+        self.full_var.set(bool(s["full_extract"]))
+        self.recover_var.set(bool(s["recover"]))
+        self.workdir_var.set(s["last_workdir"])
+
+    def _bind_keys(self) -> None:
+        self.master.bind("<Control-o>", lambda _e: self._pick_archive())
+        self.master.bind("<Control-e>", lambda _e: self._on_export())
+        self.master.bind("<Control-f>", lambda _e: self._focus_search())
+
+    def _on_close(self) -> None:
+        if self.controller.runner.running() and not ms.askyesno(
+                "Đang có tác vụ chạy", "Còn tác vụ đang chạy. Thoát sẽ hủy các tác vụ này. Tiếp tục thoát?",
+                icon="warning"):
+            return
+        s = self.settings
+        s.update(dark=self.dark_var.get(), tz=self.tz_var.get(), format=self.fmt_var.get(),
+                 with_attachments=self.attach_var.get(), full_extract=self.full_var.get(),
+                 recover=self.recover_var.get(), last_workdir=self.workdir_var.get(),
+                 last_export_dir=self.last_export_dir or "")
+        save_settings(s)
+        self.controller.shutdown()
+        self.table.close()
+        self.master.destroy()
+
+    # ================================================================ sự kiện
+    def _poll(self) -> None:
+        self.controller.pump()     # log/tiến độ gom lại + sự kiện hoàn tất, có giới hạn thời gian
+        self.table.poll()          # kết quả truy vấn bảng
+        self.progress.tick()       # thanh trượt khi tác vụ chưa báo tiến độ
+        self.after(100, self._poll)
+
+    def _pick_archive(self) -> None:
+        path = fd.askopenfilename(title="Chọn file ảnh", filetypes=ARCHIVE_TYPES,
+                                  initialdir=self.settings.get("last_source_dir") or None)
+        if path:
+            self.source_var.set(path)
+            self.settings["last_source_dir"] = str(Path(path).parent)
+            if not self.workdir_var.get():
+                self.workdir_var.set(str(Path(path).parent))
+
+    def _pick_folder(self) -> None:
+        path = fd.askdirectory(title="Chọn thư mục ảnh đã giải nén",
+                               initialdir=self.settings.get("last_source_dir") or None)
+        if path:
+            self.source_var.set(path)
+
+    def _pick_case(self) -> None:
+        path = fd.askopenfilename(title="Mở kết quả đã lưu", filetypes=[("Kết quả Zalo Analyzer", "*.sqlite"),
+                                                                       ("Tất cả", "*.*")])
+        if path:
+            self.controller.open_case(path)
+
+    def _on_cancel(self) -> None:
+        if ms.askyesno("Hủy tác vụ", "Hủy tất cả tác vụ đang chạy?", icon="warning"):
+            self.controller.cancel_all()
+
+    def _pick_workdir(self) -> None:
+        path = fd.askdirectory(title="Chọn thư mục làm việc")
+        if path:
+            self.workdir_var.set(path)
+
+    def _on_analyze(self) -> None:
+        self.controller.analyze(self.source_var.get().strip(), self.workdir_var.get().strip(),
+                                self.full_var.get(), self.recover_var.get())
+
+    def _on_tz_change(self, _event=None) -> None:
+        try:
+            self.controller.change_timezone(parse_tz(self.tz_var.get()))
+        except ValueError as exc:
+            self.show_error(str(exc))
+
+    def _on_theme(self) -> None:
+        use_theme(self.master, self.style, self.dark_var.get())
+        self.table.set_dark(self.dark_var.get())
+        self.progress.set_colors(bar_colors(self.dark_var.get()))
+
+    def _theme_diagnostics(self) -> None:
+        ms.showinfo("Chẩn đoán giao diện (theme)", theme_report())
+
+    def _pick_theme_dir(self) -> None:
+        path = fd.askdirectory(title="Chọn thư mục chứa forest-dark.tcl / forest-light.tcl và các thư mục ảnh")
+        if not path:
+            return
+        self.settings["theme_dir"] = path
+        load_themes(self.master, [path])
+        self._switch = {"style": "Switch"} if "forest-dark" in self.style.theme_names() else {}
+        self._on_theme()
+        ms.showinfo("Theme", theme_report() + "\n\nKhởi động lại ứng dụng để áp dụng cho mọi thành phần.")
+
+    def _focus_search(self) -> None:
+        self.notebook.select(0)
+        self.table.focus_search()
+
+    def _on_export(self) -> None:
+        dest = fd.askdirectory(title="Chọn thư mục xuất", initialdir=self.last_export_dir or None)
+        if dest:
+            self.controller.export(self.fmt_var.get(), dest, self.attach_var.get(), self.delete_var.get())
+
+    def _on_open(self) -> None:
+        if self.last_export_dir and os.path.isdir(self.last_export_dir):
+            webbrowser.open(os.path.realpath(self.last_export_dir))
+        else:
+            self.show_warning("Chưa có thư mục xuất.")
+
+    def _on_report(self) -> None:
+        template = REPORT_TEMPLATE if REPORT_TEMPLATE.is_file() else fd.askopenfilename(
+            title="Chọn template báo cáo", filetypes=[("Word", "*.docx")])
+        if not template:
+            return
+        out = fd.asksaveasfilename(defaultextension=".docx", filetypes=[("Word", "*.docx")], title="Lưu báo cáo")
+        if out:
+            self.controller.create_report(out, str(template))
+
+    def _on_conversation_pick(self, _event=None) -> None:
+        item = self.conv_tree.focus()
+        if not item:
+            return
+        conv_id = str(self.conv_tree.item(item, "values")[0])
+        self.notebook.select(0)
+        self.table.apply_filter(conv_id, "conversation_id", exact=True)
+
+    def _about(self) -> None:
+        ms.showinfo("Giới thiệu", f"{APP_NAME} {APP_VERSION}\nThiết kế bởi {APP_AUTHOR}\n\n"
+                                  "Phân tích và xuất tin nhắn Zalo từ ảnh thiết bị di động.")
+
+    # ================================================================ API cho controller (UI thread)
+    def append_logs(self, lines: list[str]) -> None:
+        """Chèn nhiều dòng log bằng MỘT lần cập nhật widget (chèn từng dòng sẽ làm giao diện giật)."""
+        self.log_box.config(state="normal")
+        self.log_box.insert(tk.END, "".join(f"- {m}\n" for m in lines))
+        self.log_box.see(tk.END)
+        self.log_box.config(state="disabled")
+
+    def set_progress(self, pct: float) -> None:
+        self.progress.set(pct)
+
+    def set_tasks(self, labels: list[str], kinds: set[str]) -> None:
+        """Cập nhật trạng thái theo các tác vụ đang chạy. Giao diện KHÔNG bị khóa: chỉ nút của đúng loại tác vụ
+        đang chạy bị vô hiệu để tránh chạy trùng."""
+        for w in self._analyze_widgets:
+            w.config(state="disabled" if "analyze" in kinds else "normal")
+        self.btn_export.config(state="disabled" if "export" in kinds else "normal")
+        self.btn_report.config(state="disabled" if "report" in kinds else "normal")
+        self.btn_cancel.config(state="normal" if labels else "disabled")
+        if labels:
+            self.progress.start()
+            self.status_var.set(("Đang chạy: " + "; ".join(labels)) if len(labels) < 3 else f"Đang chạy {len(labels)} tác vụ")
+        else:
+            self.progress.stop()
+            self.status_var.set("Sẵn sàng")
+
+    def set_sha256(self, value: str) -> None:
+        self.sha_var.set(value or "—")
+
+    def show_result(self, meta: dict, case_path: str) -> None:
+        self._last_meta = meta
+        self.empty_label.place_forget()
+        self.table.load(case_path, self.controller.tz_hours)
+        self.sidebar.load(meta.get("summary", []), meta.get("message_count", 0))
+        v = self.info_vars
+        v["Nền tảng"].set(meta.get("platform", "—"))
+        v["ID chủ tài khoản"].set(", ".join(str(a["id"]) for a in meta.get("accounts", [])) or "—")
+        v["Tên chủ tài khoản"].set(", ".join(a["name"] for a in meta.get("accounts", []) if a.get("name")) or "—")
+        v["Số hội thoại"].set(f"{meta.get('conversation_count', 0):,}")
+        v["Số tin nhắn"].set(f"{meta.get('message_count', 0):,}")
+        total = meta.get("recovered_total", 0)
+        v["Tin nhắn phục hồi"].set(
+            f"{total:,}: đã bị xóa {meta.get('recovered_deleted', 0):,}; bị sửa/thu hồi {meta.get('recovered_edited', 0):,}; "
+            f"chỉ đổi thuộc tính {meta.get('recovered_attr', 0):,}"
+            if total else ("0" if self.recover_var.get() else "(chưa bật phục hồi)"))
+        v["Số liên hệ"].set(f"{meta.get('contacts_count', 0):,}")
+        self.set_sha256(meta.get("sha256", ""))
+        att_total, att_found = meta.get("attachment_total", 0), meta.get("attachment_found", 0)
+        self.kpi_vars["Tin nhắn"].set(f"{meta.get('message_count', 0):,}")
+        self.kpi_vars["Hội thoại"].set(f"{meta.get('conversation_count', 0):,}")
+        self.kpi_vars["Liên hệ"].set(f"{meta.get('contacts_count', 0):,}")
+        self.kpi_vars["Tin phục hồi"].set(f"{total:,}")
+        self.kpi_vars["Có đính kèm"].set(f"{att_total:,}" + (f"  ({att_found:,} có trong ảnh)" if att_total else ""))
+        self._set_source_collapsed(True, f"{Path(self.source_var.get() or case_path).name}  •  {meta.get('platform', '')}"
+                                         f"  •  {meta.get('message_count', 0):,} tin nhắn")
+        self._update_stat()
+        self._render_overview_times()
+        self.append_logs([f"Đã mở kết quả: {meta.get('message_count', 0):,} tin nhắn"])
+        self.notebook.select(0)
+
+    def _render_overview_times(self) -> None:
+        meta, tz = self._last_meta, self.controller.tz_hours
+        if not meta:
+            return
+        self.info_vars["Từ"].set(format_ms(meta.get("first_ts"), tz) or "—")
+        self.info_vars["Đến"].set(format_ms(meta.get("last_ts"), tz) or "—")
+        self.conv_tree.delete(*self.conv_tree.get_children())
+        for cid, name, count, first, last in meta.get("summary", []):
+            self.conv_tree.insert("", "end", values=[cid, name, f"{count:,}", format_ms(first, tz), format_ms(last, tz)])
+
+    def apply_timezone(self, hours: float) -> None:
+        """Tức thì: chỉ định dạng lại trang đang xem và bảng tổng quan."""
+        self.table.set_tz(hours)
+        self._render_overview_times()
+        self._update_stat()
+
+    def _update_stat(self) -> None:
+        n = (self._last_meta or {}).get("message_count")
+        self.stat_var.set(f"{n:,} tin nhắn  •  {self.tz_var.get()}" if n is not None else self.tz_var.get())
+
+    # ---- thanh hội thoại <-> bảng
+    def _on_sidebar_select(self, conv_id: str | None) -> None:
+        if conv_id is None:
+            self.table.clear_filter()
+        else:
+            self.table.apply_filter(conv_id, "conversation_id", exact=True)
+
+    def _sync_sidebar(self, q: Query) -> None:
+        conv = q.text if (q.column == "conversation_id" and q.exact) else None
+        self.sidebar.select(conv)
+
+    # ---- chi tiết dòng và mở tệp đính kèm
+    def _show_detail(self, row: dict, row_id: int) -> None:
+        has_file = self.table.store is not None and self.table.store.attachment_ref(row_id) is not None
+        RowDetailDialog(self.master, row, (lambda: self.controller.open_attachment(row_id)) if has_file else None)
+
+    def show_warning(self, message: str) -> None:
+        ms.showwarning("Cảnh báo", message)
+
+    def show_error(self, message: str) -> None:
+        ms.showerror("Lỗi", message)
+
+    def show_info(self, message: str) -> None:
+        ms.showinfo("Thông báo", message)
+
+    def confirm(self, message: str) -> bool:
+        return ms.askyesno("Xác nhận", message, icon="warning")

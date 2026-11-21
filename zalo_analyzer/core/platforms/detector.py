@@ -1,0 +1,29 @@
+"""Nhận diện hệ điều hành của ảnh trích xuất."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from zalo_analyzer.config.constants import ANDROID_ZALO_SUFFIXES, IOS_FRONTBOARD_SUFFIX
+from zalo_analyzer.core.evidence.fs_index import FsIndex
+from zalo_analyzer.core.platforms.android import AndroidParser
+from zalo_analyzer.core.platforms.base import ZaloParser
+from zalo_analyzer.core.platforms.ios import IOSParser
+
+
+@dataclass(frozen=True)
+class PlatformInfo:
+    name: str
+    base_dir: Path
+    parser_cls: type[ZaloParser]
+
+
+def detect_platform(index: FsIndex) -> PlatformInfo | None:
+    for suffix in ANDROID_ZALO_SUFFIXES:
+        found = index.dirs_ending(suffix)
+        if found:
+            return PlatformInfo("android", min(found, key=lambda p: len(str(p))), AndroidParser)
+    found = index.dirs_ending(IOS_FRONTBOARD_SUFFIX)
+    if found:
+        return PlatformInfo("ios", min(found, key=lambda p: len(str(p))), IOSParser)
+    return None

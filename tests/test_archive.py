@@ -1,0 +1,123 @@
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from tests.test_core import SAMPLE, TS, make_db
+from zalo_analyzer.core.evidence.archive import ArchiveReader, safe_relative
+from zalo_analyzer.core.evidence.integrity import AuditLog
+from zalo_analyzer.core.evidence.selection import is_zalo_relevant
+from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
+from zalo_analyzer.core.services.dataframe import build_dataframe
+from zalo_analyzer.core.services.export_service import ExportService
+
+PREFIX = "EXTRACTION_FFS/"
+CHAT_DDL = ["CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"]
+
+
+def build_stage(stage: Path) -> list[Path]:
+    """Cây thư mục Android giả lập kèm nhiều file rác không liên quan."""
+    db = stage / PREFIX / "data/data/com.zing.zalo/databases"
+    make_db(db / "zalo", ["CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT)"],
+            [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy')", ()),
+             ("INSERT INTO contact_profile_5 VALUES ('222','Bạn A')", ())])
+    make_db(db / "111/222.db", CHAT_DDL, [("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', ?)", (TS, SAMPLE))])
+    (db / "111/222.db-wal").write_bytes(b"")  # sidecar phải được kèm theo
+    media = stage / PREFIX / "sdcard/Android/media/com.zing.zalo/Pictures/Zalo"
+    media.mkdir(parents=True)
+    (media / "img1.jpg").write_bytes(b"jpg1")
+    (media / "sub").mkdir()
+    (media / "sub" / "img2.jpg").write_bytes(b"jpg2")
+    junk = stage / PREFIX / "data/app/other/base.apk"
+    junk.parent.mkdir(parents=True)
+    junk.write_bytes(b"x" * 50_000)
+    other = stage / PREFIX / "data/data/com.other/databases/foo.db"
+    make_db(other, ["CREATE TABLE t (a)"])
+    return [p for p in stage.rglob("*") if p.is_file()]
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        stage = self.root / "stage"
+        self.files = build_stage(stage)
+        self.stage = stage
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _zip(self):
+        p = self.root / "img.zip"
+        with zipfile.ZipFile(p, "w") as zf:
+            for f in self.files:
+                zf.write(f, f.relative_to(self.stage).as_posix())
+            zf.writestr("../evil.txt", "bad")
+        return p
+
+    def _tar(self, mode, name):
+        p = self.root / name
+        with tarfile.open(p, mode) as tf:
+            for f in self.files:
+                tf.add(f, f.relative_to(self.stage).as_posix())
+        return p
+
+    def _check(self, archive: Path):
+        result, work = AnalysisService().run_archive(archive, self.root / "work")
+        extracted = {p.name for p in work.rglob("*") if p.is_file()}
+        self.assertIn("222.db", extracted)
+        self.assertIn("222.db-wal", extracted)
+        self.assertNotIn("base.apk", extracted)   # file rác không được giải nén
+        self.assertNotIn("img1.jpg", extracted)   # tệp đính kèm chưa giải nén
+        self.assertNotIn("foo.db", extracted)     # DB của app khác bị loại
+        self.assertEqual(len(result.messages), 1)
+        self.assertEqual(build_dataframe(result, 0).iloc[0]["Tên người gửi"], "Bạn A")
+
+        att = result.attachments[0]
+        self.assertIsNone(att.path)
+        out = self.root / "export"
+        n = ExportService(AuditLog()).copy_attachments(result.attachments, out)
+        self.assertEqual(n, 2)
+        self.assertEqual((out / "Attachments/Pictures/Zalo/sub/img2.jpg").read_bytes(), b"jpg2")
+        self.assertFalse((self.root / "evil.txt").exists())
+
+    def test_zip(self):
+        self._check(self._zip())
+
+    def test_tar(self):
+        self._check(self._tar("w", "img.tar"))
+
+    def test_tar_gz(self):
+        self._check(self._tar("w:gz", "img.tar.gz"))
+
+    def test_no_zalo_data(self):
+        p = self.root / "empty.zip"
+        with zipfile.ZipFile(p, "w") as zf:
+            zf.writestr("data/app/x.apk", "x")
+        with self.assertRaises(PlatformNotFoundError):
+            AnalysisService().run_archive(p, self.root / "work")
+
+
+class SelectionTests(unittest.TestCase):
+    def test_predicate(self):
+        yes = ["x/data/data/com.zing.zalo/databases/zalo", "data/data/com.zing.zalo/databases/1/2.db-wal",
+               "a/data/data/com.zing.zalo/files/phonecontactlist.bin",
+               "private/var/mobile/library/frontboard/applicationstate.db",
+               "private/var/mobile/containers/data/application/u/documents/chat_dbs/1/2.db",
+               "private/var/mobile/containers/data/application/u/documents/chat.sqlite"]
+        no = ["data/data/com.other/databases/a.db", "data/data/com.zing.zalo/cache/a.jpg",
+              "private/var/mobile/library/frontboard/other.plist", "sdcard/a.db"]
+        for k in yes:
+            self.assertTrue(is_zalo_relevant(k), k)
+        for k in no:
+            self.assertFalse(is_zalo_relevant(k), k)
+
+    def test_safe_relative(self):
+        self.assertEqual(safe_relative("/a/./b\\c"), "a/b/c")
+        self.assertIsNone(safe_relative("../x"))
+        self.assertIsNone(safe_relative("a/../../x"))
+
+
+if __name__ == "__main__":
+    unittest.main()

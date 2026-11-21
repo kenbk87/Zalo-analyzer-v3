@@ -1,0 +1,582 @@
+"""Widget tái sử dụng: bảng kết quả bất đồng bộ (phân trang bằng SQL) và hộp thoại chi tiết."""
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Callable
+
+from zalo_analyzer.app.query_worker import QueryWorker
+from zalo_analyzer.app.theme import FONT, palette
+from zalo_analyzer.config.constants import BINNET_DETAIL_LABEL, COLUMN_LABELS
+from zalo_analyzer.core.recovery.labels import ALL_RECOVERED, STATUS_ATTR, STATUSES
+from zalo_analyzer.core.store.case_store import CaseStore, Query
+
+ALL_COLUMNS = "(Tất cả cột)"
+ALL_MESSAGES = "(Mọi tin nhắn)"
+PAGE_SIZES = (200, 500, 1000, 2000)
+MAX_CELL_CHARS = 1000
+CONTENT_WIDTH, CONTENT_MIN_WIDTH = 640, 320   # cột Nội dung luôn rộng và tự giãn theo cửa sổ
+_FIXED_WIDTHS = {
+    "time": 160, "status": 150, "sender_name": 150, "receiver_name": 150, "conversation_name": 150,
+    "sender_id": 110, "conversation_id": 110, "local_path": 240, "binnet": 260, "metadata": 200,
+    "origin": 320, "source": 260, "note": 330, "direction": 70, "attachment": 230,
+}
+_DEBOUNCE_MS = 350
+
+
+def _display(value: str) -> str:
+    value = value.replace("\r", "").replace("\n", " ↵ ")
+    return value if len(value) <= MAX_CELL_CHARS else value[:MAX_CELL_CHARS] + "…"
+
+
+class ResultTable(ttk.Frame):
+    """Bảng kết quả. Mọi truy vấn nặng chạy ở QueryWorker; luồng giao diện chỉ vẽ tối đa một trang."""
+
+    def __init__(self, master, on_detail: Callable[[dict, int], None] | None = None,
+                 on_query_change: Callable[[Query], None] | None = None):
+        super().__init__(master)
+        self.on_detail = on_detail
+        self.on_query_change = on_query_change
+        self.worker = QueryWorker()
+        self.store: CaseStore | None = None        # kết nối của luồng UI: chỉ dùng cho truy vấn 1 dòng theo khóa chính
+        self.tz = 7.0
+        self.query = Query()
+        self.page_index, self.page_size = 0, 500
+        self._count, self._total = 0, 0
+        self._count_key: tuple | None = None
+        self._token = 0
+        self._inflight: dict[int, tuple] = {}
+        self._keys: list[str] = []                 # khóa các cột đang hiển thị
+        self._col_ids: list[str] = []
+        self._status_idx: int | None = None
+        self._dir_idx: int | None = None
+        self._after_id: str | None = None
+        self._suspend = False
+        self._dark = True
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+        # -- thanh tìm kiếm
+        bar = ttk.Frame(self)
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(bar, text="Tìm kiếm:").pack(side="left")
+        self.query_var = tk.StringVar()
+        self.entry = ttk.Entry(bar, textvariable=self.query_var, width=36)
+        self.entry.pack(side="left", padx=6)
+        ttk.Label(bar, text="trong cột:").pack(side="left")
+        self.column_var = tk.StringVar(value=ALL_COLUMNS)
+        self.column_combo = ttk.Combobox(bar, textvariable=self.column_var, state="readonly", width=22,
+                                         values=[ALL_COLUMNS])
+        self.column_combo.pack(side="left", padx=6)
+        ttk.Button(bar, text="Xóa lọc", command=self.clear_filter).pack(side="left")
+        self.status_var = tk.StringVar(value=ALL_MESSAGES)
+        self.status_combo = ttk.Combobox(bar, textvariable=self.status_var, state="readonly", width=21,
+                                         values=[ALL_MESSAGES, ALL_RECOVERED, *STATUSES])  # chỉ hiện khi có tin phục hồi
+        self.status_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_filter_changed())
+        self.count_var = tk.StringVar(value="Chưa có dữ liệu")
+        ttk.Label(bar, textvariable=self.count_var, style="Muted.TLabel").pack(side="right")
+
+        # -- bảng + khung xem toàn văn
+        paned = ttk.PanedWindow(self, orient="vertical")
+        paned.grid(row=1, column=0, sticky="nsew")
+        wrap = ttk.Frame(paned)
+        wrap.columnconfigure(0, weight=1)
+        wrap.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(wrap, show="headings", selectmode="extended")
+        vsb = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
+        hsb = ttk.Scrollbar(wrap, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        paned.add(wrap, weight=4)
+
+        pv = ttk.LabelFrame(paned, text="Nội dung đầy đủ của dòng đang chọn", padding=4)
+        pv.columnconfigure(0, weight=1)
+        pv.rowconfigure(0, weight=1)
+        self.preview = tk.Text(pv, height=7, wrap="word", relief="flat", state="disabled", padx=6, pady=4)
+        psb = ttk.Scrollbar(pv, orient="vertical", command=self.preview.yview)
+        self.preview.configure(yscrollcommand=psb.set)
+        self.preview.grid(row=0, column=0, sticky="nsew")
+        psb.grid(row=0, column=1, sticky="ns")
+        paned.add(pv, weight=1)
+
+        # -- phân trang
+        pager = ttk.Frame(self)
+        pager.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        ttk.Button(pager, text="<<", width=4, command=lambda: self._goto(0)).pack(side="left")
+        ttk.Button(pager, text="<", width=4, command=lambda: self._goto(self.page_index - 1)).pack(side="left", padx=3)
+        ttk.Label(pager, text="Trang").pack(side="left", padx=(8, 4))
+        self.page_var = tk.StringVar(value="1")
+        page_entry = ttk.Entry(pager, textvariable=self.page_var, width=6, justify="center")
+        page_entry.pack(side="left")
+        self.pages_label = ttk.Label(pager, text="/ 1")
+        self.pages_label.pack(side="left", padx=4)
+        ttk.Button(pager, text=">", width=4, command=lambda: self._goto(self.page_index + 1)).pack(side="left", padx=3)
+        ttk.Button(pager, text=">>", width=4, command=lambda: self._goto(10 ** 9)).pack(side="left")
+        ttk.Label(pager, text="Số dòng/trang:").pack(side="left", padx=(16, 4))
+        self.size_var = tk.StringVar(value=str(self.page_size))
+        size_combo = ttk.Combobox(pager, textvariable=self.size_var, values=[str(s) for s in PAGE_SIZES],
+                                  width=6, state="readonly")
+        size_combo.pack(side="left")
+        ttk.Label(pager, text="Nhấp đúp để xem chi tiết • Ctrl+C sao chép dòng đã chọn",
+                  style="Muted.TLabel").pack(side="right")
+
+        page_entry.bind("<Return>", lambda _e: self._goto(self._int(self.page_var.get(), 1) - 1))
+        size_combo.bind("<<ComboboxSelected>>", self._on_size)
+        self.query_var.trace_add("write", lambda *_: self._schedule_filter())
+        self.column_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_filter_changed())
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Double-1>", self._on_detail)
+        self.tree.bind("<Return>", self._on_detail)
+        self.tree.bind("<Control-c>", self._copy_selection)
+        self.set_dark(True)
+
+    # ============================================================ giao diện
+    def set_dark(self, dark: bool) -> None:
+        self._dark = dark
+        p = palette(dark)
+        self.tree.tag_configure("even", background=p["row_a"], foreground=p["fg"])
+        self.tree.tag_configure("odd", background=p["row_b"], foreground=p["fg"])
+        self.tree.tag_configure("recovered", background=p["rec_bg"], foreground=p["rec_fg"])
+        self.tree.tag_configure("recovered_attr", background=p["attr_bg"], foreground=p["attr_fg"])
+        self.tree.tag_configure("out", background=p["out_bg"], foreground=p["out_fg"])
+        self.preview.configure(bg=p["row_a"], fg=p["fg"], insertbackground=p["fg"])
+        self.preview.tag_configure("meta", foreground=p["muted"], font=(FONT, 9))
+        self.preview.tag_configure("status", foreground="#e5534b", font=(FONT, 10, "bold"))
+
+    def focus_search(self) -> None:
+        self.entry.focus_set()
+        self.entry.select_range(0, "end")
+
+    # ============================================================ nạp dữ liệu
+    def load(self, case_path: str, tz_hours: float) -> None:
+        if self.store is not None:
+            self.store.close()
+        self.store = CaseStore(case_path)
+        self.worker.set_path(case_path)
+        self.tz = tz_hours
+        meta = self.store.meta()
+        self._total = int(meta["message_count"])
+        self._keys = self.store.visible_keys()
+
+        self._col_ids = [f"c{i}" for i in range(len(self._keys) + 1)]
+        self.tree["columns"] = self._col_ids
+        for i, cid in enumerate(self._col_ids):
+            if i == 0:
+                self.tree.column(cid, width=70, minwidth=50, anchor="e", stretch=False)
+                continue
+            key = self._keys[i - 1]
+            if key == "content":
+                self.tree.column(cid, width=CONTENT_WIDTH, minwidth=CONTENT_MIN_WIDTH, anchor="w", stretch=True)
+            else:
+                self.tree.column(cid, width=_FIXED_WIDTHS.get(key, 150), minwidth=50, anchor="w", stretch=False)
+        self._status_idx = self._keys.index("status") + 1 if "status" in self._keys else None
+        self._dir_idx = self._keys.index("direction") + 1 if "direction" in self._keys else None
+        if self._status_idx is not None:
+            self.status_combo.pack(side="left", padx=10)
+        else:
+            self.status_combo.pack_forget()
+
+        self._suspend = True
+        self.query_var.set("")
+        self.column_var.set(ALL_COLUMNS)
+        self.status_var.set(ALL_MESSAGES)
+        self._suspend = False
+        self.query = Query()
+        self.page_index = 0
+        self._count_key = None
+        self._update_headings()
+        self._request()
+
+    def set_tz(self, hours: float) -> None:
+        """Đổi múi giờ chỉ là định dạng lại trang hiện tại (thời gian lưu dạng mili-giây UTC)."""
+        self.tz = hours
+        if self.store is not None:
+            self._update_headings()
+            self._request()
+
+    def _update_headings(self) -> None:
+        if self.store is None:
+            return
+        labels = ["STT", *self.store.labels(self.tz)]
+        self.column_combo.configure(values=[ALL_COLUMNS, *labels[1:]])
+        sort = self.query.sort_key
+        for i, (cid, label) in enumerate(zip(self._col_ids, labels)):
+            key = "id" if i == 0 else self._keys[i - 1]
+            arrow = (" ▲" if self.query.ascending else " ▼") if sort == key else ""
+            self.tree.heading(cid, text=label + arrow, command=lambda k=key: self._sort(k))
+
+    def _status_filter(self) -> str | None:
+        value = self.status_var.get()
+        if value == ALL_MESSAGES:
+            return None
+        return "*" if value == ALL_RECOVERED else value
+
+    def _label_to_key(self, label: str) -> str | None:
+        if label == ALL_COLUMNS or self.store is None:
+            return None
+        labels = self.store.labels(self.tz)
+        return self._keys[labels.index(label)] if label in labels else None
+
+    # ============================================================ truy vấn bất đồng bộ
+    def _request(self) -> None:
+        if self.store is None:
+            return
+        self._token += 1
+        token, q, tz = self._token, self.query, self.tz
+        size, page = self.page_size, self.page_index
+        fkey = (*q.filter_key(), tz)
+        need_count = fkey != self._count_key
+        self._inflight[token] = (fkey, page)
+
+        def job(store: CaseStore):
+            count = store.count(q, tz) if need_count else None
+            return count, store.page(q, page * size, size, tz)
+
+        self.count_var.set("Đang tải…")
+        self.worker.submit(token, job)
+        if self.on_query_change:
+            self.on_query_change(q)
+
+    def poll(self) -> None:
+        """Nhận kết quả truy vấn; gọi định kỳ từ luồng UI. Kết quả của yêu cầu đã cũ bị bỏ qua."""
+        for token, result, error in self.worker.poll():
+            meta = self._inflight.pop(token, None)
+            for old in [t for t in self._inflight if t < token]:
+                del self._inflight[old]
+            if meta is None or token != max([token, *self._inflight]):
+                continue
+            if error:
+                self.count_var.set(f"Lỗi truy vấn: {error}")
+                continue
+            self._apply(meta, result)
+
+    def _apply(self, meta: tuple, result: tuple) -> None:
+        fkey, page = meta
+        count, rows = result
+        if count is not None:
+            self._count, self._count_key = count, fkey
+        self.page_index = page
+        self.tree.delete(*self.tree.get_children())
+        for pos, (row_id, values) in enumerate(rows):
+            status = values[self._status_idx] if self._status_idx is not None else ""
+            outgoing = self._dir_idx is not None and values[self._dir_idx] == "Gửi"
+            if status:
+                tag = "recovered_attr" if status == STATUS_ATTR else "recovered"
+            else:
+                tag = "out" if outgoing else ("odd" if pos % 2 else "even")
+            self.tree.insert("", "end", iid=str(row_id), values=[_display(v) for v in values], tags=(tag,))
+        pages = self._pages()
+        self.page_var.set(str(page + 1))
+        self.pages_label.config(text=f"/ {pages:,}")
+        if self._count == self._total:
+            self.count_var.set(f"{self._total:,} tin nhắn")
+        else:
+            self.count_var.set(f"{self._count:,} / {self._total:,} tin nhắn (đã lọc)")
+        self.tree.yview_moveto(0)
+        self._set_preview(None)
+
+    def _pages(self) -> int:
+        return max(1, -(-self._count // self.page_size))
+
+    # ============================================================ lọc / sắp xếp / phân trang
+    def _schedule_filter(self) -> None:
+        if self._suspend:
+            return
+        if self._after_id:
+            self.after_cancel(self._after_id)
+        self._after_id = self.after(_DEBOUNCE_MS, self._on_filter_changed)
+
+    def _on_filter_changed(self) -> None:
+        self._after_id = None
+        if self.store is None:
+            return
+        self.query = Query(self.query_var.get(), self._label_to_key(self.column_var.get()), False,
+                           self._status_filter(), self.query.sort_key, self.query.ascending)
+        self.page_index = 0
+        self._request()
+
+    def apply_filter(self, text: str, column_key: str, exact: bool = False) -> None:
+        """Lọc theo mã (vd. từ tab Tổng quan)."""
+        if self.store is None:
+            return
+        label = dict(zip(self._keys, self.store.labels(self.tz))).get(column_key, ALL_COLUMNS)
+        self._suspend = True
+        self.query_var.set(text)
+        self.column_var.set(label)
+        self._suspend = False
+        self.query = Query(text, column_key, exact, self._status_filter(),
+                           self.query.sort_key, self.query.ascending)
+        self.page_index = 0
+        self._request()
+
+    def clear_filter(self) -> None:
+        self._suspend = True
+        self.query_var.set("")
+        self.column_var.set(ALL_COLUMNS)
+        self.status_var.set(ALL_MESSAGES)
+        self._suspend = False
+        self._on_filter_changed()
+
+    def _sort(self, key: str) -> None:
+        if self.store is None:
+            return
+        asc = not (self.query.sort_key == key and self.query.ascending)
+        self.query = Query(*self.query.filter_key()[:3], self.query.status, key, asc)
+        self._update_headings()
+        self.page_index = 0
+        self._request()
+
+    def _on_size(self, _event=None) -> None:
+        self.page_size = self._int(self.size_var.get(), 500)
+        self.page_index = 0
+        self._request()
+
+    @staticmethod
+    def _int(text: str, default: int) -> int:
+        try:
+            return int(text)
+        except ValueError:
+            return default
+
+    def _goto(self, index: int) -> None:
+        if self.store is None:
+            return
+        self.page_index = max(0, min(index, self._pages() - 1))
+        self._request()
+
+    # ============================================================ thao tác trên dòng (truy vấn theo khóa chính: tức thì)
+    def _on_select(self, _event=None) -> None:
+        sel = self.tree.selection()
+        if len(sel) == 1 and self.store is not None:
+            self._set_preview(self.store.row(int(sel[0]), self.tz))
+
+    def _set_preview(self, row: dict[str, str] | None) -> None:
+        t = self.preview
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        if row:
+            L = COLUMN_LABELS
+            tkey = next((k for k in row if k.startswith(L["time"])), None)
+            t.insert("end", f"{row.get(tkey, '') if tkey else ''}    "
+                            f"{row.get(L['sender_name'], '')} → {row.get(L['receiver_name'], '')}\n", "meta")
+            if row.get(L["status"]):
+                t.insert("end", row[L["status"]] + "\n", "status")
+                for key in ("note", "origin"):
+                    if row.get(L[key]):
+                        t.insert("end", f"{L[key]}: {row[L[key]]}\n", "meta")
+            t.insert("end", "\n" + row.get(L["content"], ""))
+            for key in ("attachment", "local_path", "binnet", "metadata"):
+                if row.get(L[key]):
+                    t.insert("end", f"\n\n{L[key]}: {row[L[key]]}", "meta")
+            if row.get(BINNET_DETAIL_LABEL):
+                t.insert("end", f"\n{BINNET_DETAIL_LABEL}: {row[BINNET_DETAIL_LABEL]}", "meta")
+        t.configure(state="disabled")
+
+    def _on_detail(self, _event=None) -> None:
+        item = self.tree.focus()
+        if item and self.store is not None and self.on_detail:
+            self.on_detail(self.store.row(int(item), self.tz), int(item))
+
+    def _copy_selection(self, _event=None) -> str:
+        if self.store is None:
+            return "break"
+        rows = self.store.rows([int(i) for i in self.tree.selection()], self.tz)
+        if rows:
+            lines = ["\t".join(rows[0].keys())] + ["\t".join(r.values()) for r in rows]
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(lines))
+        return "break"
+
+    def close(self) -> None:
+        self.worker.close()
+        if self.store is not None:
+            self.store.close()
+
+
+class RowDetailDialog(tk.Toplevel):
+    """Hiển thị đầy đủ một bản ghi (nội dung dài, BinNet, nguồn dữ liệu...)."""
+
+    def __init__(self, master, row: dict[str, str], on_open_attachment: Callable[[], None] | None = None):
+        super().__init__(master)
+        self.title("Chi tiết bản ghi")
+        self.geometry("680x520")
+        self.transient(master)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        style = ttk.Style(self)
+        bg = style.lookup("TFrame", "background") or None
+        fg = style.lookup("TLabel", "foreground") or None
+        box = ttk.Frame(self)
+        box.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        box.columnconfigure(0, weight=1)
+        box.rowconfigure(0, weight=1)
+        text = tk.Text(box, wrap="word", padx=10, pady=8, relief="flat", bg=bg, fg=fg, insertbackground=fg)
+        sb = ttk.Scrollbar(box, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=sb.set)
+        text.grid(row=0, column=0, sticky="nsew")
+        sb.grid(row=0, column=1, sticky="ns")
+        text.tag_configure("key", font=(FONT, 10, "bold"))
+        for key, value in row.items():
+            text.insert("end", f"{key}\n", "key")
+            text.insert("end", f"{value or '—'}\n\n")
+        text.configure(state="disabled")
+        self._plain = "\n".join(f"{k}: {v}" for k, v in row.items())
+
+        buttons = ttk.Frame(self)
+        buttons.grid(row=1, column=0, sticky="e", padx=8, pady=(0, 8))
+        if on_open_attachment:
+            ttk.Button(buttons, text="Mở file đính kèm", style="Accent.TButton",
+                       command=on_open_attachment).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Sao chép", command=self._copy).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Đóng", command=self.destroy).pack(side="left")
+        self.bind("<Escape>", lambda _e: self.destroy())
+        text.focus_set()
+
+    def _copy(self) -> None:
+        self.clipboard_clear()
+        self.clipboard_append(self._plain)
+
+
+# ======================================================================================= thanh tiến độ có số %
+def percent_label(pct: float, active: bool, known: bool) -> str:
+    """Chữ hiển thị trên thanh tiến độ: '37%', 'Đang xử lý…' (chưa biết tiến độ) hoặc rỗng khi rảnh."""
+    if not active:
+        return ""
+    return f"{int(round(max(0.0, min(100.0, pct))))}%" if known else "Đang xử lý…"
+
+
+class PercentBar(tk.Canvas):
+    """Thanh tiến độ tự vẽ, hiển thị SỐ % ngay trên thanh (ttk.Progressbar không có chữ và mỗi theme một khác).
+    Khi tác vụ không báo tiến độ, hiện thanh chạy 'Đang xử lý…'."""
+
+    def __init__(self, master, width: int = 280, height: int = 22):
+        super().__init__(master, width=width, height=height, highlightthickness=0, bd=0)
+        self._cfg_w, self._cfg_h = width, height
+        self._pct, self._active, self._known, self._phase = 0.0, False, False, 0
+        self._c = {"trough": "#1f2023", "fill": "#3b82f6", "fg": "#e6e6e6", "border": "#43464d", "on_fill": "#ffffff"}
+        self.bind("<Configure>", lambda _e: self._draw())
+        self._draw()
+
+    def set_colors(self, colors: dict) -> None:
+        self._c.update(colors)
+        self._draw()
+
+    def start(self) -> None:
+        if not self._active:
+            self._active, self._known, self._pct = True, False, 0.0
+            self._draw()
+
+    def stop(self) -> None:
+        self._active, self._known, self._pct, self._phase = False, False, 0.0, 0
+        self._draw()
+
+    def set(self, pct: float) -> None:
+        self._active, self._known = True, True
+        self._pct = max(0.0, min(100.0, float(pct)))
+        self._draw()
+
+    def tick(self) -> None:
+        """Gọi định kỳ: chỉ vẽ lại khi đang chạy mà chưa biết tiến độ (hiệu ứng thanh trượt)."""
+        if self._active and not self._known:
+            self._phase = (self._phase + 4) % 100
+            self._draw()
+
+    def _draw(self) -> None:
+        w = self.winfo_width() if self.winfo_width() > 1 else self._cfg_w
+        h = self.winfo_height() if self.winfo_height() > 1 else self._cfg_h
+        c = self._c
+        self.delete("all")
+        self.create_rectangle(0, 0, w - 1, h - 1, fill=c["trough"], outline=c["border"])
+        text_color = c["fg"]
+        if self._active and self._known:
+            fw = int((w - 2) * self._pct / 100)
+            if fw > 0:
+                self.create_rectangle(1, 1, 1 + fw, h - 2, fill=c["fill"], outline="")
+            if self._pct >= 50:
+                text_color = c["on_fill"]
+        elif self._active:
+            bw = max(30, (w - 2) // 4)
+            x = 1 + int((w - 2 - bw) * self._phase / 100)
+            self.create_rectangle(x, 1, x + bw, h - 2, fill=c["fill"], outline="")
+            text_color = c["on_fill"]
+        label = percent_label(self._pct, self._active, self._known)
+        if label:
+            self.create_text(w // 2, h // 2, text=label, fill=text_color, font=(FONT, 9, "bold"))
+
+
+# ======================================================================================= thanh hội thoại
+def filter_conversations(rows: list, text: str, limit: int = 2000) -> tuple[list, int]:
+    """Lọc danh sách hội thoại theo tên hoặc ID (không phân biệt hoa/thường). -> (tối đa `limit` dòng, tổng số khớp)."""
+    t = (text or "").strip().lower()
+    hits = [r for r in rows if not t or t in str(r[0]).lower() or t in (r[1] or "").lower()]
+    return hits[:limit], len(hits)
+
+
+class ConversationSidebar(ttk.Frame):
+    """Danh sách hội thoại bên trái bảng tin nhắn: bấm để lọc, có ô tìm nhanh."""
+    ALL_IID = "__all__"
+
+    def __init__(self, master, on_select: Callable[[str | None], None]):
+        super().__init__(master)
+        self.on_select = on_select
+        self._rows: list = []
+        self._total = 0
+        self._programmatic = False
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(2, weight=1)
+        ttk.Label(self, text="Hội thoại", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 4))
+        self.search_var = tk.StringVar()
+        ttk.Entry(self, textvariable=self.search_var).grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.tree = ttk.Treeview(self, columns=("name", "count"), show="headings", selectmode="browse")
+        self.tree.heading("name", text="Tên / ID")
+        self.tree.heading("count", text="Tin")
+        self.tree.column("name", width=170, minwidth=100, anchor="w")
+        self.tree.column("count", width=60, minwidth=40, anchor="e", stretch=False)
+        sb = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        self.tree.grid(row=2, column=0, sticky="nsew")
+        sb.grid(row=2, column=1, sticky="ns")
+        self.note_var = tk.StringVar()
+        ttk.Label(self, textvariable=self.note_var, style="Muted.TLabel").grid(row=3, column=0, sticky="w", pady=(4, 0))
+        self.search_var.trace_add("write", lambda *_: self.refresh())
+        self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+
+    def load(self, rows: list, total_messages: int) -> None:
+        self._rows, self._total = rows, total_messages
+        self.search_var.set("")
+        self.refresh()
+        self.select(None)
+
+    def refresh(self) -> None:
+        shown, matched = filter_conversations(self._rows, self.search_var.get())
+        selected = self.tree.selection()
+        self._programmatic = True
+        self.tree.delete(*self.tree.get_children())
+        self.tree.insert("", "end", iid=self.ALL_IID, values=("Tất cả hội thoại", f"{self._total:,}"))
+        for conv_id, name, count, *_ in shown:
+            self.tree.insert("", "end", iid=f"c{conv_id}", values=(name or f"ID {conv_id}", f"{count:,}"))
+        if selected and self.tree.exists(selected[0]):
+            self.tree.selection_set(selected[0])
+        self._programmatic = False
+        self.note_var.set(f"Hiện {len(shown):,}/{matched:,} hội thoại" if matched > len(shown) else f"{matched:,} hội thoại")
+
+    def select(self, conv_id: str | None) -> None:
+        """Chọn mục tương ứng mà không kích hoạt lọc (dùng để đồng bộ khi bộ lọc đổi từ nơi khác)."""
+        iid = self.ALL_IID if conv_id is None else f"c{conv_id}"
+        self._programmatic = True
+        if self.tree.exists(iid):
+            self.tree.selection_set(iid)
+            self.tree.see(iid)
+        elif self.tree.selection():
+            self.tree.selection_remove(*self.tree.selection())
+        self._programmatic = False
+
+    def _on_tree_select(self, _event=None) -> None:
+        if self._programmatic:
+            return
+        sel = self.tree.selection()
+        if sel:
+            self.on_select(None if sel[0] == self.ALL_IID else sel[0][1:])

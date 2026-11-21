@@ -1,0 +1,179 @@
+"""Phân tích dữ liệu Zalo trên iOS."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from zalo_analyzer.config.constants import (
+    IOS_APP_STATE_DB, IOS_CHAT_DB, IOS_CHATGROUP_DB, IOS_CHAT_DBS_DIR, IOS_PROFILE_DB, IOS_ZALO_BUNDLE_ID,
+)
+from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
+from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
+from zalo_analyzer.core.parsers.binnet import render_binnet
+from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
+from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
+from zalo_analyzer.core.platforms.common import (
+    read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
+)
+
+_PROFILE_CONTACT_SQL = (
+    "SELECT zaloid, displayname FROM BuddyEntity WHERE zaloid NOT IN (SELECT userid FROM ProfileEntity) "
+    "UNION ALL SELECT zaloid, displayname FROM ExtFriendRequestEntity "
+    "WHERE zaloid NOT IN (SELECT userid FROM ProfileEntity) AND zaloid NOT IN (SELECT zaloid FROM BuddyEntity) "
+    "UNION ALL SELECT userid, displayname FROM ProfileEntity"
+)
+
+
+class IOSParser(ZaloParser):
+    """base_dir = .../private/var/mobile/Library/FrontBoard
+
+    Hai biến thể schema:
+    * per_conversation_db: Documents/chat_dbs/<owner_id>/*.db
+    * single_db: Documents/chat.sqlite + Documents/chatgroup.sqlite
+    """
+    platform = "ios"
+
+    def parse(self) -> ParseResult:
+        app_dir = self._locate_app_dir()
+        self.reporter.log(f"Thư mục ứng dụng Zalo: {app_dir}")
+        result = ParseResult(platform=self.platform, source_dir=app_dir)
+        result.contacts = self._load_contacts(app_dir)
+        self.reporter.log(f"Danh bạ: {len(result.contacts)} mục")
+
+        account_dirs = self._find_account_dirs(app_dir)
+        if account_dirs:
+            self._parse_per_conversation(result, app_dir, account_dirs)
+        else:
+            self.reporter.log("Không có DB hội thoại riêng, đọc từ chat.sqlite / chatgroup.sqlite")
+            self._parse_single_db(result, app_dir)
+
+        for acct in result.accounts:
+            for d in self.index.dirs_ending(f"documents/{acct.id}", under=app_dir):
+                result.attachments.append(AttachmentSource(f"Documents/{acct.id}", d))
+        return result
+
+    # -- định vị thư mục ứng dụng qua applicationState.db -------------------
+    def _locate_app_dir(self) -> Path:
+        image_root = self.base_dir.parents[4]  # cha của 'private'
+        for db_path in self.index.files_named(IOS_APP_STATE_DB, under=self.base_dir):
+            try:
+                with SQLiteSource(db_path) as db:
+                    ids = db.query("SELECT id FROM application_identifier_tab WHERE application_identifier = ?",
+                                   (IOS_ZALO_BUNDLE_ID,))
+                    if not ids:
+                        continue
+                    rows = db.query("SELECT value FROM kvs WHERE application_identifier = ? AND key = 1",
+                                    (ids[0][0],))
+            except SQLiteReadError as exc:
+                self.reporter.log(f"Lỗi đọc {db_path.name}: {exc}")
+                continue
+            for (blob,) in rows:
+                try:
+                    plist = parse_bplist(blob)
+                except BPlistError as exc:
+                    self.reporter.log(str(exc))
+                    continue
+                if not isinstance(plist, dict):
+                    self.reporter.log(f"plist có kiểu gốc không hỗ trợ: {type(plist).__name__}")
+                    continue
+                self.reporter.log(f"bundleIdentifier: {plist.get('bundleIdentifier', '')}")
+                self.reporter.log(f"bundlePath: {plist.get('bundlePath', '')}")
+                sandbox = plist.get("sandboxPath", "")
+                self.reporter.log(f"sandboxPath: {sandbox}")
+                if sandbox:
+                    candidate = image_root / str(sandbox).lstrip("/\\")
+                    if candidate.is_dir():
+                        return candidate
+        raise ParserError("Không tìm thấy dữ liệu ứng dụng Zalo (sandboxPath) trong applicationState.db")
+
+    # -- danh bạ -------------------------------------------------------------
+    def _load_contacts(self, app_dir: Path) -> dict[int, str]:
+        contacts: dict[int, str] = {}
+
+        def add(uid, name) -> None:
+            uid = to_int(uid)
+            name = to_text(name).strip()
+            if uid and (uid not in contacts or (not contacts[uid] and name)):
+                contacts[uid] = name
+
+        profiles = self.index.files_named(IOS_PROFILE_DB, under=app_dir)
+        if not profiles:
+            self.reporter.log("Không tìm thấy dữ liệu danh bạ (profile.sqlite)")
+        for path in profiles[:1]:
+            with SQLiteSource(path) as db:
+                for uid, name in safe_query(db, _PROFILE_CONTACT_SQL, self.reporter, "danh bạ iOS"):
+                    add(uid, name)
+
+        for path in self.index.files_named(IOS_CHATGROUP_DB, under=app_dir):
+            with SQLiteSource(path) as db:
+                rows = safe_query(db, "SELECT groupid, name FROM GroupEntity", self.reporter, "danh sách nhóm")
+                for gid, name in rows:
+                    add(gid, name)
+                if rows:
+                    break
+        return contacts
+
+    # -- biến thể 1 -----------------------------------------------------------
+    def _find_account_dirs(self, app_dir: Path) -> list[Path]:
+        dirs = []
+        for chat_dbs in self.index.dirs_ending(IOS_CHAT_DBS_DIR, under=app_dir):
+            for child in self.index.child_dirs(chat_dbs):
+                if any(is_sqlite_file(p) for p in self.index.files_ending(".db", under=child)):
+                    dirs.append(child)
+        return sorted(set(dirs))
+
+    def _parse_per_conversation(self, result: ParseResult, app_dir: Path, account_dirs: list[Path]) -> None:
+        jobs = []
+        for acct_dir in account_dirs:
+            owner = to_int(acct_dir.name)
+            result.accounts.append(Account(owner or 0, result.name_of(owner), acct_dir))
+            jobs += [(owner, p) for p in self.index.files_ending(".db", under=acct_dir) if is_sqlite_file(p)]
+        result.messages, result.conversation_count = read_conversation_dbs(jobs, app_dir, self.reporter, self.recover)
+
+    # -- biến thể 2 -----------------------------------------------------------
+    def _parse_single_db(self, result: ParseResult, app_dir: Path) -> None:
+        chat = next(iter(self.index.files_ending(f"documents/{IOS_CHAT_DB}", under=app_dir)), None)
+        group = next(iter(self.index.files_ending(f"documents/{IOS_CHATGROUP_DB}", under=app_dir)), None)
+        if chat is None and group is None:
+            raise ParserError("Không tìm thấy dữ liệu tin nhắn (chat_dbs hoặc chat.sqlite/chatgroup.sqlite)")
+
+        owner = None
+        if chat is not None:
+            with SQLiteSource(chat) as db:
+                rows = safe_query(db, "SELECT userid FROM ChatEntity LIMIT 1", self.reporter, "chủ tài khoản")
+                owner = to_int(rows[0][0]) if rows else None
+        if owner is not None:
+            result.accounts.append(Account(owner, result.name_of(owner), app_dir))
+
+        convs: set[int | None] = set()
+        cols = ["fuid", "tuid", "message", "ts", "metadata"]
+        for path, table, is_group in ((chat, "ChatEntity", False), (group, "ChatGroupEntity", True)):
+            if path is None:
+                continue
+            src = relative_source(path, app_dir)
+            try:
+                with SQLiteSource(path) as db:
+                    rows = db.select_existing(table, cols, with_rowid=True)
+                    info = db.table_info(table) if self.recover else None
+            except SQLiteReadError as exc:
+                self.reporter.log(f"Lỗi đọc {table}: {exc}")
+                continue
+
+            def make(vals, status: str = "", origin: str = "", note: str = "", _src=src, _group=is_group) -> Message:
+                fuid, tuid, message, ts, meta = vals
+                sender, receiver = to_int(fuid), to_int(tuid)
+                conv = receiver if (_group or sender == owner) else sender
+                return Message(
+                    sender_id=sender, conversation_id=conv, receiver_id=receiver,
+                    timestamp_ms=ts_to_ms(ts), content=to_text(message), metadata=render_binnet(meta),
+                    source_file=_src, account_id=owner, status=status, origin=origin, note=note,
+                )
+
+            msgs = [make(r[1:]) for r in rows]
+            if self.recover:
+                msgs += recovered_messages(path, info, cols, "ts", rows, self.reporter, make, "message", {
+                    "fuid": "Người gửi", "tuid": "Người nhận", "message": "Nội dung", "ts": "Thời gian",
+                    "metadata": "Metadata"})
+            result.messages.extend(msgs)
+            convs.update(m.conversation_id for m in msgs)
+        result.conversation_count = len(convs)
+        self.reporter.progress(100)
