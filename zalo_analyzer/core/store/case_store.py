@@ -21,7 +21,7 @@ import pandas as pd
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION, BINNET_DETAIL_LABEL, COLUMN_LABELS, OPTIONAL_COLUMNS
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
-from zalo_analyzer.core.recovery.labels import STATUS_DELETED, STATUS_EDITED, STATUS_ATTR
+from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
 from zalo_analyzer.core.services.attachments import direction_of, resolve_attachment
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.services.dataframe import format_times, time_label
@@ -127,6 +127,7 @@ def write_case(path: str | Path, result: ParseResult, reporter: Reporter = NULL_
         "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
         "message_count": len(ordered), "recovered_total": sum(by_status.values()),
         "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
+        "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
         "recovered_attr": by_status.get(STATUS_ATTR, 0),
         "attachment_total": att_total, "attachment_found": att_found,
         "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
@@ -286,6 +287,18 @@ class CaseStore:
             return None
         idx, rel = r[0].split("\t", 1)
         return int(idx), rel
+
+    def attachment_refs(self, ids: list[int]) -> dict[int, tuple[int, str]]:
+        """{id: (chỉ số nguồn, đường dẫn tương đối)} cho các tin có tệp đính kèm trong ảnh (dùng tạo ảnh thu nhỏ)."""
+        if not ids:
+            return {}
+        marks = ",".join("?" * len(ids))
+        out = {}
+        for row_id, ref in self.con.execute(
+                f"SELECT id, attachment_ref FROM messages WHERE id IN ({marks}) AND attachment_ref IS NOT NULL", ids):
+            idx, rel = ref.split("\t", 1)
+            out[row_id] = (int(idx), rel)
+        return out
 
     def attachment_links(self) -> list[str | None]:
         """Theo thứ tự id: đường dẫn tương đối tới file trong thư mục xuất (Attachments/<nhãn>/<đường dẫn>)."""

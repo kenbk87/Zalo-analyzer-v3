@@ -119,6 +119,15 @@ class SQLiteSource:
             raise ValueError(f"Tên bảng không hợp lệ: {table!r}")
         return self.query(f"PRAGMA table_info({table})")
 
+    def select_all(self, table: str) -> tuple[list[tuple], list[tuple]]:
+        """(table_info, các dòng (rowid, *tất cả cột)). rowid = None nếu bảng WITHOUT ROWID."""
+        info = self.table_info(table)
+        cols = ", ".join('"' + r[1].replace('"', '""') + '"' for r in info)
+        try:
+            return info, self.query(f"SELECT rowid, {cols} FROM {table}")
+        except SQLiteReadError:
+            return info, [(None, *r) for r in self.query(f"SELECT {cols} FROM {table}")]
+
     def select_existing(self, table: str, wanted: Sequence[str], with_rowid: bool = False) -> list[tuple]:
         """SELECT các cột có thật; cột thiếu trả về NULL (chịu được khác biệt schema).
 

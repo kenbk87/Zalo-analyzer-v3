@@ -7,7 +7,8 @@ from collections import Counter
 from pathlib import Path
 
 from zalo_analyzer.core.db.sqlite_reader import SQLiteSource
-from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, describe
+from zalo_analyzer.core.recovery.labels import (STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT,
+                                                VALUE_LABELS, column_kind, describe)
 from zalo_analyzer.core.recovery.recover import recover_deleted
 from zalo_analyzer.core.recovery.wal import WalError, WalFile
 from zalo_analyzer.core.services.analysis_service import AnalysisService
@@ -36,9 +37,8 @@ def num(row) -> int:
 
 def run(db: Path):
     with SQLiteSource(db) as s:
-        live = s.select_existing("ChatContent", W, with_rowid=True)
-        info = s.table_info("ChatContent")
-    rows, stats = recover_deleted(db, info, W, "TimeStamp", live)
+        info, live = s.select_all("ChatContent")
+    rows, stats = recover_deleted(db, info, "TimeStamp", live)
     return live, rows, stats
 
 
@@ -236,12 +236,12 @@ class RecoveryClassificationTests(unittest.TestCase):
             c.close()
             db = keep / "a.db"
             with SQLiteSource(db) as s:
-                live = s.select_existing("ChatContent", W, with_rowid=True)
-                info = s.table_info("ChatContent")
-            rows, _ = recover_deleted(db, info, W, "TimeStamp", live)
+                info, live = s.select_all("ChatContent")
+            rows, _ = recover_deleted(db, info, "TimeStamp", live)
             labels = {"SenderId": "Người gửi", "TimeStamp": "Thời gian", "MsgContent": "Nội dung",
                       "LocalPath": "Đường dẫn", "BinNet": "BinNet"}
-            got = {num(r): describe(r.kind, r.rowid, W, r.values, r.live, r.changed, "MsgContent", labels)
+            cols = [r[1] for r in info]
+            got = {num(r): describe(r.kind, r.rowid, cols, r.values, r.live, r.changed, "MsgContent", labels)
                    for r in rows}
             self.assertEqual({k: v[0] for k, v in got.items()},
                              {10: STATUS_DELETED, 20: STATUS_EDITED, 30: STATUS_ATTR})
@@ -249,8 +249,80 @@ class RecoveryClassificationTests(unittest.TestCase):
             self.assertIn("TRƯỚC khi bị sửa hoặc thu hồi", got[20][1])
             self.assertIn("Tin nhắn đã được thu hồi", got[20][1])      # cho biết hiện tại tin đang là gì
             self.assertIn("rowid 20", got[20][1])
-            self.assertIn("Nội dung giữ nguyên", got[30][1])
+            self.assertIn("nội dung giữ nguyên", got[30][1])
             self.assertIn("Đường dẫn", got[30][1])                      # nêu rõ cột nào khác
+
+
+class DeliveryStateTests(unittest.TestCase):
+    """Bảng có cột trạng thái gửi/xem: thay đổi CHỈ ở các cột đó phải được phát hiện và gắn nhãn đúng."""
+
+    DDL = ("CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB,"
+           " Status INTEGER, IsRead INTEGER)")
+
+    def _make(self, d: Path) -> Path:
+        a = d / "a.db"
+        c = sqlite3.connect(a)
+        c.execute(self.DDL)
+        for i in range(1, 81):
+            c.execute("INSERT INTO ChatContent VALUES (?,?,?,?,?,?,?)",
+                      (i % 3 + 1, TS + i * 1000, f"Tin số {i} " + "nội dung dài để chiếm chỗ " * 4, "", None, 1, 0))
+        c.commit()
+        c.close()
+        c = sqlite3.connect(a)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA wal_autocheckpoint=0")
+        c.execute("UPDATE ChatContent SET IsRead = 1 WHERE rowid = 10")                  # chỉ đổi cột XEM
+        c.execute("UPDATE ChatContent SET Status = 2 WHERE rowid = 20")                  # chỉ đổi cột trạng thái GỬI
+        c.execute("UPDATE ChatContent SET LocalPath = '/x/y.jpg' WHERE rowid = 30")     # đổi thuộc tính khác
+        c.commit()
+        keep = d / "keep"
+        keep.mkdir()
+        shutil.copy(a, keep / "a.db")
+        shutil.copy(str(a) + "-wal", keep / "a.db-wal")
+        c.close()
+        return keep / "a.db"
+
+    def _recover(self, db: Path):
+        with SQLiteSource(db) as s:
+            info, live = s.select_all("ChatContent")
+        rows, _ = recover_deleted(db, info, "TimeStamp", live)
+        cols = [r[1] for r in info]
+        return {int(r.values[2].split()[2]): (r, describe(r.kind, r.rowid, cols, r.values, r.live, r.changed,
+                                                          "MsgContent", {})) for r in rows}
+
+    def test_column_kind_from_names(self):
+        for name, kind in (("IsRead", "seen"), ("seenStatus", "seen"), ("read_time", "seen"), ("Status", "sent"),
+                           ("msgState", "sent"), ("DeliveryAck", "sent"), ("LocalPath", "other"), ("thread", "other"),
+                           ("already", "other")):
+            self.assertEqual(column_kind(name), kind, name)
+
+    def test_seen_sent_and_other_attribute_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = self._recover(self._make(Path(d)))
+        self.assertEqual({k: v[1][0] for k, v in got.items()},
+                         {10: STATUS_SEEN, 20: STATUS_SENT, 30: STATUS_ATTR})
+        note10 = got[10][1][1]
+        self.assertIn("«IsRead»: 0 → 1", note10)                      # nêu rõ cột và giá trị trước → hiện tại
+        self.assertIn("rowid 10", note10)
+        self.assertIn("«Status»: 1 → 2", got[20][1][1])
+        self.assertEqual(got[10][0].changed, ("IsRead",))
+
+    def test_value_labels_give_exact_wording(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = self._make(Path(d))
+            VALUE_LABELS["status"] = {1: "Đã gửi", 2: "Đã nhận", 3: "Đã xem"}
+            try:
+                got = self._recover(db)
+            finally:
+                VALUE_LABELS.clear()
+        status, note = got[20][1]
+        self.assertEqual(status, "Đã gửi")                            # giá trị CŨ của bản ghi (Status = 1)
+        self.assertIn("hiện tại là «Đã nhận»", note)
+
+    def test_unchanged_rows_are_not_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            got = self._recover(self._make(Path(d)))
+        self.assertEqual(sorted(got), [10, 20, 30])                    # 77 dòng còn lại không phát sinh bản ghi thừa
 
 
 if __name__ == "__main__":

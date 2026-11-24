@@ -16,6 +16,7 @@ DEFAULTS = {
     "full_extract": False,
     "recover": True,
     "theme_dir": "",
+    "show_thumbs": True,
 }
 
 

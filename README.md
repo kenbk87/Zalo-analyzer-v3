@@ -50,15 +50,23 @@ Vì vậy:
 
 ## Giao diện
 
-* **Màn hình trống có hướng dẫn**; khung *Nguồn dữ liệu* **tự thu gọn** sau khi phân tích (bấm "▸ Nguồn dữ liệu" để mở lại) nhường chỗ cho bảng.
+* **Bo tròn, mềm mại**: nút, tab, ô nhập, combobox, thanh cuộn, ô chọn, nút radio và thẻ đều bo góc. Ảnh bo góc được **sinh ra khi chạy**
+  (`app/rounded.py`, `app/rounded_theme.py`) nên không cần file ảnh/.tcl nào; nếu có theme Forest nạp được thì Forest được ưu tiên.
+  Mỗi nhóm widget có cơ chế tự kiểm tra và hoàn tác: nếu một nhóm lỗi thì chỉ nhóm đó quay về kiểu phẳng, lý do hiện ở
+  **Trợ giúp > Chẩn đoán giao diện**. Nút có lề trong suốt nên không dính sát nhau.
+* **Màn hình chào** (thay cho nhãn đè lên bảng trước đây): chỉ hiện khi chưa có dữ liệu, có sẵn các nút Mở file ảnh / Chọn thư mục /
+  Mở kết quả đã lưu, và tự biến mất khi có kết quả. Không còn thứ gì phủ lên bảng.
+* **Ảnh thu nhỏ trong bảng** (ô "Ảnh thu nhỏ"): cột ảnh ở đầu mỗi dòng, giữ tỉ lệ và xoay đúng theo EXIF; video/âm thanh/tài liệu/tệp khác/ảnh hỏng
+  có biểu tượng riêng. Chỉ tạo ảnh cho **các dòng của trang đang xem**, trong tiến trình nền (không khựng), lưu đệm tại
+  `~/.zalo_analyzer/thumbs` nên lần sau hiện ngay. Với ảnh nén, các tệp cần thiết của cả trang được trích xuất trong **một lượt duyệt**
+  (ảnh `.tar.gz` vẫn phải đọc xuôi cả file nên trang đầu tiên có thể chậm). Cần thư viện **Pillow**; không có Pillow thì ô này ẩn.
+* Khung *Nguồn dữ liệu* **tự thu gọn** sau khi phân tích (bấm "▸ Nguồn dữ liệu" để mở lại) nhường chỗ cho bảng.
 * **Thanh hội thoại** bên trái tab Tin nhắn: bấm để lọc theo hội thoại, có ô tìm nhanh theo tên/ID, đồng bộ hai chiều với bộ lọc của bảng.
 * Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; khung **Nội dung đầy đủ** bên dưới hiển thị toàn văn dòng đang chọn;
   cột **Chiều** (Gửi/Nhận, so với chủ thiết bị) và dòng gửi đi được tô xanh nhạt; tin phục hồi tô đỏ/vàng; tìm kiếm theo cột, sắp xếp,
   phân trang; nhấp đúp để xem chi tiết (kèm tham số BinNet, cấu trúc TLV/hex, nút **Mở file đính kèm**); Ctrl+C sao chép dòng đã chọn.
-* Tab **Tổng quan**: các **thẻ chỉ số** (tin nhắn, hội thoại, liên hệ, tin phục hồi, tin có đính kèm), thông tin phân tích, SHA-256,
-  thống kê theo hội thoại (nhấp đúp để lọc).
-* **Thanh tiến độ hiển thị số %** ngay trên thanh (tự vẽ nên giống nhau ở mọi theme); tác vụ chưa báo tiến độ hiện thanh chạy "Đang xử lý…".
-  Thanh trạng thái có thêm số tin nhắn và múi giờ.
+* Tab **Tổng quan**: các **thẻ chỉ số**, thông tin phân tích, SHA-256, thống kê theo hội thoại (nhấp đúp để lọc).
+* **Thanh tiến độ bo tròn hiển thị số %** ngay trên thanh; tác vụ chưa báo tiến độ hiện thanh chạy "Đang xử lý…".
 * Menu, phím tắt (Ctrl+O mở ảnh, Ctrl+E xuất, Ctrl+F tìm kiếm), theme sáng/tối, nhớ cài đặt tại `~/.zalo_analyzer/settings.json`.
 
 ## Cột "File đính kèm"
@@ -98,10 +106,17 @@ Kết quả gắn nhãn rõ ràng trong cột **Trạng thái** và giải thíc
 |---|---|---|
 | **Đã bị xóa** | rowid không còn trong CSDL hiện tại | "Tin nhắn này không còn trong cơ sở dữ liệu hiện tại (rowid N)." |
 | **Đã bị sửa/thu hồi** | rowid còn nhưng **nội dung khác**; dòng phục hồi là nội dung TRƯỚC khi đổi | "Đây là nội dung TRƯỚC khi bị sửa hoặc thu hồi. Hiện tại trong cơ sở dữ liệu, tin này là: «…»" |
-| **Chỉ đổi thuộc tính** | rowid còn, nội dung giữ nguyên, chỉ khác cột khác (thường là cập nhật trạng thái gửi/xem) | "Nội dung giữ nguyên; bản ghi từng khác ở: Đường dẫn…" |
+| **Đã xem** | bản cũ của tin; chỉ khác cột liên quan đến xem/đọc (tên cột như `IsRead`, `Seen...`) | "«IsRead»: 0 → 1 (trước → hiện tại)" |
+| **Đã gửi** | bản cũ của tin; chỉ khác cột liên quan đến trạng thái gửi (`Status`, `Sent`, `Delivery`...) | "«Status»: 1 → 2 (trước → hiện tại)" |
+| **Đổi thuộc tính** | bản cũ của tin; chỉ khác cột khác | nêu rõ cột nào khác và giá trị trước → hiện tại |
+
+**So sánh trên TẤT CẢ các cột của bảng** (không chỉ vài cột hiển thị), nên phát hiện cả thay đổi chỉ ở cột trạng thái.
+Nhãn "Đã gửi"/"Đã xem" được suy ra từ **TÊN CỘT** vì không có tài liệu chính thức về schema Zalo; giá trị trước → sau luôn được ghi trong cột
+giải thích. Khi đã biết ý nghĩa của giá trị (vd. `Status`: 1=đã gửi, 2=đã nhận, 3=đã xem), khai báo trong `VALUE_LABELS`
+(`core/recovery/labels.py`); khi đó nhãn lấy đúng theo giá trị của bản ghi cũ và phần giải thích nêu giá trị hiện tại.
 
 Cột **Nguồn phục hồi** cho biết vị trí tìm thấy (WAL khung #, trang DB...). Có ô lọc theo trạng thái; dòng "đã xóa/sửa" tô đỏ,
-dòng "chỉ đổi thuộc tính" tô vàng nhạt; file Excel xuất ra cũng tô nền. Checksum WAL được kiểm tra đúng thuật toán của SQLite.
+dòng "đã gửi / đã xem / đổi thuộc tính" tô vàng nhạt; file Excel xuất ra cũng tô nền. Checksum WAL được kiểm tra đúng thuật toán của SQLite.
 
 Giới hạn cần nêu trong báo cáo giám định:
 * Nếu `secure_delete` bật (thường gặp), nội dung dòng xóa bị ghi đè bằng 0 nên chỉ còn phục hồi được từ các *phiên bản trang cũ*

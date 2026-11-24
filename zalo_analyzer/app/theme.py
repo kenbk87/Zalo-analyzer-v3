@@ -42,17 +42,20 @@ def palette(dark: bool) -> dict:
 
 
 _BUILTIN = {
-    True: dict(bg="#2b2d31", surface="#1f2023", fg="#e6e6e6", muted="#9aa0a6", border="#43464d", accent="#3b82f6",
-               accent_hover="#2f6fd8", btn="#3a3d44", btn_hover="#484c55", heading="#35383f"),
-    False: dict(bg="#f3f4f6", surface="#ffffff", fg="#1f2328", muted="#6b7280", border="#cfd4dc", accent="#2563eb",
-                accent_hover="#1d4fd0", btn="#e3e6eb", btn_hover="#d5d9e0", heading="#e6eaf1"),
+    True: dict(bg="#2b2d31", surface="#1f2023", fg="#e6e6e6", muted="#9aa0a6", border="#4a4d55", accent="#3b82f6",
+               accent_hover="#2f6fd8", accent_press="#2559b3", btn="#3a3d44", btn_hover="#484c55", btn_press="#2f3238",
+               heading="#35383f", scroll="#555963", scroll_hover="#6b7080"),
+    False: dict(bg="#f3f4f6", surface="#ffffff", fg="#1f2328", muted="#6b7280", border="#c3c9d3", accent="#2563eb",
+                accent_hover="#1d4fd0", accent_press="#1a43b3", btn="#e3e6eb", btn_hover="#d5d9e0", btn_press="#c8ccd4",
+                heading="#e6eaf1", scroll="#b6bcc8", scroll_hover="#9aa2b1"),
 }
 
 
 def bar_colors(dark: bool) -> dict:
     """Màu thanh tiến độ tự vẽ (PercentBar) - độc lập với engine theme."""
     c = _BUILTIN[dark]
-    return {"trough": c["surface"], "fill": c["accent"], "fg": c["fg"], "border": c["border"], "on_fill": "#ffffff"}
+    return {"trough": c["surface"], "fill": c["accent"], "fg": c["fg"], "border": c["border"], "on_fill": "#ffffff",
+            "bg": c["bg"]}
 
 
 # ===================================================================== dò đường dẫn
@@ -153,7 +156,8 @@ def current_engine() -> str:
 
 # ===================================================================== áp dụng theme
 def use_theme(root, style, dark: bool) -> str:
-    """Áp dụng theme sáng/tối. Trả về 'forest' hoặc 'builtin'."""
+    """Áp dụng theme sáng/tối. Thứ tự ưu tiên: Forest (.tcl) -> BO TRÒN tích hợp -> phẳng (clam).
+    Trả về 'forest' | 'rounded' | 'builtin'."""
     global _ENGINE
     name = "forest-dark" if dark else "forest-light"
     if name in style.theme_names():
@@ -161,12 +165,22 @@ def use_theme(root, style, dark: bool) -> str:
         _ENGINE = f"Forest ({name})"
         engine = "forest"
     else:
-        _apply_builtin(root, style, dark)
-        _ENGINE = f"Tích hợp ({'tối' if dark else 'sáng'}, không dùng .tcl)"
         engine = "builtin"
+        try:
+            from zalo_analyzer.app import rounded_theme   # import muộn: tránh vòng phụ thuộc
+            notes = rounded_theme.apply(root, style, dark)
+            _REPORT.extend(n for n in notes if n not in _REPORT)
+            _configure_classic(root, dark)
+            _ENGINE = f"Bo tròn tích hợp ({'tối' if dark else 'sáng'})"
+            engine = "rounded"
+        except Exception as exc:  # noqa: BLE001 - lỗi ở theme bo tròn: dùng giao diện phẳng thay vì dừng ứng dụng
+            _REPORT.append(f"Theme bo tròn không áp dụng được: {exc}")
+            _apply_builtin(root, style, dark)
+            _ENGINE = f"Phẳng tích hợp ({'tối' if dark else 'sáng'})"
     p = palette(dark)
     # style.configure chỉ có hiệu lực cho theme hiện tại nên phải gọi lại sau mỗi lần đổi theme
     style.configure("Treeview", rowheight=24)
+    style.configure("Thumbs.Treeview", rowheight=64)          # đủ chỗ cho ảnh thu nhỏ 56 px
     style.configure("Treeview.Heading", font=(FONT, 10, "bold"))
     style.configure("Title.TLabel", font=(FONT, 17, "bold"))
     style.configure("Muted.TLabel", foreground=p["muted"])
@@ -177,8 +191,14 @@ def use_theme(root, style, dark: bool) -> str:
 
 
 def _apply_builtin(root, style, dark: bool) -> None:
-    c = _BUILTIN[dark]
     style.theme_use("clam")
+    configure_colors(style, _BUILTIN[dark])
+    style.configure("Card.TFrame", relief="solid", borderwidth=1)      # thẻ có viền khi không dùng ảnh bo tròn
+    _configure_classic(root, dark)
+
+
+def configure_colors(style, c: dict) -> None:
+    """Màu cho mọi widget ttk của theme HIỆN TẠI (dùng cả cho theme phẳng và theme bo tròn)."""
     style.configure(".", background=c["bg"], foreground=c["fg"], fieldbackground=c["surface"],
                     bordercolor=c["border"], lightcolor=c["bg"], darkcolor=c["bg"], troughcolor=c["surface"],
                     focuscolor=c["accent"], selectbackground=c["accent"], selectforeground="#ffffff",
@@ -222,7 +242,11 @@ def _apply_builtin(root, style, dark: bool) -> None:
     style.configure("TSeparator", background=c["border"])
     style.configure("TPanedwindow", background=c["border"])
     style.configure("Sash", sashthickness=6, gripcount=0, background=c["border"])
-    # widget Tk cổ điển (Text, Menu, danh sách của Combobox) không theo style ttk
+
+
+def _configure_classic(root, dark: bool) -> None:
+    """Widget Tk cổ điển (Text, Menu, danh sách của Combobox) không theo style ttk."""
+    c = _BUILTIN[dark]
     for pattern, value in (("*TCombobox*Listbox.background", c["surface"]), ("*TCombobox*Listbox.foreground", c["fg"]),
                            ("*TCombobox*Listbox.selectBackground", c["accent"]),
                            ("*TCombobox*Listbox.selectForeground", "#ffffff"),

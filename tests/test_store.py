@@ -43,6 +43,7 @@ class CaseStoreTests(unittest.TestCase):
         m = self.store.meta()
         self.assertEqual((m["message_count"], m["recovered_total"], m["recovered_deleted"], m["recovered_edited"],
                           m["recovered_attr"]), (60, 3, 2, 1, 0))
+        self.assertEqual((m["recovered_sent"], m["recovered_seen"]), (0, 0))
         self.assertEqual(m["accounts"], [{"id": 1, "name": "Chủ máy"}])
         self.assertIn("status", m["visible"])
         self.assertNotIn("metadata", m["visible"])           # cột rỗng bị ẩn
@@ -85,7 +86,7 @@ class CaseStoreTests(unittest.TestCase):
         self.assertEqual(count(status="*"), 3)
         self.assertEqual(count(status="Đã bị xóa"), 2)
         self.assertEqual(count(status="Đã bị sửa/thu hồi"), 1)
-        self.assertEqual(count(status="Chỉ đổi thuộc tính"), 0)
+        self.assertEqual(count(status="Đã xem"), 0)
 
     def test_exact_jump_and_sort(self):
         self.assertEqual(self.store.count(Query(text="101", column="conversation_id", exact=True), 7), 15)

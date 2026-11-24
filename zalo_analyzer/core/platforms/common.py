@@ -77,19 +77,38 @@ def safe_query(db: SQLiteSource, sql: str, reporter: Reporter, label: str, param
         return []
 
 
-def recovered_messages(path: Path, table_info: list[tuple], wanted: list[str], ts_column: str,
-                       live_rows: list[tuple], reporter: Reporter, make, content_col: str,
-                       labels: dict[str, str]) -> list[Message]:
+class TableData:
+    """Nội dung hiện tại của một bảng (TẤT CẢ các cột) + cách chọn ra các cột cần để dựng Message."""
+
+    def __init__(self, info: list[tuple], live_rows: list[tuple], wanted: list[str]):
+        self.info = info
+        self.columns = [r[1] for r in info]
+        self.live_rows = live_rows                       # (rowid, *tất cả cột)
+        low = [c.lower() for c in self.columns]
+        self.wanted_idx = [low.index(w.lower()) if w.lower() in low else None for w in wanted]
+
+    def pick(self, full: tuple) -> tuple:
+        """Từ toàn bộ cột -> giá trị các cột `wanted` (cột không tồn tại -> None)."""
+        return tuple(full[i] if i is not None and i < len(full) else None for i in self.wanted_idx)
+
+
+def load_table(db: SQLiteSource, table: str, wanted: list[str]) -> TableData:
+    info, rows = db.select_all(table)
+    return TableData(info, rows, wanted)
+
+
+def recovered_messages(path: Path, table: TableData, ts_column: str, reporter: Reporter, make,
+                       content_col: str, labels: dict[str, str]) -> list[Message]:
     """Phục hồi tin nhắn đã xóa/sửa của một bảng và đổi sang Message bằng hàm `make(vals, status, origin, note)`."""
     try:
-        rows, _stats = recover_deleted(path, table_info, wanted, ts_column, live_rows, reporter)
+        rows, _stats = recover_deleted(path, table.info, ts_column, table.live_rows, reporter)
     except Exception as exc:  # lỗi phục hồi không được làm hỏng phần phân tích chính
         reporter.log(f"Không phục hồi được dữ liệu từ {path.name}: {exc}")
         return []
     out = []
     for r in rows:
-        status, note = describe(r.kind, r.rowid, wanted, r.values, r.live, r.changed, content_col, labels)
-        out.append(make(r.values, status, r.origin, note))
+        status, note = describe(r.kind, r.rowid, table.columns, r.values, r.live, r.changed, content_col, labels)
+        out.append(make(table.pick(r.values), status, r.origin, note))
     return out
 
 
@@ -106,8 +125,7 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
             if not db.has_table("ChatContent"):
                 reporter.log(f"Bỏ qua {path.name}: không có bảng ChatContent")
                 return None
-            rows = db.select_existing("ChatContent", CHATCONTENT_COLUMNS, with_rowid=True)
-            info = db.table_info("ChatContent") if recover else None
+            table = load_table(db, "ChatContent", CHATCONTENT_COLUMNS)
     except SQLiteReadError as exc:
         reporter.log(f"Lỗi đọc {path.name}: {exc}")
         return None
@@ -126,10 +144,9 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
             source_file=src, account_id=owner_id, status=status, origin=origin, note=note,
         )
 
-    out = [make(r[1:]) for r in rows]
+    out = [make(table.pick(r[1:])) for r in table.live_rows]
     if recover:
-        out += recovered_messages(path, info, CHATCONTENT_COLUMNS, "TimeStamp", rows, reporter, make,
-                                  "MsgContent", CHATCONTENT_LABELS)
+        out += recovered_messages(path, table, "TimeStamp", reporter, make, "MsgContent", CHATCONTENT_LABELS)
     return out
 
 

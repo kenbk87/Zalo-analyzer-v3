@@ -1,6 +1,7 @@
 """Widget tái sử dụng: bảng kết quả bất đồng bộ (phân trang bằng SQL) và hộp thoại chi tiết."""
 from __future__ import annotations
 
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable
@@ -8,8 +9,9 @@ from typing import Callable
 from zalo_analyzer.app.query_worker import QueryWorker
 from zalo_analyzer.app.theme import FONT, palette
 from zalo_analyzer.config.constants import BINNET_DETAIL_LABEL, COLUMN_LABELS
-from zalo_analyzer.core.recovery.labels import ALL_RECOVERED, STATUS_ATTR, STATUSES
+from zalo_analyzer.core.recovery.labels import ALL_RECOVERED, STATE_STATUSES, STATUSES
 from zalo_analyzer.core.store.case_store import CaseStore, Query
+from zalo_analyzer.core.thumbnails import THUMB_SIZE, pillow_available, source_identity, thumb_key, thumb_path
 
 ALL_COLUMNS = "(Tất cả cột)"
 ALL_MESSAGES = "(Mọi tin nhắn)"
@@ -24,6 +26,21 @@ _FIXED_WIDTHS = {
 _DEBOUNCE_MS = 350
 
 
+class Card(ttk.Frame):
+    """Thẻ bo tròn có tiêu đề (thay cho LabelFrame vuông góc). Đặt widget con vào `card.body`."""
+
+    def __init__(self, master, title: str = "", padding=(14, 10), **kw):
+        super().__init__(master, style="Card.TFrame", padding=padding, **kw)
+        self.columnconfigure(0, weight=1)
+        row = 0
+        if title:
+            ttk.Label(self, text=title, style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 8))
+            row = 1
+        self.rowconfigure(row, weight=1)
+        self.body = ttk.Frame(self)
+        self.body.grid(row=row, column=0, sticky="nsew")
+
+
 def _display(value: str) -> str:
     value = value.replace("\r", "").replace("\n", " ↵ ")
     return value if len(value) <= MAX_CELL_CHARS else value[:MAX_CELL_CHARS] + "…"
@@ -33,10 +50,20 @@ class ResultTable(ttk.Frame):
     """Bảng kết quả. Mọi truy vấn nặng chạy ở QueryWorker; luồng giao diện chỉ vẽ tối đa một trang."""
 
     def __init__(self, master, on_detail: Callable[[dict, int], None] | None = None,
-                 on_query_change: Callable[[Query], None] | None = None):
+                 on_query_change: Callable[[Query], None] | None = None,
+                 on_request_thumbs: Callable[[list], None] | None = None, thumb_cache_dir: str | None = None):
         super().__init__(master)
         self.on_detail = on_detail
         self.on_query_change = on_query_change
+        self.on_request_thumbs = on_request_thumbs
+        self.thumb_cache_dir = thumb_cache_dir or str(Path.home() / ".zalo_analyzer" / "thumbs")
+        self._identities: list[str] = []
+        self._thumbs_ready = False                         # có nguồn đính kèm + có Pillow
+        self._thumb_imgs: dict[int, tk.PhotoImage] = {}    # giữ tham chiếu, nếu không Tk sẽ xóa ảnh
+        self._thumb_token = 0
+        self._thumb_queue: list[tuple[int, Path]] = []
+        self._requested: set[tuple[int, str]] = set()
+        self._last_refs: dict[int, tuple[int, str]] = {}
         self.worker = QueryWorker()
         self.store: CaseStore | None = None        # kết nối của luồng UI: chỉ dùng cho truy vấn 1 dòng theo khóa chính
         self.tz = 7.0
@@ -62,15 +89,18 @@ class ResultTable(ttk.Frame):
         ttk.Label(bar, text="Tìm kiếm:").pack(side="left")
         self.query_var = tk.StringVar()
         self.entry = ttk.Entry(bar, textvariable=self.query_var, width=36)
-        self.entry.pack(side="left", padx=6)
+        self.entry.pack(side="left", padx=(8, 14))
         ttk.Label(bar, text="trong cột:").pack(side="left")
         self.column_var = tk.StringVar(value=ALL_COLUMNS)
         self.column_combo = ttk.Combobox(bar, textvariable=self.column_var, state="readonly", width=22,
                                          values=[ALL_COLUMNS])
-        self.column_combo.pack(side="left", padx=6)
-        ttk.Button(bar, text="Xóa lọc", command=self.clear_filter).pack(side="left")
+        self.column_combo.pack(side="left", padx=(8, 14))
+        ttk.Button(bar, text="Xóa lọc", command=self.clear_filter).pack(side="left", padx=(0, 6))
+        self.thumbs_var = tk.BooleanVar(value=True)
+        self.thumbs_check = ttk.Checkbutton(bar, text="Ảnh thu nhỏ", variable=self.thumbs_var,
+                                            command=self._on_thumbs_toggle)   # chỉ hiện khi có tệp đính kèm trong ảnh
         self.status_var = tk.StringVar(value=ALL_MESSAGES)
-        self.status_combo = ttk.Combobox(bar, textvariable=self.status_var, state="readonly", width=21,
+        self.status_combo = ttk.Combobox(bar, textvariable=self.status_var, state="readonly", width=22,
                                          values=[ALL_MESSAGES, ALL_RECOVERED, *STATUSES])  # chỉ hiện khi có tin phục hồi
         self.status_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_filter_changed())
         self.count_var = tk.StringVar(value="Chưa có dữ liệu")
@@ -91,7 +121,8 @@ class ResultTable(ttk.Frame):
         hsb.grid(row=1, column=0, sticky="ew")
         paned.add(wrap, weight=4)
 
-        pv = ttk.LabelFrame(paned, text="Nội dung đầy đủ của dòng đang chọn", padding=4)
+        card = Card(paned, "Nội dung đầy đủ của dòng đang chọn", padding=(12, 8))
+        pv = card.body
         pv.columnconfigure(0, weight=1)
         pv.rowconfigure(0, weight=1)
         self.preview = tk.Text(pv, height=7, wrap="word", relief="flat", state="disabled", padx=6, pady=4)
@@ -99,22 +130,22 @@ class ResultTable(ttk.Frame):
         self.preview.configure(yscrollcommand=psb.set)
         self.preview.grid(row=0, column=0, sticky="nsew")
         psb.grid(row=0, column=1, sticky="ns")
-        paned.add(pv, weight=1)
+        paned.add(card, weight=1)
 
         # -- phân trang
         pager = ttk.Frame(self)
         pager.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-        ttk.Button(pager, text="<<", width=4, command=lambda: self._goto(0)).pack(side="left")
-        ttk.Button(pager, text="<", width=4, command=lambda: self._goto(self.page_index - 1)).pack(side="left", padx=3)
+        ttk.Button(pager, text="<<", width=4, command=lambda: self._goto(0)).pack(side="left", padx=(0, 8))
+        ttk.Button(pager, text="<", width=4, command=lambda: self._goto(self.page_index - 1)).pack(side="left", padx=(0, 8))
         ttk.Label(pager, text="Trang").pack(side="left", padx=(8, 4))
         self.page_var = tk.StringVar(value="1")
         page_entry = ttk.Entry(pager, textvariable=self.page_var, width=6, justify="center")
         page_entry.pack(side="left")
         self.pages_label = ttk.Label(pager, text="/ 1")
-        self.pages_label.pack(side="left", padx=4)
-        ttk.Button(pager, text=">", width=4, command=lambda: self._goto(self.page_index + 1)).pack(side="left", padx=3)
+        self.pages_label.pack(side="left", padx=(6, 6))
+        ttk.Button(pager, text=">", width=4, command=lambda: self._goto(self.page_index + 1)).pack(side="left", padx=(8, 8))
         ttk.Button(pager, text=">>", width=4, command=lambda: self._goto(10 ** 9)).pack(side="left")
-        ttk.Label(pager, text="Số dòng/trang:").pack(side="left", padx=(16, 4))
+        ttk.Label(pager, text="Số dòng/trang:").pack(side="left", padx=(24, 8))
         self.size_var = tk.StringVar(value=str(self.page_size))
         size_combo = ttk.Combobox(pager, textvariable=self.size_var, values=[str(s) for s in PAGE_SIZES],
                                   width=6, state="readonly")
@@ -171,10 +202,18 @@ class ResultTable(ttk.Frame):
                 self.tree.column(cid, width=CONTENT_WIDTH, minwidth=CONTENT_MIN_WIDTH, anchor="w", stretch=True)
             else:
                 self.tree.column(cid, width=_FIXED_WIDTHS.get(key, 150), minwidth=50, anchor="w", stretch=False)
+        self._identities = [source_identity(a) for a in meta.get("attachments", [])]
+        self._thumbs_ready = bool(meta.get("attachment_found", 0)) and pillow_available()
+        self._requested.clear()
+        if self._thumbs_ready:
+            self.thumbs_check.pack(side="left", padx=(0, 14))
+        else:
+            self.thumbs_check.pack_forget()
+        self._configure_thumb_mode()
         self._status_idx = self._keys.index("status") + 1 if "status" in self._keys else None
         self._dir_idx = self._keys.index("direction") + 1 if "direction" in self._keys else None
         if self._status_idx is not None:
-            self.status_combo.pack(side="left", padx=10)
+            self.status_combo.pack(side="left", padx=(0, 14))
         else:
             self.status_combo.pack_forget()
 
@@ -230,9 +269,13 @@ class ResultTable(ttk.Frame):
         need_count = fkey != self._count_key
         self._inflight[token] = (fkey, page)
 
+        want_refs = self.thumbs_var.get() and self._thumbs_ready
+
         def job(store: CaseStore):
             count = store.count(q, tz) if need_count else None
-            return count, store.page(q, page * size, size, tz)
+            rows = store.page(q, page * size, size, tz)
+            refs = store.attachment_refs([r[0] for r in rows]) if want_refs else {}
+            return count, rows, refs
 
         self.count_var.set("Đang tải…")
         self.worker.submit(token, job)
@@ -254,7 +297,7 @@ class ResultTable(ttk.Frame):
 
     def _apply(self, meta: tuple, result: tuple) -> None:
         fkey, page = meta
-        count, rows = result
+        count, rows, refs = result
         if count is not None:
             self._count, self._count_key = count, fkey
         self.page_index = page
@@ -263,7 +306,7 @@ class ResultTable(ttk.Frame):
             status = values[self._status_idx] if self._status_idx is not None else ""
             outgoing = self._dir_idx is not None and values[self._dir_idx] == "Gửi"
             if status:
-                tag = "recovered_attr" if status == STATUS_ATTR else "recovered"
+                tag = "recovered_attr" if status in STATE_STATUSES else "recovered"
             else:
                 tag = "out" if outgoing else ("odd" if pos % 2 else "even")
             self.tree.insert("", "end", iid=str(row_id), values=[_display(v) for v in values], tags=(tag,))
@@ -276,6 +319,61 @@ class ResultTable(ttk.Frame):
             self.count_var.set(f"{self._count:,} / {self._total:,} tin nhắn (đã lọc)")
         self.tree.yview_moveto(0)
         self._set_preview(None)
+        self._last_refs = refs
+        self._load_thumbs(refs)
+
+    # ============================================================ ảnh thu nhỏ
+    def _configure_thumb_mode(self) -> None:
+        """Bật/tắt cột ảnh (#0) và tăng chiều cao dòng để vừa ảnh."""
+        if self.thumbs_var.get() and self._thumbs_ready:
+            self.tree.configure(style="Thumbs.Treeview", show=("tree", "headings"))
+            self.tree.column("#0", width=THUMB_SIZE + 18, minwidth=THUMB_SIZE + 18, stretch=False, anchor="center")
+            self.tree.heading("#0", text="Ảnh")
+        else:
+            self.tree.configure(style="Treeview", show="headings")
+
+    def _on_thumbs_toggle(self) -> None:
+        self._configure_thumb_mode()
+        self._request()
+
+    def _load_thumbs(self, refs: dict[int, tuple[int, str]]) -> None:
+        """Nạp ảnh đã có trong cache (từng đợt nhỏ để không làm khựng) và yêu cầu tạo các ảnh còn thiếu."""
+        self._thumb_token += 1
+        self._thumb_imgs = {}
+        self._thumb_queue = []
+        if not refs or not (self.thumbs_var.get() and self._thumbs_ready):
+            return
+        missing = []
+        for row_id, (idx, rel) in refs.items():
+            path = thumb_path(self.thumb_cache_dir, thumb_key(self._identities[idx], rel))
+            if path.is_file():
+                self._thumb_queue.append((row_id, path))
+            elif (idx, rel) not in self._requested:
+                self._requested.add((idx, rel))      # mỗi tệp chỉ yêu cầu MỘT lần (tệp hỏng/thiếu không gây lặp vô hạn)
+                missing.append([row_id, idx, rel])
+        if missing and self.on_request_thumbs:
+            self.on_request_thumbs(missing)
+        self._step_thumbs(self._thumb_token)
+
+    def _step_thumbs(self, token: int) -> None:
+        if token != self._thumb_token:               # đã sang trang khác
+            return
+        for _ in range(20):
+            if not self._thumb_queue:
+                return
+            row_id, path = self._thumb_queue.pop(0)
+            try:
+                img = tk.PhotoImage(file=str(path))
+                self._thumb_imgs[row_id] = img
+                self.tree.item(str(row_id), image=img)
+            except tk.TclError:
+                continue
+        if self._thumb_queue:
+            self.after(5, lambda: self._step_thumbs(token))
+
+    def refresh_thumbs(self) -> None:
+        """Gọi khi tiến trình nền tạo xong ảnh thu nhỏ."""
+        self._load_thumbs(self._last_refs)
 
     def _pages(self) -> int:
         return max(1, -(-self._count // self.page_size))
@@ -429,8 +527,8 @@ class RowDetailDialog(tk.Toplevel):
         buttons.grid(row=1, column=0, sticky="e", padx=8, pady=(0, 8))
         if on_open_attachment:
             ttk.Button(buttons, text="Mở file đính kèm", style="Accent.TButton",
-                       command=on_open_attachment).pack(side="left", padx=4)
-        ttk.Button(buttons, text="Sao chép", command=self._copy).pack(side="left", padx=4)
+                       command=on_open_attachment).pack(side="left", padx=(0, 10))
+        ttk.Button(buttons, text="Sao chép", command=self._copy).pack(side="left", padx=(0, 10))
         ttk.Button(buttons, text="Đóng", command=self.destroy).pack(side="left")
         self.bind("<Escape>", lambda _e: self.destroy())
         text.focus_set()
@@ -484,23 +582,34 @@ class PercentBar(tk.Canvas):
             self._phase = (self._phase + 4) % 100
             self._draw()
 
+    @staticmethod
+    def _round_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
+        r = max(0.0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+        return [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+                x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+
+    def _pill(self, x1: float, y1: float, x2: float, y2: float, fill: str, outline: str = "") -> None:
+        pts = self._round_points(x1, y1, x2, y2, (y2 - y1) / 2)
+        self.create_polygon(pts, smooth=True, fill=fill, outline=outline)
+
     def _draw(self) -> None:
         w = self.winfo_width() if self.winfo_width() > 1 else self._cfg_w
         h = self.winfo_height() if self.winfo_height() > 1 else self._cfg_h
         c = self._c
+        self.configure(background=c.get("bg", c["trough"]))
         self.delete("all")
-        self.create_rectangle(0, 0, w - 1, h - 1, fill=c["trough"], outline=c["border"])
+        self._pill(1, 1, w - 2, h - 2, c["trough"], c["border"])           # rãnh hình viên thuốc
         text_color = c["fg"]
         if self._active and self._known:
-            fw = int((w - 2) * self._pct / 100)
+            fw = int((w - 6) * self._pct / 100)
             if fw > 0:
-                self.create_rectangle(1, 1, 1 + fw, h - 2, fill=c["fill"], outline="")
+                self._pill(3, 3, 3 + max(fw, h - 6), h - 4, c["fill"])
             if self._pct >= 50:
                 text_color = c["on_fill"]
         elif self._active:
-            bw = max(30, (w - 2) // 4)
-            x = 1 + int((w - 2 - bw) * self._phase / 100)
-            self.create_rectangle(x, 1, x + bw, h - 2, fill=c["fill"], outline="")
+            bw = max(40, (w - 6) // 4)
+            x = 3 + int((w - 6 - bw) * self._phase / 100)
+            self._pill(x, 3, x + bw, h - 4, c["fill"])
             text_color = c["on_fill"]
         label = percent_label(self._pct, self._active, self._known)
         if label:

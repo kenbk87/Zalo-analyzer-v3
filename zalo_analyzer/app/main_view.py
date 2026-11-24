@@ -13,8 +13,9 @@ from tkinter import scrolledtext, ttk
 from zalo_analyzer.app.controller import AppController
 from zalo_analyzer.app.settings import load_settings, save_settings
 from zalo_analyzer.app.theme import bar_colors, current_engine, load_themes, theme_report, use_theme
-from zalo_analyzer.app.widgets import ConversationSidebar, PercentBar, ResultTable, RowDetailDialog
+from zalo_analyzer.app.widgets import Card, ConversationSidebar, PercentBar, ResultTable, RowDetailDialog
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, REPORT_TEMPLATE
+from zalo_analyzer.core.thumbnails import pillow_available
 from zalo_analyzer.core.timeutil import TZ_CHOICES, format_ms, parse_tz
 from zalo_analyzer.core.services.summary import SUMMARY_COLUMNS
 from zalo_analyzer.core.store.case_store import Query
@@ -54,6 +55,8 @@ class MainView(ttk.Frame):
         master.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(100, self._poll)
         self.append_logs([f"Giao diện: {current_engine()}", *theme_report().splitlines()[1:]])
+        if not pillow_available():
+            self.append_logs(["Ảnh thu nhỏ: cần cài thư viện Pillow (pip install Pillow) để xem trước ảnh trong bảng"])
 
     # ================================================================ dựng giao diện
     def _build_menu(self) -> None:
@@ -109,28 +112,29 @@ class MainView(ttk.Frame):
         self.source_summary = tk.StringVar(value="")
         ttk.Label(wrap, textvariable=self.source_summary, style="Muted.TLabel").grid(row=0, column=1, sticky="w", padx=10)
 
-        box = ttk.LabelFrame(wrap, text="Nguồn dữ liệu", padding=(10, 6))
-        box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        self.source_box = box
+        card = Card(wrap, "Nguồn dữ liệu")
+        card.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.source_box = card
+        box = card.body
         self._source_collapsed = False
         box.columnconfigure(1, weight=1)
         self.source_var, self.workdir_var = tk.StringVar(), tk.StringVar()
 
-        ttk.Label(box, text="Ảnh / thư mục:").grid(row=0, column=0, sticky="e", padx=(0, 6))
-        ttk.Entry(box, textvariable=self.source_var).grid(row=0, column=1, sticky="ew", pady=3)
+        ttk.Label(box, text="Ảnh / thư mục:").grid(row=0, column=0, sticky="e", padx=(0, 10))
+        ttk.Entry(box, textvariable=self.source_var).grid(row=0, column=1, sticky="ew", pady=4)
         b1 = ttk.Button(box, text="Chọn file ảnh...", command=self._pick_archive)
-        b1.grid(row=0, column=2, padx=(8, 0))
+        b1.grid(row=0, column=2, padx=(12, 0), pady=4)
         b2 = ttk.Button(box, text="Chọn thư mục...", command=self._pick_folder)
-        b2.grid(row=0, column=3, padx=(6, 0))
+        b2.grid(row=0, column=3, padx=(10, 0), pady=4)
 
-        ttk.Label(box, text="Thư mục làm việc:").grid(row=1, column=0, sticky="e", padx=(0, 6))
-        ttk.Entry(box, textvariable=self.workdir_var).grid(row=1, column=1, sticky="ew", pady=3)
+        ttk.Label(box, text="Thư mục làm việc:").grid(row=1, column=0, sticky="e", padx=(0, 10))
+        ttk.Entry(box, textvariable=self.workdir_var).grid(row=1, column=1, sticky="ew", pady=4)
         b3 = ttk.Button(box, text="Chọn...", command=self._pick_workdir)
-        b3.grid(row=1, column=2, padx=(8, 0))
+        b3.grid(row=1, column=2, padx=(12, 0), pady=4)
 
         self.full_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(box, text="Giải nén toàn bộ ảnh (chậm, tốn dung lượng)",
-                        variable=self.full_var).grid(row=2, column=1, sticky="w")
+                        variable=self.full_var).grid(row=2, column=1, sticky="w", pady=(6, 0))
         self.recover_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(box, text="Phục hồi tin nhắn đã xóa/đã sửa (phân tích file WAL và vùng trống của DB)",
                         variable=self.recover_var).grid(row=3, column=1, columnspan=3, sticky="w")
@@ -139,7 +143,7 @@ class MainView(ttk.Frame):
                   style="Muted.TLabel").grid(row=4, column=1, columnspan=3, sticky="w")
 
         self.btn_analyze = ttk.Button(box, text="Phân tích", style="Accent.TButton", command=self._on_analyze)
-        self.btn_analyze.grid(row=1, column=3, rowspan=3, padx=(6, 0), sticky="ns")
+        self.btn_analyze.grid(row=1, column=3, rowspan=3, padx=(10, 0), pady=4, sticky="nsew")
         self._analyze_widgets += [b1, b2, b3, self.btn_analyze]
 
     def _toggle_source(self) -> None:
@@ -169,13 +173,25 @@ class MainView(ttk.Frame):
         split.grid(row=0, column=0, sticky="nsew")
         self.sidebar = ConversationSidebar(split, on_select=self._on_sidebar_select)
         split.add(self.sidebar, weight=1)
-        self.table = ResultTable(split, on_detail=self._show_detail, on_query_change=self._sync_sidebar)
+        self.table = ResultTable(split, on_detail=self._show_detail, on_query_change=self._sync_sidebar,
+                                 on_request_thumbs=lambda items: self.controller.request_thumbs(items))
         split.add(self.table, weight=5)
-        self.empty_label = ttk.Label(
-            msg_tab, justify="center", style="Muted.TLabel",
-            text="Chưa có dữ liệu\n\nNhấn Ctrl+O để chọn file ảnh (.zip / .tar), hoặc chọn thư mục đã giải nén,\n"
-                 "rồi bấm Phân tích. Có thể mở lại kết quả đã lưu ở menu Tệp.")
-        self.empty_label.place(relx=0.5, rely=0.45, anchor="center")
+        self.split = split
+        self.welcome = ttk.Frame(msg_tab)           # cùng ô lưới với `split`; chỉ HIỆN khi chưa có dữ liệu (không đè lên gì)
+        self.welcome.grid(row=0, column=0, sticky="nsew")
+        split.grid_remove()
+        inner = ttk.Frame(self.welcome)
+        inner.place(relx=0.5, rely=0.42, anchor="center")
+        ttk.Label(inner, text="Chào mừng đến với Zalo Analyzer", style="Title.TLabel").grid(row=0, column=0, columnspan=3)
+        ttk.Label(inner, justify="center", style="Muted.TLabel",
+                  text="Chọn file ảnh (.zip / .tar / .tar.gz) hoặc thư mục đã giải nén để bắt đầu phân tích."
+                  ).grid(row=1, column=0, columnspan=3, pady=(6, 22))
+        for i, (text, cmd, style) in enumerate([("Mở file ảnh…", self._pick_archive, "Accent.TButton"),
+                                                ("Chọn thư mục…", self._pick_folder, "TButton"),
+                                                ("Mở kết quả đã lưu…", self._pick_case, "TButton")]):
+            ttk.Button(inner, text=text, style=style, command=cmd).grid(row=2, column=i, padx=8, ipadx=6)
+        self.welcome_status = tk.StringVar(value="")
+        ttk.Label(inner, textvariable=self.welcome_status, style="Muted.TLabel").grid(row=3, column=0, columnspan=3, pady=(20, 0))
         self.notebook.add(msg_tab, text="  Tin nhắn  ")
 
         # -- Tổng quan
@@ -187,12 +203,13 @@ class MainView(ttk.Frame):
         self.kpi_vars: dict[str, tk.StringVar] = {}
         for i, caption in enumerate(["Tin nhắn", "Hội thoại", "Liên hệ", "Tin phục hồi", "Có đính kèm"]):
             cards.columnconfigure(i, weight=1, uniform="kpi")
-            card = ttk.LabelFrame(cards, text=caption, padding=(12, 6))
-            card.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            card = Card(cards, caption, padding=(14, 8))
+            card.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 10, 0))
             self.kpi_vars[caption] = tk.StringVar(value="—")
-            ttk.Label(card, textvariable=self.kpi_vars[caption], style="Kpi.TLabel").pack(anchor="w")
-        info = ttk.LabelFrame(ov, text="Thông tin phân tích", padding=10)
-        info.grid(row=1, column=0, sticky="ns", padx=(0, 10))
+            ttk.Label(card.body, textvariable=self.kpi_vars[caption], style="Kpi.TLabel").pack(anchor="w")
+        info_card = Card(ov, "Thông tin phân tích")
+        info_card.grid(row=1, column=0, sticky="ns", padx=(0, 10))
+        info = info_card.body
         self.info_vars: dict[str, tk.StringVar] = {}
         for r, key in enumerate(["Nền tảng", "ID chủ tài khoản", "Tên chủ tài khoản", "Số hội thoại",
                                  "Số tin nhắn", "Tin nhắn phục hồi", "Số liên hệ", "Từ", "Đến"]):
@@ -205,8 +222,9 @@ class MainView(ttk.Frame):
         sha = ttk.Entry(info, textvariable=self.sha_var, state="readonly", width=34)
         sha.grid(row=9, column=1, sticky="w", padx=(10, 0))
 
-        conv = ttk.LabelFrame(ov, text="Hội thoại (nhấp đúp để lọc trong tab Tin nhắn)", padding=8)
-        conv.grid(row=1, column=1, sticky="nsew")
+        conv_card = Card(ov, "Hội thoại (nhấp đúp để lọc trong tab Tin nhắn)")
+        conv_card.grid(row=1, column=1, sticky="nsew")
+        conv = conv_card.body
         conv.columnconfigure(0, weight=1)
         conv.rowconfigure(0, weight=1)
         self.conv_tree = ttk.Treeview(conv, columns=SUMMARY_COLUMNS, show="headings", selectmode="browse")
@@ -229,23 +247,24 @@ class MainView(ttk.Frame):
         self.notebook.add(log, text="  Nhật ký  ")
 
     def _build_actions(self) -> None:
-        box = ttk.LabelFrame(self, text="Xuất dữ liệu", padding=(10, 6))
-        box.grid(row=3, column=0, sticky="ew", padx=12, pady=6)
+        card = Card(self, "Xuất dữ liệu", padding=(14, 8))
+        card.grid(row=3, column=0, sticky="ew", padx=12, pady=8)
+        box = card.body
         self.fmt_var = tk.StringVar(value="xlsx")
         for i, (text, value) in enumerate([("Excel (.xlsx)", "xlsx"), ("HTML", "html"), ("CSV", "csv")]):
-            ttk.Radiobutton(box, text=text, variable=self.fmt_var, value=value).grid(row=0, column=i, padx=(0, 12))
+            ttk.Radiobutton(box, text=text, variable=self.fmt_var, value=value).grid(row=0, column=i, padx=(0, 16))
         self.attach_var = tk.BooleanVar(value=True)
         self.delete_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(box, text="Kèm tệp đính kèm", variable=self.attach_var).grid(row=0, column=3, padx=(12, 12))
+        ttk.Checkbutton(box, text="Kèm tệp đính kèm", variable=self.attach_var).grid(row=0, column=3, padx=(12, 16))
         ttk.Checkbutton(box, text="Xóa thư mục làm việc sau khi xuất",
-                        variable=self.delete_var).grid(row=0, column=4, padx=(0, 12))
+                        variable=self.delete_var).grid(row=0, column=4, padx=(0, 16))
         box.columnconfigure(5, weight=1)
         self.btn_export = ttk.Button(box, text="Xuất", style="Accent.TButton", command=self._on_export)
-        self.btn_export.grid(row=0, column=6, padx=4)
+        self.btn_export.grid(row=0, column=6, padx=(0, 12), ipadx=10)
         self.btn_open = ttk.Button(box, text="Mở thư mục xuất", command=self._on_open)
-        self.btn_open.grid(row=0, column=7, padx=4)
+        self.btn_open.grid(row=0, column=7, padx=(0, 12))
         self.btn_report = ttk.Button(box, text="Tạo báo cáo", command=self._on_report)
-        self.btn_report.grid(row=0, column=8, padx=(4, 0))
+        self.btn_report.grid(row=0, column=8)
         if ToolTip:
             ToolTip(self.btn_report, "Tạo báo cáo .docx từ template Report.docx")
 
@@ -258,9 +277,9 @@ class MainView(ttk.Frame):
         self.stat_var = tk.StringVar(value="")
         ttk.Label(bar, textvariable=self.stat_var, style="Muted.TLabel").grid(row=0, column=1, sticky="e", padx=(0, 16))
         self.progress = PercentBar(bar, width=280, height=22)
-        self.progress.grid(row=0, column=2, sticky="e", padx=(0, 8))
+        self.progress.grid(row=0, column=2, sticky="e", padx=(0, 12))
         self.btn_cancel = ttk.Button(bar, text="Hủy tác vụ", command=self._on_cancel, state="disabled")
-        self.btn_cancel.grid(row=0, column=3, sticky="e")
+        self.btn_cancel.grid(row=0, column=3, sticky="e", padx=(4, 0))
 
     # ================================================================ cài đặt, phím tắt
     def _apply_settings(self) -> None:
@@ -275,6 +294,7 @@ class MainView(ttk.Frame):
         self.attach_var.set(bool(s["with_attachments"]))
         self.full_var.set(bool(s["full_extract"]))
         self.recover_var.set(bool(s["recover"]))
+        self.table.thumbs_var.set(bool(s["show_thumbs"]))
         self.workdir_var.set(s["last_workdir"])
 
     def _bind_keys(self) -> None:
@@ -290,7 +310,8 @@ class MainView(ttk.Frame):
         s = self.settings
         s.update(dark=self.dark_var.get(), tz=self.tz_var.get(), format=self.fmt_var.get(),
                  with_attachments=self.attach_var.get(), full_extract=self.full_var.get(),
-                 recover=self.recover_var.get(), last_workdir=self.workdir_var.get(),
+                 recover=self.recover_var.get(), show_thumbs=self.table.thumbs_var.get(),
+                 last_workdir=self.workdir_var.get(),
                  last_export_dir=self.last_export_dir or "")
         save_settings(s)
         self.controller.shutdown()
@@ -417,6 +438,7 @@ class MainView(ttk.Frame):
         self.btn_export.config(state="disabled" if "export" in kinds else "normal")
         self.btn_report.config(state="disabled" if "report" in kinds else "normal")
         self.btn_cancel.config(state="normal" if labels else "disabled")
+        self.welcome_status.set("Đang phân tích, vui lòng đợi…" if "analyze" in kinds else "")
         if labels:
             self.progress.start()
             self.status_var.set(("Đang chạy: " + "; ".join(labels)) if len(labels) < 3 else f"Đang chạy {len(labels)} tác vụ")
@@ -424,12 +446,16 @@ class MainView(ttk.Frame):
             self.progress.stop()
             self.status_var.set("Sẵn sàng")
 
+    def refresh_thumbs(self) -> None:
+        self.table.refresh_thumbs()
+
     def set_sha256(self, value: str) -> None:
         self.sha_var.set(value or "—")
 
     def show_result(self, meta: dict, case_path: str) -> None:
         self._last_meta = meta
-        self.empty_label.place_forget()
+        self.welcome.grid_remove()
+        self.split.grid()
         self.table.load(case_path, self.controller.tz_hours)
         self.sidebar.load(meta.get("summary", []), meta.get("message_count", 0))
         v = self.info_vars
@@ -440,8 +466,9 @@ class MainView(ttk.Frame):
         v["Số tin nhắn"].set(f"{meta.get('message_count', 0):,}")
         total = meta.get("recovered_total", 0)
         v["Tin nhắn phục hồi"].set(
-            f"{total:,}: đã bị xóa {meta.get('recovered_deleted', 0):,}; bị sửa/thu hồi {meta.get('recovered_edited', 0):,}; "
-            f"chỉ đổi thuộc tính {meta.get('recovered_attr', 0):,}"
+            f"{total:,}: xóa {meta.get('recovered_deleted', 0):,}; sửa/thu hồi {meta.get('recovered_edited', 0):,}; "
+            f"đã gửi {meta.get('recovered_sent', 0):,}; đã xem {meta.get('recovered_seen', 0):,}; "
+            f"đổi thuộc tính {meta.get('recovered_attr', 0):,}"
             if total else ("0" if self.recover_var.get() else "(chưa bật phục hồi)"))
         v["Số liên hệ"].set(f"{meta.get('contacts_count', 0):,}")
         self.set_sha256(meta.get("sha256", ""))

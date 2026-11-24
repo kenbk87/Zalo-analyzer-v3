@@ -11,7 +11,7 @@ from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, i
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    read_conversation_dbs, recovered_messages, relative_source, resolve_receiver, safe_query, to_int, to_text, ts_to_ms,
+    load_table, read_conversation_dbs, recovered_messages, relative_source, resolve_receiver, safe_query, to_int, to_text, ts_to_ms,
 )
 
 
@@ -114,8 +114,7 @@ class AndroidParser(ZaloParser):
             owner_rows = db.query("SELECT currentUserUid FROM chat_content WHERE currentUserUid IS NOT NULL LIMIT 1")
             owner = to_int(owner_rows[0][0]) if owner_rows else None
             cols = ["senderUid", "message", "ownerId", "timestamp", "localpath"]
-            rows = db.select_existing("chat_content", cols, with_rowid=True)
-            info = db.table_info("chat_content") if self.recover else None
+            table = load_table(db, "chat_content", cols)
 
         if owner is not None:
             result.accounts.append(Account(owner, result.name_of(owner), main_db.parent))
@@ -132,9 +131,9 @@ class AndroidParser(ZaloParser):
                 source_file=src, account_id=owner, status=status, origin=origin, note=note,
             )
 
-        msgs = [make(r[1:]) for r in rows]
+        msgs = [make(table.pick(r[1:])) for r in table.live_rows]
         if self.recover:
-            msgs += recovered_messages(main_db, info, cols, "timestamp", rows, rp, make, "message", {
+            msgs += recovered_messages(main_db, table, "timestamp", rp, make, "message", {
                 "senderUid": "Người gửi", "message": "Nội dung", "ownerId": "Hội thoại",
                 "timestamp": "Thời gian", "localpath": "Đường dẫn"})
         result.messages.extend(msgs)

@@ -24,10 +24,12 @@ from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.store.case_store import CaseStore
 from zalo_analyzer.core.tasks import Task, TaskRunner
+from zalo_analyzer.core.thumbnails import THUMB_SIZE
 
 JOBS_MODULE = "zalo_analyzer.core.jobs"
 DEFAULT_CASE_DIR = Path.home() / ".zalo_analyzer" / "cases"
 DEFAULT_CACHE_DIR = Path.home() / ".zalo_analyzer" / "cache"
+DEFAULT_THUMB_DIR = Path.home() / ".zalo_analyzer" / "thumbs"
 PUMP_BUDGET_S = 0.012
 MAX_LOG_LINES_PER_TICK = 400
 
@@ -45,6 +47,7 @@ class AppController:
         self.extracted_dir: Path | None = None
         self._logs: "collections.deque[str]" = collections.deque()
         self._progress: float | None = None
+        self._pending_thumbs: list | None = None
 
     # ================================================================ vòng lặp UI
     def pump(self) -> None:
@@ -66,7 +69,8 @@ class AppController:
 
     # ================================================================ chạy tác vụ
     def _start(self, kind: str, label: str, func: str, params: dict,
-               on_done: Callable[[Any], None]) -> Task | None:
+               on_done: Callable[[Any], None], quiet: bool = False) -> Task | None:
+        """quiet=True: tác vụ phụ (vd. ảnh thu nhỏ) - không ghi 'Bắt đầu' và lỗi chỉ ghi nhật ký, không hiện hộp thoại."""
         if kind == "analyze" and self.runner.running("analyze"):
             self.view.show_warning("Đang có một tác vụ phân tích chạy. Hãy đợi hoặc bấm Hủy.")
             return None
@@ -79,14 +83,17 @@ class AppController:
                 self.view.append_logs([f"Đã hủy: {task.label}"])
             else:
                 self.audit.add("error", {"task": task.label, "detail": str(payload)[-2000:]})
-                self.view.append_logs([f"LỖI ({task.label}): {str(payload).strip().splitlines()[-1]}"])
-                self.view.show_error(f"{task.label} không thành công:\n\n{str(payload).strip().splitlines()[-1]}")
+                last = str(payload).strip().splitlines()[-1]
+                self.view.append_logs([f"LỖI ({task.label}): {last}"])
+                if not quiet:
+                    self.view.show_error(f"{task.label} không thành công:\n\n{last}")
 
         task = self.runner.start(kind, label, JOBS_MODULE, func, params,
                                  on_log=self._logs.append,
                                  on_progress=lambda p: setattr(self, "_progress", p),
                                  on_finish=finished)
-        self.view.append_logs([f"Bắt đầu: {label}"])
+        if not quiet:
+            self.view.append_logs([f"Bắt đầu: {label}"])
         self._refresh_tasks()
         return task
 
@@ -174,6 +181,24 @@ class AppController:
             self.view.show_info(f"Đã tạo báo cáo: {payload['output']}")
 
         self._start("report", "Tạo báo cáo", "report_job", params, done)
+
+    # ================================================================ ảnh thu nhỏ
+    def request_thumbs(self, items: list) -> None:
+        """Tạo ảnh thu nhỏ cho các dòng đang hiển thị. Một lúc chỉ chạy một tác vụ; yêu cầu mới nhất được giữ lại."""
+        if not self.case_path or not self.meta:
+            return
+        if self.runner.running("thumbs"):
+            self._pending_thumbs = items
+            return
+        params = {"items": items, "sources": self.meta.get("attachments", []),
+                  "cache_dir": str(DEFAULT_THUMB_DIR), "size": THUMB_SIZE}
+        self._start("thumbs", "Tạo ảnh thu nhỏ", "thumbs_job", params, self._thumbs_done, quiet=True)
+
+    def _thumbs_done(self, _payload: Any) -> None:
+        self.view.refresh_thumbs()
+        if self._pending_thumbs:
+            items, self._pending_thumbs = self._pending_thumbs, None
+            self.request_thumbs(items)
 
     # ================================================================ mở tệp đính kèm
     def open_attachment(self, row_id: int) -> None:

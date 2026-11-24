@@ -17,6 +17,7 @@ from zalo_analyzer.core.reporter import Reporter
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.export_service import ExportService
 from zalo_analyzer.core.services.report_service import ReportService
+from zalo_analyzer.core.thumbnails import make_thumbnail, source_identity, thumb_key, thumb_path
 from zalo_analyzer.core.store.case_store import CaseStore, attachments_from_meta, update_meta, write_case
 from zalo_analyzer.core.timeutil import format_tz
 
@@ -121,6 +122,44 @@ def extract_file_job(rp: Reporter, p: dict) -> dict:
     if not ArchiveReader(p["archive"]).extract_member(p["member"], p["dest"]):
         raise FileNotFoundError(f"Không thấy tệp trong ảnh: {p['member']}")
     return {"file": str(p["dest"])}
+
+
+def thumbs_job(rp: Reporter, p: dict) -> dict:
+    """p: items [(id, chỉ_số_nguồn, đường_dẫn_tương_đối)], sources (meta['attachments']), cache_dir, size.
+
+    Tạo PNG thu nhỏ vào cache_dir/<khóa>.png. Ảnh nén: các tệp cần thiết được trích xuất trong MỘT lượt duyệt."""
+    import shutil
+    import tempfile
+    size, cache = int(p["size"]), Path(p["cache_dir"])
+    sources: list[dict] = p["sources"]
+    todo: dict[int, list[tuple[str, Path]]] = {}          # chỉ số nguồn -> [(đường dẫn tương đối, tệp thumb)]
+    for _id, idx, rel in p["items"]:
+        dest = thumb_path(cache, thumb_key(source_identity(sources[idx]), rel, size))
+        if not dest.is_file():
+            todo.setdefault(idx, []).append((rel, dest))
+    made = 0
+    for idx, entries in todo.items():
+        src = sources[idx]
+        if src.get("path"):
+            for rel, dest in entries:
+                f = Path(src["path"]) / rel
+                if f.is_file():
+                    make_thumbnail(f, dest, size)
+                    made += 1
+            continue
+        tmp = Path(tempfile.mkdtemp(prefix="zalo_thumbs_"))
+        try:
+            wanted = {f"{src['archive_prefix']}/{rel}": tmp / f"{n}{Path(rel).suffix}" for n, (rel, _d) in enumerate(entries)}
+            ArchiveReader(src["archive"]).extract_members(wanted)
+            for n, (rel, dest) in enumerate(entries):
+                f = tmp / f"{n}{Path(rel).suffix}"
+                if f.is_file():
+                    # giữ đúng đuôi tệp gốc để nhận diện loại; tên tạm không ảnh hưởng ảnh thu nhỏ
+                    make_thumbnail(f, dest, size)
+                    made += 1
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return {"made": made}
 
 
 def report_job(rp: Reporter, p: dict) -> dict:

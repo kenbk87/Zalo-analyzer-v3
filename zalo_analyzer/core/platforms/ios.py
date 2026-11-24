@@ -12,7 +12,7 @@ from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
+    load_table, read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
 )
 
 _PROFILE_CONTACT_SQL = (
@@ -152,8 +152,7 @@ class IOSParser(ZaloParser):
             src = relative_source(path, app_dir)
             try:
                 with SQLiteSource(path) as db:
-                    rows = db.select_existing(table, cols, with_rowid=True)
-                    info = db.table_info(table) if self.recover else None
+                    data = load_table(db, table, cols)
             except SQLiteReadError as exc:
                 self.reporter.log(f"Lỗi đọc {table}: {exc}")
                 continue
@@ -168,9 +167,9 @@ class IOSParser(ZaloParser):
                     source_file=_src, account_id=owner, status=status, origin=origin, note=note,
                 )
 
-            msgs = [make(r[1:]) for r in rows]
+            msgs = [make(data.pick(r[1:])) for r in data.live_rows]
             if self.recover:
-                msgs += recovered_messages(path, info, cols, "ts", rows, self.reporter, make, "message", {
+                msgs += recovered_messages(path, data, "ts", self.reporter, make, "message", {
                     "fuid": "Người gửi", "tuid": "Người nhận", "message": "Nội dung", "ts": "Thời gian",
                     "metadata": "Metadata"})
             result.messages.extend(msgs)

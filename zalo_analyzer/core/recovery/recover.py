@@ -30,12 +30,12 @@ _CHUNK_PAGES = 256
 
 @dataclass
 class RecoveredRow:
-    values: tuple                       # theo thứ tự `wanted`
+    values: tuple                       # TOÀN BỘ cột của bảng (theo PRAGMA table_info), cột rowid-alias = rowid
     rowid: int | None
     kind: str                           # 'deleted' (rowid không còn) | 'modified' (rowid còn, nội dung khác)
     origin: str
     changed: tuple[str, ...] = ()       # (kind='modified') tên các cột khác với bản hiện hành
-    live: tuple | None = None           # (kind='modified') giá trị hiện hành của cùng rowid
+    live: tuple | None = None           # (kind='modified') toàn bộ cột hiện hành của cùng rowid
 
 
 @dataclass
@@ -63,12 +63,12 @@ def build_spec(table_info: list[tuple], ts_column: str) -> TableSpec | None:
     return TableSpec(cols, low.index(ts_column.lower()), alias)
 
 
-def recover_deleted(db_path: str | Path, table_info: list[tuple], wanted: list[str], ts_column: str,
+def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str,
                     live_rows: list[tuple], reporter: Reporter = NULL_REPORTER,
                     include_db_pages: bool = True) -> tuple[list[RecoveredRow], RecoveryStats]:
-    """live_rows: các dòng HIỆN HÀNH dạng (rowid, *giá trị theo thứ tự `wanted`).
+    """live_rows: các dòng HIỆN HÀNH dạng (rowid, *TẤT CẢ các cột theo thứ tự table_info).
 
-    Trả về các dòng phục hồi với giá trị theo đúng thứ tự `wanted`.
+    So sánh trên TẤT CẢ các cột (không chỉ vài cột hiển thị) nên phát hiện được cả thay đổi trạng thái gửi/xem.
     """
     db_path = Path(db_path)
     stats = RecoveryStats()
@@ -85,9 +85,8 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], wanted: list[s
     usable = page_size - header[20]
     enc = struct.unpack(">I", header[56:60])[0] or 1
 
-    low = [c.lower() for c in spec.columns]
-    wanted_idx = [low.index(w.lower()) if w.lower() in low else None for w in wanted]
-    masked = {k for k, i in enumerate(wanted_idx) if i is not None and i == spec.rowid_alias}
+    masked = {spec.rowid_alias} if spec.rowid_alias is not None else set()
+    ncols = spec.ncols
 
     def key_of(tup: tuple) -> int:
         return hash(tuple(None if k in masked else v for k, v in enumerate(tup)))
@@ -105,9 +104,8 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], wanted: list[s
         return True
 
     def consider(values: list, rowid: int | None, origin: str) -> None:
-        tup = tuple(None if i is None else (rowid if i == spec.rowid_alias else (values[i] if i < len(values) else None))
-                    for i in wanted_idx)
-        h = key_of(tup)
+        full = tuple(rowid if i == spec.rowid_alias else (values[i] if i < len(values) else None) for i in range(ncols))
+        h = key_of(full)
         if h in live_keys:
             return
         cur = found.get(h)
@@ -116,7 +114,7 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], wanted: list[s
                 cur.rowid = rowid
                 _classify(cur)
             return
-        found[h] = row = RecoveredRow(tup, rowid, "deleted", origin)
+        found[h] = row = RecoveredRow(full, rowid, "deleted", origin)
         _classify(row)
 
     def _classify(row: RecoveredRow) -> None:
@@ -125,8 +123,7 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], wanted: list[s
             row.kind, row.changed, row.live = "deleted", (), None
             return
         row.kind, row.live = "modified", live
-        row.changed = tuple(w for k, w in enumerate(wanted)
-                            if k not in masked and row.values[k] != live[k])
+        row.changed = tuple(c for k, c in enumerate(spec.columns) if k not in masked and row.values[k] != live[k])
 
     with open(db_path, "rb") as dbf:
         def db_page(pgno: int) -> bytes | None:

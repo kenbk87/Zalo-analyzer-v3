@@ -134,6 +134,26 @@ class ArchiveReader:
             gen.close()
         return False
 
+    def extract_members(self, wanted: dict[str, Path]) -> int:
+        """Trích xuất NHIỀU tệp trong MỘT lượt duyệt. wanted: {đường dẫn trong archive: tệp đích}; dừng khi đủ."""
+        todo = {(safe_relative(k) or "").lower(): Path(v) for k, v in wanted.items() if safe_relative(k)}
+        found = 0
+        gen = self._iter()
+        try:
+            for name, _size, opener, _frac in gen:
+                if not todo:
+                    break
+                rel = safe_relative(name)
+                dest = todo.pop(rel.lower(), None) if rel else None
+                if dest is not None:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with opener() as src, open(dest, "wb") as out:
+                        shutil.copyfileobj(src, out, 1024 * 1024)
+                    found += 1
+        finally:
+            gen.close()
+        return found
+
     def extract_prefix(self, prefix: str, dest: str | Path, reporter: Reporter = NULL_REPORTER) -> int:
         """Trích xuất mọi file dưới `prefix` (đường dẫn trong archive) vào dest, bỏ phần prefix."""
         prefix = prefix.strip("/")
