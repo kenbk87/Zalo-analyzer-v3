@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ from zalo_analyzer.config.constants import APP_NAME, APP_VERSION, BINNET_DETAIL_
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
 from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
-from zalo_analyzer.core.services.attachments import direction_of, resolve_attachment
+from zalo_analyzer.core.services.attachments import direction_ids, resolve_attachment
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.services.dataframe import format_times, time_label
 
@@ -47,6 +48,14 @@ CREATE TABLE messages (
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
+# Bảng tạm trên đĩa: nhận tin nhắn ngay khi phân tích, chưa cần tên hiển thị/đính kèm (chỉ biết sau khi xong).
+_STAGE_DDL = """
+CREATE TABLE _stage (
+  seq INTEGER PRIMARY KEY, ts INTEGER, account_id INTEGER, status TEXT, note TEXT, sender_id INTEGER,
+  receiver_id INTEGER, conversation_id INTEGER, content TEXT, local_path TEXT, binnet TEXT,
+  binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT);
+"""
+_STAGE_INSERT = "INSERT INTO _stage VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
 _OPTIONAL_ATTR = {"status": "status", "note": "note", "local_path": "local_path", "binnet": "binnet",
                   "metadata": "metadata", "origin": "origin"}
 
@@ -65,116 +74,154 @@ class Query:
 
 
 # ===================================================================== ghi
+class CaseWriter:
+    """Ghi tin nhắn xuống case DB ngay trong lúc phân tích.
+
+    Tin nhắn của mỗi hội thoại được đẩy vào bảng tạm `_stage` (nằm trên đĩa) rồi mới sắp xếp theo thời gian và
+    ghi vào bảng `messages`. Nhờ vậy RAM không phải giữ toàn bộ tin nhắn của vụ việc; cách cũ (gom hết vào
+    danh sách Message rồi mới ghi) làm máy hết RAM và Windows đóng tiến trình khi dữ liệu lớn.
+    """
+
+    def __init__(self, path: str | Path, reporter: Reporter = NULL_REPORTER):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            Path(str(path) + suffix).unlink(missing_ok=True)
+
+        self.path, self.reporter = path, reporter
+        self._lock = threading.Lock()
+        self._seq = 0
+        self.con = sqlite3.connect(str(path), check_same_thread=False)
+        self.con.execute("PRAGMA journal_mode=OFF")
+        self.con.execute("PRAGMA synchronous=OFF")
+        self.con.execute("PRAGMA temp_store=FILE")      # sắp xếp bằng file tạm, không chiếm RAM
+        self.con.executescript(_DDL)
+        self.con.executescript(_STAGE_DDL)
+        self.con.commit()
+
+    def add(self, messages) -> None:
+        """Nhận tin nhắn của một hội thoại (có thể gọi từ nhiều luồng đọc song song)."""
+        with self._lock:
+            for start in range(0, len(messages), BATCH):
+                batch = []
+                for m in messages[start:start + BATCH]:
+                    self._seq += 1
+                    batch.append((self._seq, m.timestamp_ms, m.account_id, m.status, m.note, m.sender_id,
+                                  m.receiver_id, m.conversation_id, m.content, m.local_path, m.binnet,
+                                  m.binnet_detail, m.binnet_raw, m.metadata, m.origin, m.source_file))
+                self.con.executemany(_STAGE_INSERT, batch)
+            self.con.commit()
+
+    def finish(self, result: ParseResult, extra_meta: dict | None = None) -> dict:
+        """Sắp xếp theo thời gian, ghi bảng `messages`, tạo chỉ mục rồi ghi metadata."""
+        con, reporter = self.con, self.reporter
+        contacts = result.contacts
+
+        def name(i):
+            return contacts.get(i, "") if i is not None else ""
+
+        def sid(i):
+            return "" if i is None else str(i)
+
+        total = con.execute("SELECT COUNT(*) FROM _stage").fetchone()[0]
+        flags = dict.fromkeys(OPTIONAL_COLUMNS, False)
+        have_sources, files = bool(result.attachments), result.attachment_files
+        att_total = att_found = 0
+        first_ts = last_ts = None
+        by_status: dict[str, int] = {}
+        conv: dict[tuple, list] = {}         # (conversation_id, tên) -> [số tin, ts đầu, ts cuối]
+        cur = con.execute("SELECT ts, account_id, status, note, sender_id, receiver_id, conversation_id, content,"
+                          " local_path, binnet, binnet_detail, binnet_raw, metadata, origin, source"
+                          " FROM _stage ORDER BY (ts IS NULL), ts, seq")
+        written = 0
+        while True:
+            chunk = cur.fetchmany(BATCH)
+            if not chunk:
+                break
+            batch = []
+            for (ts, account_id, status, note, sender_id, receiver_id, conversation_id, content, local_path,
+                 binnet, binnet_detail, binnet_raw, metadata, origin, source) in chunk:
+                written += 1
+                status, note = status or "", note or ""
+                content, local_path = content or "", local_path or ""
+                sn, rn, cn = name(sender_id), name(receiver_id), name(conversation_id)
+                for key, value in (("status", status), ("note", note), ("local_path", local_path),
+                                   ("binnet", binnet), ("metadata", metadata), ("origin", origin)):
+                    if value and not flags[key]:
+                        flags[key] = True
+                direction = direction_ids(sender_id, account_id)
+                attachment, ref = resolve_attachment(local_path, files, have_sources)
+                if direction:
+                    flags["direction"] = True
+                if attachment:
+                    flags["attachment"] = True
+                    att_total += 1
+                    att_found += ref is not None
+                # Tổng hợp ngay trong lúc ghi: khỏi phải quét lại cả bảng bằng GROUP BY / MIN / MAX ở bước sau.
+                if ts is not None:
+                    first_ts = ts if first_ts is None else min(first_ts, ts)
+                    last_ts = ts if last_ts is None else max(last_ts, ts)
+                if status:
+                    by_status[status] = by_status.get(status, 0) + 1
+                row = conv.get((conversation_id, cn))
+                if row is None:
+                    conv[(conversation_id, cn)] = [1, ts, ts]
+                else:
+                    row[0] += 1
+                    if ts is not None:
+                        row[1] = ts if row[1] is None else min(row[1], ts)
+                        row[2] = ts if row[2] is None else max(row[2], ts)
+                batch.append((written, ts, direction, status, note, sn, rn, content, attachment, ref, cn,
+                              sid(sender_id), sid(conversation_id), local_path, binnet, binnet_detail,
+                              binnet_raw, metadata, origin, source,
+                              sn.lower(), rn.lower(), cn.lower(), content.lower()))
+            con.executemany(_INSERT, batch)
+            # giữ 100% cho bước cuối (tạo chỉ mục): thanh tiến độ không báo xong khi vẫn còn việc nặng
+            reporter.progress(round(min(written, total) / max(total, 1) * 99, 2))
+        cur.close()
+        con.execute("DROP TABLE _stage")        # bảng tạm chỉ dùng để sắp xếp theo thời gian
+
+        summary = [[cid, cname, row[0], row[1], row[2]]
+                   for (cid, cname), row in sorted(conv.items(), key=lambda kv: -kv[1][0])[:SUMMARY_LIMIT]]
+        first, last = first_ts, last_ts
+        conv.clear()
+
+        reporter.log("Đang tạo chỉ mục tra cứu (bước cuối, có thể mất vài phút với dữ liệu lớn)...")
+        con.execute("CREATE INDEX idx_conv ON messages(conversation_id)")
+
+        meta = {
+            "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
+            "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "platform": result.platform, "source_dir": str(result.source_dir),
+            "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
+            "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
+            "message_count": total, "recovered_total": sum(by_status.values()),
+            "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
+            "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
+            "recovered_attr": by_status.get(STATUS_ATTR, 0),
+            "attachment_total": att_total, "attachment_found": att_found,
+            "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
+            "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,
+                             "archive": str(a.archive) if a.archive else None, "archive_prefix": a.archive_prefix}
+                            for a in result.attachments],
+            "summary": summary, "first_ts": first, "last_ts": last, "warnings": result.warnings,
+        }
+        meta.update(extra_meta or {})
+        con.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in meta.items()])
+        con.commit()
+        con.close()
+        reporter.progress(100)          # chỉ báo 100% khi mọi bước (kể cả tạo chỉ mục) đã xong
+        return meta
+
+
 def write_case(path: str | Path, result: ParseResult, reporter: Reporter = NULL_REPORTER,
                extra_meta: dict | None = None, free_messages: bool = False) -> dict:
-    """Ghi kết quả phân tích ra case DB.
-
-    free_messages=True: giải phóng dần danh sách tin nhắn khi từng khối đã ghi xong, nên lúc tạo chỉ mục và
-    tổng hợp theo hội thoại thì toàn bộ Message không còn nằm trong RAM (tiết kiệm hàng trăm MB tới vài GB
-    với dữ liệu lớn). Khi bật, `result.messages` bị làm rỗng sau khi ghi.
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for suffix in ("", "-journal", "-wal", "-shm"):
-        Path(str(path) + suffix).unlink(missing_ok=True)
-
-    con = sqlite3.connect(path)
-    con.execute("PRAGMA journal_mode=OFF")
-    con.execute("PRAGMA synchronous=OFF")
-    con.executescript(_DDL)
-    contacts = result.contacts
-
-    def name(i):
-        return contacts.get(i, "") if i is not None else ""
-
-    def sid(i):
-        return "" if i is None else str(i)
-
-    ordered = sorted(result.messages, key=lambda m: (m.timestamp_ms is None, m.timestamp_ms or 0))
-    total = len(ordered)
+    """Ghi một ParseResult đã có sẵn toàn bộ tin nhắn ra case DB."""
+    writer = CaseWriter(path, reporter)
+    writer.add(result.messages)
     if free_messages:
-        result.messages.clear()          # chỉ còn `ordered` giữ tham chiếu, rồi được giải phóng theo từng khối
-    flags = dict.fromkeys(OPTIONAL_COLUMNS, False)
-    have_sources, files = bool(result.attachments), result.attachment_files
-    att_total = att_found = 0
-    first_ts = last_ts = None
-    by_status: dict[str, int] = {}
-    conv: dict[tuple, list] = {}         # (conversation_id, tên) -> [số tin, ts đầu, ts cuối]
-    for start in range(0, total, BATCH):
-        chunk = ordered[start:start + BATCH]
-        batch = []
-        for offset, m in enumerate(chunk):
-            i = start + offset + 1
-            sn, rn, cn = name(m.sender_id), name(m.receiver_id), name(m.conversation_id)
-            for key, attr in _OPTIONAL_ATTR.items():
-                if not flags[key] and getattr(m, attr):
-                    flags[key] = True
-            direction = direction_of(m)
-            attachment, ref = resolve_attachment(m.local_path, files, have_sources)
-            if direction:
-                flags["direction"] = True
-            if attachment:
-                flags["attachment"] = True
-                att_total += 1
-                att_found += ref is not None
-            # Tổng hợp ngay trong lúc ghi: khỏi phải quét lại cả bảng bằng GROUP BY / MIN / MAX ở bước sau.
-            ts = m.timestamp_ms
-            if ts is not None:
-                first_ts = ts if first_ts is None else min(first_ts, ts)
-                last_ts = ts if last_ts is None else max(last_ts, ts)
-            if m.status:
-                by_status[m.status] = by_status.get(m.status, 0) + 1
-            row = conv.get((m.conversation_id, cn))
-            if row is None:
-                conv[(m.conversation_id, cn)] = [1, ts, ts]
-            else:
-                row[0] += 1
-                if ts is not None:
-                    row[1] = ts if row[1] is None else min(row[1], ts)
-                    row[2] = ts if row[2] is None else max(row[2], ts)
-            batch.append((i, m.timestamp_ms, direction, m.status, m.note, sn, rn, m.content, attachment, ref, cn,
-                          sid(m.sender_id), sid(m.conversation_id), m.local_path, m.binnet, m.binnet_detail,
-                          m.binnet_raw, m.metadata, m.origin, m.source_file,
-                          sn.lower(), rn.lower(), cn.lower(), m.content.lower()))
-        con.executemany(_INSERT, batch)
-        batch.clear()
-        if free_messages:
-            ordered[start:start + len(chunk)] = [None] * len(chunk)   # khối đã ghi xong: bỏ tham chiếu
-        # giữ 100% cho bước cuối (tạo chỉ mục): thanh tiến độ không báo xong khi vẫn còn việc nặng
-        reporter.progress(round(min(start + len(chunk), total) / max(total, 1) * 99, 2))
-    del ordered
-
-    summary = [[cid, cname, row[0], row[1], row[2]]
-               for (cid, cname), row in sorted(conv.items(), key=lambda kv: -kv[1][0])[:SUMMARY_LIMIT]]
-    first, last = first_ts, last_ts
-    conv.clear()
-
-    reporter.log("Đang tạo chỉ mục tra cứu (bước cuối, có thể mất vài phút với dữ liệu lớn)...")
-    con.execute("CREATE INDEX idx_conv ON messages(conversation_id)")
-
-    meta = {
-        "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
-        "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "platform": result.platform, "source_dir": str(result.source_dir),
-        "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
-        "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
-        "message_count": total, "recovered_total": sum(by_status.values()),
-        "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
-        "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
-        "recovered_attr": by_status.get(STATUS_ATTR, 0),
-        "attachment_total": att_total, "attachment_found": att_found,
-        "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
-        "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,
-                         "archive": str(a.archive) if a.archive else None, "archive_prefix": a.archive_prefix}
-                        for a in result.attachments],
-        "summary": summary, "first_ts": first, "last_ts": last, "warnings": result.warnings,
-    }
-    meta.update(extra_meta or {})
-    con.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in meta.items()])
-    con.commit()
-    con.close()
-    reporter.progress(100)          # chỉ báo 100% khi mọi bước (kể cả tạo chỉ mục) đã xong
-    return meta
+        result.messages.clear()
+    return writer.finish(result, extra_meta)
 
 
 def update_meta(path: str | Path, values: dict) -> None:

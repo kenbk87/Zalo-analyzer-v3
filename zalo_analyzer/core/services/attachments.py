@@ -39,11 +39,16 @@ def resolve_attachment(local_path: str, files: AttachmentIndex, have_sources: bo
     return (base + NOT_IN_IMAGE if have_sources else base), None
 
 
+def direction_ids(sender_id, account_id) -> str:
+    """Gửi đi (do chủ thiết bị gửi) hay Nhận, tính từ hai mã số. Rỗng nếu không xác định được."""
+    if sender_id is None or account_id is None:
+        return ""
+    return OUTGOING if sender_id == account_id else INCOMING
+
+
 def direction_of(m: Message) -> str:
     """Gửi đi (do chủ thiết bị gửi) hay Nhận. Rỗng nếu không xác định được."""
-    if m.sender_id is None or m.account_id is None:
-        return ""
-    return OUTGOING if m.sender_id == m.account_id else INCOMING
+    return direction_ids(m.sender_id, m.account_id)
 
 
 def index_directory(root: Path, source_index: int, out: AttachmentIndex) -> None:

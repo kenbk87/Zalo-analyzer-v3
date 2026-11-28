@@ -103,6 +103,25 @@ class SQLiteSource:
         except sqlite3.Error as exc:
             raise SQLiteReadError(f"{self.path.name}: {exc} | {sql}") from exc
 
+    def query_iter(self, sql: str, params: Sequence[Any] = (), batch: int = 2000):
+        """Đọc kết quả theo từng lô bằng fetchmany (thay fetchall): bảng lớn không nằm trọn trong RAM."""
+        conn = self._connect()
+        try:
+            cur = conn.execute(sql, tuple(params))
+        except sqlite3.Error as exc:
+            raise SQLiteReadError(f"{self.path.name}: {exc} | {sql}") from exc
+        try:
+            while True:
+                try:
+                    chunk = cur.fetchmany(batch)
+                except sqlite3.Error as exc:
+                    raise SQLiteReadError(f"{self.path.name}: {exc} | {sql}") from exc
+                if not chunk:
+                    return
+                yield from chunk
+        finally:
+            cur.close()
+
     def tables(self) -> list[str]:
         return [r[0] for r in self.query("SELECT name FROM sqlite_master WHERE type='table'")]
 

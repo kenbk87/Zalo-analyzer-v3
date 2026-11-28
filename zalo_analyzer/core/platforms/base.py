@@ -16,11 +16,13 @@ class ParserError(Exception):
 class ZaloParser(ABC):
     platform: str = ""
 
-    def __init__(self, index: FsIndex, base_dir: Path, reporter: Reporter = NULL_REPORTER, recover: bool = False):
+    def __init__(self, index: FsIndex, base_dir: Path, reporter: Reporter = NULL_REPORTER, recover: bool = False,
+                 sink=None):
         self.index = index
         self.base_dir = base_dir
         self.reporter = reporter
         self.recover = recover  # phục hồi tin nhắn đã xóa từ WAL/vùng trống
+        self.sink = sink        # nếu có: mỗi hội thoại được đưa đi ngay (ghi case DB) thay vì giữ trong RAM
 
     @abstractmethod
     def parse(self) -> ParseResult:

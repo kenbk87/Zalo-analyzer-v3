@@ -24,7 +24,9 @@ class AnalysisService:
         self.reporter = reporter
         self.audit = audit or AuditLog()
 
-    def run(self, folder: str | Path, recover: bool = False) -> ParseResult:
+    def run(self, folder: str | Path, recover: bool = False, sink=None) -> ParseResult:
+        """Phân tích thư mục. sink(messages): nếu có, tin nhắn được chuyển đi ngay theo từng hội thoại
+        (ghi thẳng xuống case DB) thay vì giữ tất cả trong RAM."""
         folder = Path(folder)
         if not folder.is_dir():
             raise FileNotFoundError(f"Thư mục không tồn tại: {folder}")
@@ -38,25 +40,33 @@ class AnalysisService:
             raise PlatformNotFoundError("Không tìm thấy dữ liệu ứng dụng Zalo (Android hoặc iOS) trong thư mục")
         self.reporter.log(f"Hệ điều hành: {info.name} - {info.base_dir}")
 
-        result = info.parser_cls(index, info.base_dir, self.reporter, recover).parse()
+        seen = {"messages": 0, "recovered": 0}
+
+        def feed(msgs) -> None:
+            seen["messages"] += len(msgs)
+            seen["recovered"] += sum(1 for m in msgs if m.status)
+            sink(msgs)
+
+        result = info.parser_cls(index, info.base_dir, self.reporter, recover, feed if sink else None).parse()
         result.attachment_files = build_directory_index(result.attachments)
+        n_messages = seen["messages"] if sink else len(result.messages)
+        n_recovered = seen["recovered"] if sink else sum(1 for m in result.messages if m.status)
         self.audit.add("parse", {
             "platform": result.platform,
             "accounts": [a.id for a in result.accounts],
             "conversations": result.conversation_count,
-            "messages": len(result.messages),
+            "messages": n_messages,
             "contacts": len(result.contacts),
             "recovery_enabled": recover,
-            "recovered_messages": sum(1 for m in result.messages if m.status),
+            "recovered_messages": n_recovered,
         })
-        self.reporter.log(f"Đã phân tích {result.conversation_count} hội thoại, {len(result.messages)} tin nhắn")
+        self.reporter.log(f"Đã phân tích {result.conversation_count} hội thoại, {n_messages} tin nhắn")
         if recover:
-            n = sum(1 for m in result.messages if m.status)
-            self.reporter.log(f"Phục hồi được {n} tin nhắn đã xóa/đã sửa (đã gắn nhãn trong cột Trạng thái)")
+            self.reporter.log(f"Phục hồi được {n_recovered} tin nhắn đã xóa/đã sửa (đã gắn nhãn trong cột Trạng thái)")
         return result
 
     def run_archive(self, archive: str | Path, work_root: str | Path,
-                    recover: bool = False) -> tuple[ParseResult, Path]:
+                    recover: bool = False, sink=None) -> tuple[ParseResult, Path]:
         """Phân tích trực tiếp từ file ảnh nén: chỉ trích xuất DB/file cần thiết, không giải nén cả ảnh.
 
         Trả về (kết quả, thư mục làm việc chứa các file đã trích xuất).
@@ -75,7 +85,7 @@ class AnalysisService:
         if stats.selected == 0:
             raise PlatformNotFoundError("Không tìm thấy file dữ liệu Zalo nào trong file ảnh")
 
-        result = self.run(work, recover)
+        result = self.run(work, recover, sink)
 
         # Tệp đính kèm không được giải nén; chỉ ghi nhớ vị trí trong archive để lấy khi xuất
         if result.platform == "android" and collector.android_media:

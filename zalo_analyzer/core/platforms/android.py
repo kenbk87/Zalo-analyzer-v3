@@ -11,7 +11,7 @@ from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, i
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    convert_rows, load_table, read_conversation_dbs, recovered_messages, relative_source, resolve_receiver,
+    convert_rows, emit_messages, load_table, read_conversation_dbs, recovered_messages, relative_source, resolve_receiver,
     safe_query, to_int, to_text, ts_to_ms,
 )
 
@@ -104,7 +104,9 @@ class AndroidParser(ZaloParser):
             result.accounts.append(Account(owner, result.name_of(owner), acct_dir))
             jobs += [(owner, p) for p in self.index.files_ending(".db", under=acct_dir) if is_sqlite_file(p)]
 
-        result.messages, result.conversation_count = read_conversation_dbs(jobs, self.base_dir, self.reporter, self.recover)
+        msgs, result.conversation_count = read_conversation_dbs(jobs, self.base_dir, self.reporter, self.recover,
+                                                               sink=self.sink)
+        emit_messages(result, msgs, self.sink)
 
     # -- biến thể 2: một DB duy nhất ---------------------------------------
     def _parse_single_db(self, result: ParseResult, main_db: Path) -> None:
@@ -137,6 +139,6 @@ class AndroidParser(ZaloParser):
             "timestamp": "Thời gian", "localpath": "Đường dẫn"}) if self.recover else [])
         msgs = convert_rows(table.live_rows, table.pick, make)
         msgs.extend(recovered)
-        result.messages.extend(msgs)
+        emit_messages(result, msgs, self.sink)
         result.conversation_count = len({m.conversation_id for m in msgs})
         rp.progress(100)

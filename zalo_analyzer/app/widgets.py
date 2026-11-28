@@ -13,6 +13,8 @@ from zalo_analyzer.core.recovery.labels import ALL_RECOVERED, STATE_STATUSES, ST
 from zalo_analyzer.core.store.case_store import CaseStore, Query
 from zalo_analyzer.core.thumbnails import THUMB_SIZE, pillow_available, source_identity, thumb_key, thumb_path
 
+MAX_THUMB_IMAGES = 200     # giới hạn ảnh thu nhỏ nạp đồng thời (giữ RAM của giao diện ở mức thấp)
+
 ALL_COLUMNS = "(Tất cả cột)"
 ALL_MESSAGES = "(Mọi tin nhắn)"
 PAGE_SIZES = (200, 500, 1000, 2000)
@@ -344,7 +346,10 @@ class ResultTable(ttk.Frame):
         if not refs or not (self.thumbs_var.get() and self._thumbs_ready):
             return
         missing = []
+        limit = MAX_THUMB_IMAGES       # mỗi trang chỉ giữ tối đa chừng này ảnh trong bộ nhớ
         for row_id, (idx, rel) in refs.items():
+            if len(self._thumb_queue) + len(missing) >= limit:
+                break
             path = thumb_path(self.thumb_cache_dir, thumb_key(self._identities[idx], rel))
             if path.is_file():
                 self._thumb_queue.append((row_id, path))

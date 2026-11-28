@@ -12,7 +12,7 @@ from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    convert_rows, load_table, read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int,
+    convert_rows, emit_messages, load_table, read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int,
     to_text, ts_to_ms,
 )
 
@@ -174,7 +174,9 @@ class IOSParser(ZaloParser):
             owner = to_int(acct_dir.name)
             result.accounts.append(Account(owner or 0, result.name_of(owner), acct_dir))
             jobs += [(owner, p) for p in self.index.files_ending(".db", under=acct_dir) if is_sqlite_file(p)]
-        result.messages, result.conversation_count = read_conversation_dbs(jobs, app_dir, self.reporter, self.recover)
+        msgs, result.conversation_count = read_conversation_dbs(jobs, app_dir, self.reporter, self.recover,
+                                                               sink=self.sink)
+        emit_messages(result, msgs, self.sink)
 
     # -- biến thể 2 -----------------------------------------------------------
     def _parse_single_db(self, result: ParseResult, app_dir: Path) -> None:
@@ -219,7 +221,7 @@ class IOSParser(ZaloParser):
                 "metadata": "Metadata"}) if self.recover else [])
             msgs = convert_rows(data.live_rows, data.pick, make)
             msgs.extend(recovered)
-            result.messages.extend(msgs)
+            emit_messages(result, msgs, self.sink)
             convs.update(m.conversation_id for m in msgs)
         result.conversation_count = len(convs)
         self.reporter.progress(100)

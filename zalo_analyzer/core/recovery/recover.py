@@ -15,7 +15,11 @@ Giới hạn: nếu bật secure_delete, hoặc trang đã bị ghi đè hoàn t
 from __future__ import annotations
 
 import os
+import pickle
+import shutil
+import sqlite3
 import struct
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,6 +30,7 @@ from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 _REGION_VN = {"cell": "bản ghi", "freeblock": "vùng giải phóng", "unallocated": "vùng trống"}
 _STATE_VN = {"committed": "đã commit", "uncommitted": "chưa commit", "stale": "khung cũ"}
 _CHUNK_PAGES = 256
+_LIVE_INDEX_ROWS = 50_000   # bảng hiện hành lớn hơn ngưỡng này thì đối chiếu qua SQLite tạm (xem _LiveIndex)
 
 
 @dataclass
@@ -63,6 +68,50 @@ def build_spec(table_info: list[tuple], ts_column: str) -> TableSpec | None:
     return TableSpec(cols, low.index(ts_column.lower()), alias)
 
 
+class _LiveIndex:
+    """Vùng đối chiếu trên đĩa cho bảng hiện hành, thay cho hai bản sao (dict + set) trong RAM.
+
+    Mỗi dòng còn sống được lưu một lần trong file SQLite tạm; tra cứu theo mã băm nội dung và theo rowid
+    đều dùng chỉ mục của SQLite. Với bảng vài trăm nghìn dòng, cách cũ tốn thêm hàng trăm MB vô ích.
+    """
+
+    def __init__(self, live_rows: list[tuple], key_of):
+        self.dir = Path(tempfile.mkdtemp(prefix="zalo_recover_"))
+        self.con = sqlite3.connect(str(self.dir / "live.sqlite"))
+        self.con.execute("PRAGMA journal_mode=OFF")
+        self.con.execute("PRAGMA synchronous=OFF")
+        self.con.execute("PRAGMA temp_store=FILE")
+        self.con.executescript("CREATE TABLE k (h INTEGER PRIMARY KEY);"
+                               "CREATE TABLE live (rowid INTEGER PRIMARY KEY, v BLOB);")
+        batch: list[tuple] = []
+        for row in live_rows:
+            values = tuple(row[1:])
+            batch.append((key_of(values), row[0], sqlite3.Binary(pickle.dumps(values, protocol=5))))
+            if len(batch) >= 5000:
+                self._flush(batch)
+        self._flush(batch)
+        self.con.commit()
+
+    def _flush(self, batch: list[tuple]) -> None:
+        self.con.executemany("INSERT OR IGNORE INTO k VALUES (?)", [(b[0],) for b in batch])
+        self.con.executemany("INSERT OR REPLACE INTO live VALUES (?, ?)",
+                             [(b[1], b[2]) for b in batch if b[1] is not None])
+        batch.clear()
+
+    def has(self, h: int) -> bool:
+        return self.con.execute("SELECT 1 FROM k WHERE h = ?", (h,)).fetchone() is not None
+
+    def live(self, rowid) -> tuple | None:
+        row = self.con.execute("SELECT v FROM live WHERE rowid = ?", (rowid,)).fetchone()
+        return pickle.loads(row[0]) if row else None
+
+    def close(self) -> None:
+        try:
+            self.con.close()
+        finally:
+            shutil.rmtree(self.dir, ignore_errors=True)
+
+
 def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str,
                     live_rows: list[tuple], reporter: Reporter = NULL_REPORTER,
                     include_db_pages: bool = True) -> tuple[list[RecoveredRow], RecoveryStats]:
@@ -91,8 +140,10 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
     def key_of(tup: tuple) -> int:
         return hash(tuple(None if k in masked else v for k, v in enumerate(tup)))
 
-    live_by_rowid = {r[0]: tuple(r[1:]) for r in live_rows if r[0] is not None}
-    live_keys = {key_of(tuple(r[1:])) for r in live_rows}
+    # Bảng lớn: đối chiếu qua SQLite tạm thay vì giữ thêm hai bản sao toàn bộ dữ liệu hiện hành trong RAM.
+    live_index = _LiveIndex(live_rows, key_of) if len(live_rows) > _LIVE_INDEX_ROWS else None
+    live_by_rowid = ({r[0]: tuple(r[1:]) for r in live_rows if r[0] is not None} if live_index is None else {})
+    live_keys = {key_of(tuple(r[1:])) for r in live_rows} if live_index is None else set()
     found: dict[int, RecoveredRow] = {}
     seen_pages: set[int] = set()   # trang có nội dung giống hệt (WAL ghi lại trang DB, v.v.) chỉ cần quét một lần
 
@@ -106,7 +157,7 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
     def consider(values: list, rowid: int | None, origin: str) -> None:
         full = tuple(rowid if i == spec.rowid_alias else (values[i] if i < len(values) else None) for i in range(ncols))
         h = key_of(full)
-        if h in live_keys:
+        if (live_index.has(h) if live_index is not None else h in live_keys):
             return
         cur = found.get(h)
         if cur is not None:
@@ -118,7 +169,12 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
         _classify(row)
 
     def _classify(row: RecoveredRow) -> None:
-        live = live_by_rowid.get(row.rowid) if row.rowid is not None else None
+        if row.rowid is None:
+            live = None
+        elif live_index is not None:
+            live = live_index.live(row.rowid)
+        else:
+            live = live_by_rowid.get(row.rowid)
         if live is None:
             row.kind, row.changed, row.live = "deleted", (), None
             return
@@ -160,6 +216,8 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
                     for values, rowid, region in scan_leaf_page(page, spec, usable, enc, db_page):
                         consider(values, rowid, f"DB gốc, trang {pgno}, {_REGION_VN[region]}")
 
+    if live_index is not None:
+        live_index.close()
     rows = list(found.values())
     stats.deleted = sum(r.kind == "deleted" for r in rows)
     stats.modified = len(rows) - stats.deleted

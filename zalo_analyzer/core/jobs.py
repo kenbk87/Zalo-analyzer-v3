@@ -18,8 +18,22 @@ from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.export_service import ExportService
 from zalo_analyzer.core.services.report_service import ReportService
 from zalo_analyzer.core.thumbnails import make_thumbnail, source_identity, thumb_key, thumb_path
-from zalo_analyzer.core.store.case_store import CaseStore, attachments_from_meta, update_meta, write_case
+from zalo_analyzer.core.store.case_store import CaseStore, CaseWriter, Query, attachments_from_meta, update_meta
 from zalo_analyzer.core.timeutil import format_tz
+
+
+SMALL_EXPORT = 200_000     # tới ngưỡng này thì xuất qua DataFrame (giữ định dạng đầy đủ), trên nữa thì ghi theo lô
+
+
+def rows_in_pages(store: CaseStore, tz: float, size: int = 5000):
+    """Sinh từng trang dòng hiển thị để xuất dần: bộ nhớ chỉ còn một trang thay vì cả bảng."""
+    offset = 0
+    while True:
+        page = store.page(Query(), offset, size, tz)
+        if not page:
+            return
+        yield [row for _row_id, row in page]
+        offset += len(page)
 
 
 def _case_path(source: Path, case_dir: Path) -> Path:
@@ -47,26 +61,25 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
     audit = AuditLog()
     hasher = box = None
     extracted: str | None = None
+    case = _case_path(source, Path(p["case_dir"]))
+    writer = CaseWriter(case, rp)      # ghi từng hội thoại ngay khi đọc xong, không gom hết vào RAM
     if source.is_file():
         rp.log("Đang tính SHA-256 file ảnh (chạy song song)...")
         hasher, box = _hash_async(source)
     try:
         svc = AnalysisService(rp, audit)
         if source.is_dir():
-            result = svc.run(source, recover)
+            result = svc.run(source, recover, sink=writer.add)
         elif p.get("full_extract"):
             folder = extract_archive(source, p["work_dir"], rp)
             extracted = str(folder)
             audit.add("extract", {"archive": str(source), "to": extracted})
-            result = svc.run(folder, recover)
+            result = svc.run(folder, recover, sink=writer.add)
         else:
-            result, folder = svc.run_archive(source, p["work_dir"], recover)
+            result, folder = svc.run_archive(source, p["work_dir"], recover, sink=writer.add)
             extracted = str(folder)
-        rp.log("Đang ghi kết quả vào cơ sở dữ liệu...")
-        rp.progress(0)
-        case = _case_path(source, Path(p["case_dir"]))
-        # free_messages=True: giải phóng tin nhắn theo từng khối đã ghi -> lúc tạo chỉ mục không còn giữ cả tập trong RAM
-        write_case(case, result, rp, free_messages=True)
+        rp.log("Đang sắp xếp tin nhắn theo thời gian và tạo chỉ mục tra cứu...")
+        writer.finish(result)
     finally:
         if hasher:
             hasher.join()
@@ -84,30 +97,32 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
 
 def export_job(rp: Reporter, p: dict) -> dict:
     """p: case_path, fmt, dest, with_attachments, tz, audit (các mục hiện có)."""
-    store = CaseStore(p["case_path"])
-    try:
-        meta = store.meta()
-        rp.log("Đang đọc dữ liệu từ cơ sở dữ liệu kết quả...")
-        df = store.to_dataframe(p["tz"])
-    finally:
-        store.close()
     before = len(p["audit"])
     audit = AuditLog.from_entries(p["audit"])
     svc = ExportService(audit, rp)
-    info = {
-        "Công cụ": "Zalo Analyzer", "Nền tảng": meta.get("platform", ""), "Múi giờ hiển thị": format_tz(p["tz"]),
-        "SHA-256 file ảnh": meta.get("sha256") or "(phân tích từ thư mục, không có hash)",
-        "Số tin nhắn": len(df), "Số hội thoại": meta.get("conversation_count", 0),
-        "Tin nhắn phục hồi": meta.get("recovered_total", 0),
-    }
-    links = store_links = None
-    if p.get("with_attachments"):
-        store = CaseStore(p["case_path"])
-        try:
-            store_links = store.attachment_links()
-        finally:
-            store.close()
-    out = svc.export_messages(df, p["dest"], p["fmt"], info, links=store_links)
+    tz = p["tz"]
+    store = CaseStore(p["case_path"])
+    try:
+        meta = store.meta()
+        rp.log("Đang đếm bản ghi trong cơ sở dữ liệu kết quả...")
+        total = store.count(Query(), tz)
+        headers = store.labels(tz)
+        # Vụ việc lớn: ghi theo lô để RAM chỉ còn một trang; vụ việc nhỏ: dựng DataFrame để giữ định dạng đầy đủ.
+        df = store.to_dataframe(tz) if total <= SMALL_EXPORT else None
+        links = store.attachment_links() if p.get("with_attachments") else None
+        info = {
+            "Công cụ": "Zalo Analyzer", "Nền tảng": meta.get("platform", ""), "Múi giờ hiển thị": format_tz(tz),
+            "SHA-256 file ảnh": meta.get("sha256") or "(phân tích từ thư mục, không có hash)",
+            "Số tin nhắn": total, "Số hội thoại": meta.get("conversation_count", 0),
+            "Tin nhắn phục hồi": meta.get("recovered_total", 0),
+        }
+        if df is not None:
+            out = svc.export_messages(df, p["dest"], p["fmt"], info, links=links)
+        else:
+            rp.log(f"{total} tin nhắn: xuất theo từng lô để không dùng hết bộ nhớ...")
+            out = svc.export_by_batches(headers, rows_in_pages(store, tz), p["dest"], p["fmt"], info, links=links)
+    finally:
+        store.close()
     attachments = attachments_from_meta(meta)
     if p.get("with_attachments") and attachments:
         n = svc.copy_attachments(attachments, p["dest"])

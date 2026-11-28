@@ -80,8 +80,9 @@ def safe_query(db: SQLiteSource, sql: str, reporter: Reporter, label: str, param
 class TableData:
     """Nội dung hiện tại của một bảng (TẤT CẢ các cột) + cách chọn ra các cột cần để dựng Message."""
 
-    def __init__(self, info: list[tuple], live_rows: list[tuple], wanted: list[str]):
+    def __init__(self, info: list[tuple], live_rows: list[tuple], wanted: list[str], name: str = ""):
         self.info = info
+        self.name = name
         self.columns = [r[1] for r in info]
         self.live_rows = live_rows                       # (rowid, *tất cả cột)
         low = [c.lower() for c in self.columns]
@@ -98,6 +99,26 @@ def load_table(db: SQLiteSource, table: str, wanted: list[str]) -> TableData:
 
 
 _CONVERT_BATCH = 2000
+
+
+def iter_rows(db: SQLiteSource, table_name: str, batch: int = _CONVERT_BATCH):
+    """Phát (rowid, *tất cả cột) theo từng lô: giống load_table nhưng không nạp cả bảng vào RAM."""
+    info = db.table_info(table_name)
+    cols = ", ".join('"' + str(r[1]).replace('"', '""') + '"' for r in info)
+    ddl = db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,))
+    has_rowid = not (ddl and ddl[0][0] and "without rowid" in str(ddl[0][0]).lower())
+    sql = f"SELECT rowid, {cols} FROM {table_name}" if has_rowid else f"SELECT {cols} FROM {table_name}"
+    for row in db.query_iter(sql, batch=batch):
+        yield row if has_rowid else (None, *row)
+
+
+def read_table_messages(db: SQLiteSource, table_name: str, wanted: list[str], make):
+    """Đọc bảng theo lô, đổi sang Message ngay rồi bỏ dòng thô; trả (danh sách, TableData) để phục hồi."""
+    table = TableData(db.table_info(table_name), [], wanted, table_name)
+    out: list[Message] = []
+    for row in iter_rows(db, table_name):
+        out.append(make(table.pick(row[1:])))
+    return out, table
 
 
 def convert_rows(rows: list[tuple], pick, make) -> list:
@@ -128,6 +149,14 @@ def recovered_messages(path: Path, table: TableData, ts_column: str, reporter: R
     return out
 
 
+def emit_messages(result, msgs: list[Message], sink) -> None:
+    """Đưa tin nhắn của một DB ra ngoài ngay khi có sink (ghi case DB), ngược lại giữ trong ParseResult."""
+    if sink is None:
+        result.messages.extend(msgs)
+    else:
+        sink(msgs)
+
+
 def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: Reporter,
                         recover: bool = False) -> list[Message] | None:
     """Đọc bảng ChatContent của một DB hội thoại (Android và iOS dùng cùng schema).
@@ -136,16 +165,6 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
     recover=True: thêm các tin nhắn đã xóa/đã sửa phục hồi từ WAL và vùng trống.
     """
     conv_id = conversation_id_from_filename(path)
-    try:
-        with SQLiteSource(path) as db:
-            if not db.has_table("ChatContent"):
-                reporter.log(f"Bỏ qua {path.name}: không có bảng ChatContent")
-                return None
-            table = load_table(db, "ChatContent", CHATCONTENT_COLUMNS)
-    except SQLiteReadError as exc:
-        reporter.log(f"Lỗi đọc {path.name}: {exc}")
-        return None
-
     src = relative_source(path, root)
 
     def make(vals, status: str = "", origin: str = "", note: str = "") -> Message:
@@ -160,32 +179,92 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
             source_file=src, account_id=owner_id, status=status, origin=origin, note=note,
         )
 
-    # Phục hồi TRƯỚC khi đổi dòng thô: bộ phục hồi cần toàn bộ live_rows để đối chiếu với dữ liệu còn sống.
-    recovered = (recovered_messages(path, table, "TimeStamp", reporter, make, "MsgContent", CHATCONTENT_LABELS)
-                 if recover else [])
-    out = convert_rows(table.live_rows, table.pick, make)
-    out.extend(recovered)
+    try:
+        with SQLiteSource(path) as db:
+            if not db.has_table("ChatContent"):
+                reporter.log(f"Bỏ qua {path.name}: không có bảng ChatContent")
+                return None
+            if recover:
+                # Phục hồi cần đối chiếu với toàn bộ dòng hiện hành: giữ bảng (chỉ khi người dùng bật phục hồi).
+                # Chưa đổi dòng thô ở đây: convert_rows giải phóng bảng, phải phục hồi xong mới được đổi.
+                table = load_table(db, "ChatContent", CHATCONTENT_COLUMNS)
+                out = []
+            else:
+                # Mặc định: đọc theo từng lô, bảng thô không bao giờ nằm trọn trong RAM.
+                out, table = read_table_messages(db, "ChatContent", CHATCONTENT_COLUMNS, make)
+    except SQLiteReadError as exc:
+        reporter.log(f"Lỗi đọc {path.name}: {exc}")
+        return None
+
+    if recover:
+        recovered = recovered_messages(path, table, "TimeStamp", reporter, make, "MsgContent", CHATCONTENT_LABELS)
+        out.extend(convert_rows(table.live_rows, table.pick, make))
+        out.extend(recovered)
     return out
 
 
-MAX_WORKERS = 3          # 8 luồng × (bảng thô + Message) đẩy đỉnh bộ nhớ lên vài GB với dữ liệu lớn
+MAX_WORKERS = 2          # mỗi luồng giữ trọn một DB hội thoại + Message của nó: càng nhiều luồng đỉnh RAM càng cao
+RAM_FOR_ONE_WORKER_MB = 2048   # trống dưới ngưỡng này thì chỉ đọc 1 DB tại một thời điểm
 
 
-def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path,
-                          reporter: Reporter, recover: bool = False) -> tuple[list[Message], int]:
+def available_ram_mb() -> int | None:
+    """RAM còn trống (MB); None nếu không xác định được."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MemStatus(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            status = _MemStatus()
+            status.dwLength = ctypes.sizeof(_MemStatus)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            return int(status.ullAvailPhys // (1024 * 1024))
+        with open("/proc/meminfo", encoding="ascii", errors="ignore") as fd:
+            for line in fd:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except Exception:  # noqa: BLE001 - chỉ là tối ưu, không được làm hỏng phân tích
+        return None
+    return None
+
+
+def worker_count(n_jobs: int) -> int:
+    """Số luồng đọc DB: tự giảm khi máy ít RAM để không có nhiều DB lớn cùng chiếm bộ nhớ."""
+    avail = available_ram_mb()
+    limit = 1 if (avail is not None and avail < RAM_FOR_ONE_WORKER_MB) else MAX_WORKERS
+    return max(1, min(limit, os.cpu_count() or 2, n_jobs))
+
+
+def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path, reporter: Reporter,
+                          recover: bool = False, sink=None) -> tuple[list[Message], int]:
     """Đọc song song nhiều DB hội thoại (I/O là chính nên thread phát huy hiệu quả).
 
     Kết quả giữ nguyên thứ tự `jobs` để đầu ra ổn định giữa các lần chạy.
+    sink(messages): nếu có, mỗi hội thoại được đưa đi ngay (ghi xuống case DB) thay vì giữ trong RAM.
     """
     if not jobs:
         return [], 0
     results: list[list[Message] | None] = [None] * len(jobs)
+    has_data = [False] * len(jobs)
     lock, done = threading.Lock(), 0
-    workers = max(1, min(MAX_WORKERS, os.cpu_count() or 2, len(jobs)))
+    workers = worker_count(len(jobs))
 
     def work(i: int) -> int:
         owner, path = jobs[i]
-        results[i] = read_chatcontent_db(path, owner, root, reporter, recover)
+        msgs = read_chatcontent_db(path, owner, root, reporter, recover)
+        if msgs is None:
+            return i
+        has_data[i] = True
+        if sink is None:
+            results[i] = msgs
+        else:
+            sink(msgs)          # ghi ngay, không giữ lại -> đỉnh RAM chỉ còn một hội thoại
         return i
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -196,9 +275,7 @@ def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path,
                 reporter.progress(round(done / len(jobs) * 100, 2))
 
     messages: list[Message] = []
-    convs = 0
     for r in results:
         if r is not None:
             messages.extend(r)
-            convs += 1
-    return messages, convs
+    return messages, sum(has_data)
