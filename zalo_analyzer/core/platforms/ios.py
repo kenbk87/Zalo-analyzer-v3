@@ -62,10 +62,20 @@ class IOSParser(ZaloParser):
                 with SQLiteSource(db_path) as db:
                     ids = db.query("SELECT id FROM application_identifier_tab WHERE application_identifier = ?",
                                    (IOS_ZALO_BUNDLE_ID,))
+                    if not ids:   # mã gói khác nhau giữa các bản Zalo: chấp nhận mọi mã có chứa 'zalo'
+                        ids = db.query("SELECT id FROM application_identifier_tab"
+                                       " WHERE lower(application_identifier) LIKE '%zalo%'")
+                        if ids:
+                            self.reporter.log(f"{db_path.name}: không thấy {IOS_ZALO_BUNDLE_ID}, dùng mã gói chứa 'zalo'")
                     if not ids:
+                        others = ", ".join(str(r[0]) for r in db.query(
+                            "SELECT application_identifier FROM application_identifier_tab LIMIT 6")) or "(trống)"
+                        self.reporter.log(f"{db_path.name}: không có ứng dụng Zalo trong danh sách ({others})")
                         continue
-                    rows = db.query("SELECT value FROM kvs WHERE application_identifier = ? AND key = 1",
-                                    (ids[0][0],))
+                    rows = []
+                    for (app_id,) in ids:
+                        rows += db.query("SELECT value FROM kvs WHERE application_identifier = ? AND key = 1",
+                                         (app_id,))
             except SQLiteReadError as exc:
                 self.reporter.log(f"Lỗi đọc {db_path.name}: {exc}")
                 continue
