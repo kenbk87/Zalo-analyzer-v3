@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover
     ToolTip = None
 
 ARCHIVE_TYPES = [("Ảnh nén", "*.zip *.tar *.gz *.tgz"), ("Tất cả", "*.*")]
+OVERVIEW_CHUNK = 400        # số hội thoại chèn mỗi lượt: hàng chục nghìn dòng cũng không chặn giao diện
 
 
 class MainView(ttk.Frame):
@@ -37,6 +38,9 @@ class MainView(ttk.Frame):
         self.last_export_dir: str | None = self.settings.get("last_export_dir") or None
         self._analyze_widgets: list[ttk.Widget] = []
         self._last_meta: dict | None = None
+        self._overview_rows: list = []       # danh sách hội thoại chèn dần (xem _render_overview_step)
+        self._overview_pos, self._overview_tz = 0, 7.0
+        self._overview_after: str | None = None
         # Style 'Switch' chỉ có trong theme Forest; thiếu theme thì dùng Checkbutton thường
         self._switch = {"style": "Switch"} if "forest-dark" in self.style.theme_names() else {}
 
@@ -322,10 +326,14 @@ class MainView(ttk.Frame):
 
     # ================================================================ sự kiện
     def _poll(self) -> None:
-        self.controller.pump()     # log/tiến độ gom lại + sự kiện hoàn tất, có giới hạn thời gian
-        self.table.poll()          # kết quả truy vấn bảng
-        self.progress.tick()       # thanh trượt khi tác vụ chưa báo tiến độ
-        self.after(100, self._poll)
+        try:
+            self.controller.pump()     # log/tiến độ gom lại + sự kiện hoàn tất, có giới hạn thời gian
+            self.table.poll()          # kết quả truy vấn bảng
+            self.progress.tick()       # thanh trượt khi tác vụ chưa báo tiến độ
+        except Exception as exc:       # noqa: BLE001 - lỗi lẻ không được dừng vòng làm mới giao diện
+            self.append_logs([f"LỖI giao diện: {type(exc).__name__}: {exc}"])
+        finally:
+            self.after(100, self._poll)
 
     def _pick_archive(self) -> None:
         path = fd.askopenfilename(title="Chọn file ảnh", filetypes=ARCHIVE_TYPES,
@@ -493,9 +501,25 @@ class MainView(ttk.Frame):
             return
         self.info_vars["Từ"].set(format_ms(meta.get("first_ts"), tz) or "—")
         self.info_vars["Đến"].set(format_ms(meta.get("last_ts"), tz) or "—")
+        if self._overview_after:
+            self.after_cancel(self._overview_after)
+            self._overview_after = None
         self.conv_tree.delete(*self.conv_tree.get_children())
-        for cid, name, count, first, last in meta.get("summary", []):
-            self.conv_tree.insert("", "end", values=[cid, name, f"{count:,}", format_ms(first, tz), format_ms(last, tz)])
+        self._overview_rows, self._overview_pos, self._overview_tz = list(meta.get("summary", [])), 0, tz
+        self._render_overview_step()
+
+    def _render_overview_step(self) -> None:
+        """Chèn dần danh sách hội thoại để không chặn giao diện khi case có rất nhiều hội thoại."""
+        self._overview_after = None
+        rows, tz = self._overview_rows, self._overview_tz
+        end = min(self._overview_pos + OVERVIEW_CHUNK, len(rows))
+        for row in rows[self._overview_pos:end]:
+            cid, name, count, first, last = (tuple(row) + ("", "", 0, None, None))[:5]
+            self.conv_tree.insert("", "end", values=[cid, name, f"{count:,}",
+                                                      format_ms(first, tz), format_ms(last, tz)])
+        self._overview_pos = end
+        if end < len(rows):
+            self._overview_after = self.after(1, self._render_overview_step)
 
     def apply_timezone(self, hours: float) -> None:
         """Tức thì: chỉ định dạng lại trang đang xem và bảng tổng quan."""

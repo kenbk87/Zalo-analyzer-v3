@@ -103,5 +103,44 @@ class OpenAttachmentControllerTests(unittest.TestCase):
             self.assertIn("không có trong ảnh", View.warnings[-1])
 
 
+class PumpTests(unittest.TestCase):
+    """Vòng làm mới giao diện (~100 ms) phải sống sót khi một callback ném lỗi: nếu chết thì app đứng im
+    hoặc biến mất mà không có traceback, kết quả phân tích không bao giờ hiện lên bảng."""
+
+    class View:
+        def __init__(self):
+            self.logs, self.errors, self.progress = [], [], []
+
+        def append_logs(self, lines): self.logs.extend(lines)
+        def show_error(self, m): self.errors.append(m)
+        def show_warning(self, m): pass
+        def set_tasks(self, *a): pass
+        def set_progress(self, p): self.progress.append(p)
+
+    def test_a_failing_callback_does_not_stop_the_loop(self):
+        from zalo_analyzer.app import controller as ctl
+
+        v = self.View()
+        c = ctl.AppController(v)
+        c.events.put(lambda: 1 / 0)
+        ran = []
+        c.events.put(lambda: ran.append("ok"))
+        c.pump()                     # không được ném lỗi ra ngoài
+        c.pump()                     # lượt sau mới đẩy phần log đã gom
+        self.assertEqual(ran, ["ok"])
+        self.assertTrue(any("ZeroDivisionError" in line for line in v.logs))
+
+    def test_open_case_reports_bad_file_instead_of_crashing(self):
+        from zalo_analyzer.app import controller as ctl
+
+        v = self.View()
+        c = ctl.AppController(v)
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d) / "khong_phai_case.sqlite"
+            bad.write_text("không phải cơ sở dữ liệu", encoding="utf-8")
+            c.open_case(str(bad))     # phải hiện hộp thoại lỗi, không ném ra ngoài
+        self.assertTrue(v.errors)
+
+
 if __name__ == "__main__":
     unittest.main()

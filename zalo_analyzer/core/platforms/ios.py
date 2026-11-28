@@ -12,7 +12,8 @@ from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    load_table, read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
+    convert_rows, load_table, read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int,
+    to_text, ts_to_ms,
 )
 
 _PROFILE_CONTACT_SQL = (
@@ -167,11 +168,11 @@ class IOSParser(ZaloParser):
                     source_file=_src, account_id=owner, status=status, origin=origin, note=note,
                 )
 
-            msgs = [make(data.pick(r[1:])) for r in data.live_rows]
-            if self.recover:
-                msgs += recovered_messages(path, data, "ts", self.reporter, make, "message", {
-                    "fuid": "Người gửi", "tuid": "Người nhận", "message": "Nội dung", "ts": "Thời gian",
-                    "metadata": "Metadata"})
+            recovered = (recovered_messages(path, data, "ts", self.reporter, make, "message", {
+                "fuid": "Người gửi", "tuid": "Người nhận", "message": "Nội dung", "ts": "Thời gian",
+                "metadata": "Metadata"}) if self.recover else [])
+            msgs = convert_rows(data.live_rows, data.pick, make)
+            msgs.extend(recovered)
             result.messages.extend(msgs)
             convs.update(m.conversation_id for m in msgs)
         result.conversation_count = len(convs)

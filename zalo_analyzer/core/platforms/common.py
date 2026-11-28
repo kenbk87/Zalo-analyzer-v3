@@ -97,6 +97,22 @@ def load_table(db: SQLiteSource, table: str, wanted: list[str]) -> TableData:
     return TableData(info, rows, wanted)
 
 
+_CONVERT_BATCH = 2000
+
+
+def convert_rows(rows: list[tuple], pick, make) -> list:
+    """Đổi các dòng thô (rowid, *cột) sang Message theo từng khối, bỏ tham chiếu dòng thô ngay khi đổi xong.
+
+    Cách cũ `[make(pick(r[1:])) for r in rows]` giữ NGUYÊN bảng thô và toàn bộ Message trong RAM cùng lúc,
+    nên đỉnh bộ nhớ gấp đôi; với DB hội thoại vài trăm nghìn dòng thì Windows đóng tiến trình (OOM)."""
+    out = []
+    for start in range(0, len(rows), _CONVERT_BATCH):
+        chunk = rows[start:start + _CONVERT_BATCH]
+        rows[start:start + len(chunk)] = [None] * len(chunk)   # dòng thô đã đổi: trả bộ nhớ ngay
+        out.extend(make(pick(r[1:])) for r in chunk)
+    return out
+
+
 def recovered_messages(path: Path, table: TableData, ts_column: str, reporter: Reporter, make,
                        content_col: str, labels: dict[str, str]) -> list[Message]:
     """Phục hồi tin nhắn đã xóa/sửa của một bảng và đổi sang Message bằng hàm `make(vals, status, origin, note)`."""
@@ -144,13 +160,15 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
             source_file=src, account_id=owner_id, status=status, origin=origin, note=note,
         )
 
-    out = [make(table.pick(r[1:])) for r in table.live_rows]
-    if recover:
-        out += recovered_messages(path, table, "TimeStamp", reporter, make, "MsgContent", CHATCONTENT_LABELS)
+    # Phục hồi TRƯỚC khi đổi dòng thô: bộ phục hồi cần toàn bộ live_rows để đối chiếu với dữ liệu còn sống.
+    recovered = (recovered_messages(path, table, "TimeStamp", reporter, make, "MsgContent", CHATCONTENT_LABELS)
+                 if recover else [])
+    out = convert_rows(table.live_rows, table.pick, make)
+    out.extend(recovered)
     return out
 
 
-MAX_WORKERS = 8
+MAX_WORKERS = 3          # 8 luồng × (bảng thô + Message) đẩy đỉnh bộ nhớ lên vài GB với dữ liệu lớn
 
 
 def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path,

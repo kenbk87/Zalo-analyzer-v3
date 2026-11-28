@@ -8,3 +8,4 @@ config/firebase_config.json
 Test_output.docx
 .venv/
 myenv/
+config/

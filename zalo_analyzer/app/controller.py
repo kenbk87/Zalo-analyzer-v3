@@ -15,6 +15,7 @@ import hashlib
 import queue
 import shutil
 import time
+import traceback
 from pathlib import Path
 from typing import Any, Callable
 
@@ -63,9 +64,15 @@ class AppController:
         deadline = time.monotonic() + PUMP_BUDGET_S
         while time.monotonic() < deadline:
             try:
-                self.events.get_nowait()()
+                event = self.events.get_nowait()
             except queue.Empty:
                 break
+            try:
+                event()
+            except Exception as exc:  # noqa: BLE001 - một callback lỗi không được làm chết vòng lặp giao diện
+                tail = chr(10).join(traceback.format_exc().strip().splitlines()[-6:])
+                self.audit.add("ui_error", {"error": f"{type(exc).__name__}: {exc}"})
+                self._logs.append(f"LỖI giao diện (chương trình vẫn chạy tiếp):{chr(10)}{tail}")
 
     # ================================================================ chạy tác vụ
     def _start(self, kind: str, label: str, func: str, params: dict,
@@ -123,14 +130,17 @@ class AppController:
         self._start("analyze", f"Phân tích {Path(source).name}", "analyze_job", params, self._analyze_done)
 
     def _analyze_done(self, payload: dict) -> None:
-        self._open(payload["case_path"])
+        self.open_case(payload["case_path"])    # qua open_case để lỗi hiện thành hộp thoại, không làm chết UI
 
     # ================================================================ mở / hiển thị kết quả
     def open_case(self, path: str) -> None:
         try:
             self._open(path)
-        except (ValueError, OSError) as exc:
-            self.view.show_error(f"Không mở được file kết quả:\n{exc}")
+        except Exception as exc:  # noqa: BLE001 - mọi lỗi mở kết quả phải nhìn thấy được
+            tail = chr(10).join(traceback.format_exc().strip().splitlines()[-6:])
+            self.audit.add("error", {"task": "open_case", "detail": tail[-4000:]})
+            self.view.append_logs([f"LỖI mở kết quả: {tail}"])
+            self.view.show_error(f"Không mở được file kết quả:{chr(10)}{chr(10)}{tail}")
 
     def _open(self, path: str) -> None:
         store = CaseStore(path)

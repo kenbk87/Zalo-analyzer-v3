@@ -188,7 +188,7 @@ class ResultTable(ttk.Frame):
         self.worker.set_path(case_path)
         self.tz = tz_hours
         meta = self.store.meta()
-        self._total = int(meta["message_count"])
+        self._total = int(meta.get("message_count") or 0)
         self._keys = self.store.visible_keys()
 
         self._col_ids = [f"c{i}" for i in range(len(self._keys) + 1)]
