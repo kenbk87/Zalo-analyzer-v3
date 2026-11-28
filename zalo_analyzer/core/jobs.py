@@ -65,7 +65,8 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
         rp.log("Đang ghi kết quả vào cơ sở dữ liệu...")
         rp.progress(0)
         case = _case_path(source, Path(p["case_dir"]))
-        write_case(case, result, rp)
+        # free_messages=True: giải phóng tin nhắn theo từng khối đã ghi -> lúc tạo chỉ mục không còn giữ cả tập trong RAM
+        write_case(case, result, rp, free_messages=True)
     finally:
         if hasher:
             hasher.join()

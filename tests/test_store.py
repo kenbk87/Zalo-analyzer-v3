@@ -118,10 +118,29 @@ class CaseStoreTests(unittest.TestCase):
     def test_rejects_non_case_file_and_bad_columns(self):
         other = Path(self.tmp.name) / "other.sqlite"
         sqlite3.connect(other).close()
+        leaked = CaseStore(other)
         with self.assertRaises(ValueError):
-            CaseStore(other).meta()
+            leaked.meta()
+        leaked.close()          # Windows: không đóng thì TemporaryDirectory không xóa được file
         with self.assertRaises(ValueError):
             self.store.count(Query(text="x", column="id; DROP TABLE messages"), 0)   # chống SQL injection
+
+    def test_summary_matches_sql_and_messages_are_released(self):
+        """Tổng hợp tính trong lúc ghi phải khớp SQL; free_messages=True phải giải phóng danh sách tin nhắn."""
+        path = Path(self.tmp.name) / "s.sqlite"
+        result = sample_result()
+        meta = write_case(path, result, free_messages=True)
+        self.assertEqual(result.messages, [])                      # đã bỏ tham chiếu -> trả RAM
+        con = sqlite3.connect(path)
+        rows = con.execute("SELECT conversation_id, COUNT(*), MIN(ts), MAX(ts) FROM messages "
+                           "GROUP BY conversation_id").fetchall()
+        first_last = con.execute("SELECT MIN(ts), MAX(ts) FROM messages").fetchone()
+        con.close()
+        got = {r[0]: (r[2], r[3], r[4]) for r in meta["summary"]}
+        # cột conversation_id là TEXT nên SQL trả chuỗi; meta trả số nguyên (như khi mở lại case đã lưu)
+        self.assertEqual(got, {int(r[0]): (r[1], r[2], r[3]) for r in rows})
+        self.assertEqual((meta["first_ts"], meta["last_ts"]), first_last)
+        self.assertEqual(meta["message_count"], 60)
 
     def test_empty_result(self):
         path = Path(self.tmp.name) / "e.sqlite"

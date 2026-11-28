@@ -123,27 +123,29 @@ class MainView(ttk.Frame):
         ttk.Label(box, text="Ảnh / thư mục:").grid(row=0, column=0, sticky="e", padx=(0, 10))
         ttk.Entry(box, textvariable=self.source_var).grid(row=0, column=1, sticky="ew", pady=4)
         b1 = ttk.Button(box, text="Chọn file ảnh...", command=self._pick_archive)
-        b1.grid(row=0, column=2, padx=(12, 0), pady=4)
+        b1.grid(row=0, column=2, padx=(12, 0), pady=4, sticky="ew")
         b2 = ttk.Button(box, text="Chọn thư mục...", command=self._pick_folder)
-        b2.grid(row=0, column=3, padx=(10, 0), pady=4)
+        b2.grid(row=0, column=3, padx=(12, 0), pady=4, sticky="ew")
 
         ttk.Label(box, text="Thư mục làm việc:").grid(row=1, column=0, sticky="e", padx=(0, 10))
         ttk.Entry(box, textvariable=self.workdir_var).grid(row=1, column=1, sticky="ew", pady=4)
         b3 = ttk.Button(box, text="Chọn...", command=self._pick_workdir)
-        b3.grid(row=1, column=2, padx=(12, 0), pady=4)
+        b3.grid(row=1, column=2, padx=(12, 0), pady=4, sticky="ew")
 
         self.full_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(box, text="Giải nén toàn bộ ảnh (chậm, tốn dung lượng)",
                         variable=self.full_var).grid(row=2, column=1, sticky="w", pady=(6, 0))
         self.recover_var = tk.BooleanVar(value=True)
+        # Hai ô chọn dài và dòng ghi chú nằm DƯỚI nút "Phân tích" (nút chiếm hàng 1-3 ở cột 3). Trước đây chúng
+        # dùng columnspan=3 tính từ cột 1 nên chồng lên đúng ô của nút, làm cột bị phình và các nút lệch nhau.
         ttk.Checkbutton(box, text="Phục hồi tin nhắn đã xóa/đã sửa (phân tích file WAL và vùng trống của DB)",
-                        variable=self.recover_var).grid(row=3, column=1, columnspan=3, sticky="w")
+                        variable=self.recover_var).grid(row=4, column=1, columnspan=3, sticky="w", pady=(8, 0))
         ttk.Label(box, text="File .zip/.tar/.tar.gz: chỉ trích xuất các file cần thiết. "
                             "Thư mục đã giải nén: phân tích trực tiếp.",
-                  style="Muted.TLabel").grid(row=4, column=1, columnspan=3, sticky="w")
+                  style="Muted.TLabel").grid(row=5, column=1, columnspan=3, sticky="w")
 
         self.btn_analyze = ttk.Button(box, text="Phân tích", style="Accent.TButton", command=self._on_analyze)
-        self.btn_analyze.grid(row=1, column=3, rowspan=3, padx=(10, 0), pady=4, sticky="nsew")
+        self.btn_analyze.grid(row=1, column=3, rowspan=3, padx=(12, 0), pady=4, sticky="nsew")
         self._analyze_widgets += [b1, b2, b3, self.btn_analyze]
 
     def _toggle_source(self) -> None:

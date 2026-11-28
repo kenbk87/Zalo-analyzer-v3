@@ -73,33 +73,52 @@ class TaskRunner:
         threading.Thread(target=self._pump, args=(task, q, on_log, on_progress, on_finish), daemon=True).start()
         return task
 
+    @staticmethod
+    def _abrupt(task: Task) -> tuple[str, "str | None"]:
+        """Kết thúc bất thường: tiến trình con chết / đường ống đóng mà không gửi 'done' hay 'error'."""
+        if task.cancelled:
+            return "cancelled", None
+        code = task.process.exitcode
+        return "error", ("Tiến trình nền bị dừng đột ngột (mã thoát %s)" % code if code is not None
+                         else "Tiến trình nền đã đóng đường ống kết quả mà không báo kết quả")
+
     def _pump(self, task: Task, q, on_log, on_progress, on_finish) -> None:
         status, payload = "error", "Tiến trình nền kết thúc bất thường"
-        while True:
-            try:
-                kind, data = q.get(timeout=0.2)
-            except queue.Empty:
-                if task.process.is_alive():
-                    continue
-                try:                                   # tiến trình đã thoát: lấy nốt thông điệp còn trong ống
-                    kind, data = q.get(timeout=0.5)
+        try:
+            while True:
+                try:
+                    kind, data = q.get(timeout=0.2)
                 except queue.Empty:
-                    if task.cancelled:
-                        status, payload = "cancelled", None
-                    else:
-                        status, payload = "error", f"Tiến trình nền bị dừng đột ngột (mã thoát {task.process.exitcode})"
+                    if task.process.is_alive():
+                        continue
+                    try:                               # tiến trình đã thoát: lấy nốt thông điệp còn trong ống
+                        kind, data = q.get(timeout=0.5)
+                    except (queue.Empty, EOFError, OSError):
+                        status, payload = self._abrupt(task)
+                        break
+                except (EOFError, OSError):
+                    # Windows: tiến trình con bị kill / hết bộ nhớ làm đường ống đóng -> q.get() ném EOFError.
+                    # Trước đây lỗi này chỉ thoát khỏi vòng lặp trong im lặng nên giao diện treo mãi ở 100%.
+                    status, payload = self._abrupt(task)
                     break
-            if kind == "log":
-                on_log(data)
-            elif kind == "progress":
-                on_progress(data)
-            elif kind in ("done", "error"):
-                status, payload = kind, data
-                break
-        task.process.join(timeout=5)
-        with self._lock:
-            self.tasks.pop(task.id, None)
-        self._post(lambda: on_finish(task, "cancelled" if task.cancelled else status, payload))
+                if kind == "log":
+                    on_log(data)
+                elif kind == "progress":
+                    on_progress(data)
+                elif kind in ("done", "error"):
+                    status, payload = kind, data
+                    break
+        except Exception as exc:  # noqa: BLE001 - luôn phải có sự kiện kết thúc, nếu không giao diện treo
+            status, payload = "error", f"Lỗi khi nhận kết quả từ tiến trình nền: {exc!r}"
+        finally:
+            task.process.join(timeout=5)
+            with self._lock:
+                self.tasks.pop(task.id, None)
+            final = "cancelled" if task.cancelled else status
+            try:
+                self._post(lambda: on_finish(task, final, payload))
+            except Exception:  # noqa: BLE001 - ứng dụng đã đóng
+                pass
 
     def cancel(self, task: Task) -> None:
         task.cancelled = True
