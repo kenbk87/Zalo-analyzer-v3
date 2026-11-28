@@ -173,6 +173,22 @@ class IOSTests(unittest.TestCase):
         self.assertEqual([a.id for a in result.accounts], [111])
         self.assertEqual(build_dataframe(result, 0).iloc[0]["Tên người nhận"], "Chủ máy")
 
+    def test_app_dir_found_when_kvs_blob_is_missing(self):
+        # applicationState.db không có blob kvs (bản sao lưu bị cắt / iOS đổi schema):
+        # trước đây parser báo lỗi và dừng, nay phải tìm được thư mục Zalo theo chính dữ liệu.
+        fb = self.root / "private/var/mobile/Library/FrontBoard"
+        (fb / "applicationState.db").unlink()
+        make_db(fb / "applicationState.db", [
+            "CREATE TABLE application_identifier_tab (id INTEGER, application_identifier TEXT)",
+            "CREATE TABLE kvs (application_identifier INTEGER, key INTEGER, value BLOB)"], [])
+        make_db(self.app / "Documents/chat.sqlite", [
+            "CREATE TABLE ChatEntity (userid INTEGER, fuid INTEGER, tuid INTEGER, message TEXT, ts INTEGER,"
+            " metadata BLOB)"],
+            [("INSERT INTO ChatEntity VALUES (111, 222, 111, 'a', ?, NULL)", (TS,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.platform, "ios")
+        self.assertEqual(len(result.messages), 1)
+
     def test_chat_sqlite_variant(self):
         make_db(self.app / "Documents/chat.sqlite", [
             "CREATE TABLE ChatEntity (userid INTEGER, fuid INTEGER, tuid INTEGER, message TEXT, ts INTEGER, metadata BLOB)"],

@@ -55,7 +55,9 @@ class IOSParser(ZaloParser):
     # -- định vị thư mục ứng dụng qua applicationState.db -------------------
     def _locate_app_dir(self) -> Path:
         image_root = self.base_dir.parents[4]  # cha của 'private'
-        for db_path in self.index.files_named(IOS_APP_STATE_DB, under=self.base_dir):
+        dbs = self.index.files_named(IOS_APP_STATE_DB, under=self.base_dir)
+        sandboxes: list[str] = []
+        for db_path in dbs:
             try:
                 with SQLiteSource(db_path) as db:
                     ids = db.query("SELECT id FROM application_identifier_tab WHERE application_identifier = ?",
@@ -81,10 +83,44 @@ class IOSParser(ZaloParser):
                 sandbox = plist.get("sandboxPath", "")
                 self.reporter.log(f"sandboxPath: {sandbox}")
                 if sandbox:
+                    sandboxes.append(str(sandbox))
                     candidate = image_root / str(sandbox).lstrip("/\\")
                     if candidate.is_dir():
                         return candidate
-        raise ParserError("Không tìm thấy dữ liệu ứng dụng Zalo (sandboxPath) trong applicationState.db")
+                    self.reporter.log(f"Không thấy thư mục này trong ảnh: {candidate}")
+
+        guessed = self._guess_app_dir()
+        if guessed is not None:
+            self.reporter.log(f"applicationState.db không chỉ ra được thư mục Zalo; dùng thư mục đoán theo dữ liệu: {guessed}")
+            return guessed
+        top = ", ".join(p.name for p in self.index.child_dirs(image_root)[:12]) or "(trống)"
+        raise ParserError(
+            "Không tìm thấy dữ liệu ứng dụng Zalo trong ảnh iOS."
+            f"{chr(10)}- applicationState.db: {len(dbs)} tệp"
+            + (f"{chr(10)}- sandboxPath đọc được: {', '.join(sandboxes)}" if sandboxes else "")
+            + f"{chr(10)}- Thư mục gốc của ảnh: {top}"
+            + f"{chr(10)}- Cần có thư mục Documents/chat_dbs hoặc Documents/chat.sqlite của Zalo trong ảnh.")
+
+    def _guess_app_dir(self) -> Path | None:
+        """Định vị thư mục ứng dụng theo chính dữ liệu Zalo, dùng khi applicationState.db không có blob kvs.
+
+        Bản trích xuất/bản sao lưu bị cắt thường thiếu blob này (hoặc iOS đổi schema), khi đó sandboxPath rỗng
+        và cách duy nhất là tìm thư mục chứa Documents/chat_dbs, chat.sqlite, chatgroup.sqlite, profile.sqlite.
+        """
+        hits: list[Path] = []
+        for name in (IOS_CHAT_DB, IOS_CHATGROUP_DB, IOS_PROFILE_DB):
+            for p in self.index.files_named(name):
+                if p.parent.name.lower() == "documents":
+                    hits.append(p.parent.parent)              # <app>/Documents/<tệp>
+        for p in self.index.dirs_ending(IOS_CHAT_DBS_DIR):     # <app>/Documents/chat_dbs
+            if p.parent.name.lower() == "documents":
+                hits.append(p.parent.parent)
+        if not hits:
+            return None
+        counts: dict[Path, int] = {}
+        for h in hits:
+            counts[h] = counts.get(h, 0) + 1
+        return max(counts, key=lambda d: (counts[d], -len(str(d))))
 
     # -- danh bạ -------------------------------------------------------------
     def _load_contacts(self, app_dir: Path) -> dict[int, str]:
