@@ -82,11 +82,13 @@ class AppController:
             elif status == "cancelled":
                 self.view.append_logs([f"Đã hủy: {task.label}"])
             else:
-                self.audit.add("error", {"task": task.label, "detail": str(payload)[-2000:]})
-                last = str(payload).strip().splitlines()[-1]
-                self.view.append_logs([f"LỖI ({task.label}): {last}"])
+                self.audit.add("error", {"task": task.label, "detail": str(payload)[-4000:]})
+                # giữ vài dòng cuối của traceback: chỉ dòng cuối thì không biết lỗi xảy ra ở bước nào
+                lines = str(payload).strip().splitlines()
+                detail = chr(10).join(lines[-8:]) if lines else ""
+                self.view.append_logs([f"LỖI ({task.label}): {detail}"])
                 if not quiet:
-                    self.view.show_error(f"{task.label} không thành công:\n\n{last}")
+                    self.view.show_error(f"{task.label} không thành công:{chr(10)}{chr(10)}{detail}")
 
         task = self.runner.start(kind, label, JOBS_MODULE, func, params,
                                  on_log=self._logs.append,

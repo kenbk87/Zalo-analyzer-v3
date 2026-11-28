@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from zalo_analyzer.core.evidence.archive import ArchiveReader
-from zalo_analyzer.core.evidence.extractor import make_workdir, selective_dir_for
+from zalo_analyzer.core.evidence.extractor import prepare_workdir
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
@@ -63,7 +63,7 @@ class AnalysisService:
         """
         archive = Path(archive)
         reader = ArchiveReader(archive)
-        work = make_workdir(selective_dir_for(archive, Path(work_root)), archive)
+        work = prepare_workdir(work_root, archive, self.reporter)
         self.reporter.log(f"Đang quét {archive.name} và chỉ trích xuất file cần thiết...")
 
         collector = AttachmentCollector()

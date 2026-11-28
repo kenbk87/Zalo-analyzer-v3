@@ -4,10 +4,13 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import pandas as pd
 
-from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER, extract_archive
+import zalo_analyzer.core.evidence.extractor as extractor
+from zalo_analyzer.core.evidence.extractor import (
+    EXTRACT_MARKER, WorkdirError, extract_archive, make_workdir, prepare_workdir)
 from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
 from zalo_analyzer.core.models import AttachmentSource
 from zalo_analyzer.core.services.export_service import ExportService
@@ -42,6 +45,30 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue((out / "data/ok.txt").exists())
         self.assertFalse((self.root / "escape.txt").exists())
         self.assertFalse((out.parent / "escape.txt").exists())
+
+    def test_workdir_blocked_by_a_file_reports_actionable_error(self):
+        """Chỗ đáng lẽ là thư mục làm việc bị một file chiếm: báo lỗi có hướng dẫn, không lộ WinError."""
+        archive = self.root / "img.tar"
+        archive.write_bytes(b"x")
+        stuck = self.root / "out" / "img_zalo_files"
+        stuck.parent.mkdir(parents=True)
+        stuck.write_text("file chiếm chỗ", encoding="utf-8")
+        with self.assertRaises(WorkdirError) as ctx:
+            make_workdir(stuck, archive)
+        self.assertIn(str(stuck), str(ctx.exception))
+        self.assertIn("Thư mục làm việc", str(ctx.exception))
+
+    def test_workdir_falls_back_when_the_chosen_root_is_unusable(self):
+        archive = self.root / "img.tar"
+        archive.write_bytes(b"x")
+        blocked = self.root / "out"
+        blocked.mkdir()
+        (blocked / "img_zalo_files").write_text("x", encoding="utf-8")     # chiếm chỗ
+        fallback = self.root / "fallback"
+        with mock.patch.object(extractor, "default_work_root", lambda: fallback):
+            work = prepare_workdir(blocked, archive)
+        self.assertEqual(work, fallback / "img_zalo_files")
+        self.assertTrue((work / EXTRACT_MARKER).is_file())
 
     def test_export_all_formats(self):
         df = pd.DataFrame({"Nội dung": ["0912345678", "xin chào\x01"], "Tên người gửi": ["A", "B"]},
