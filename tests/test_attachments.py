@@ -65,6 +65,9 @@ class EndToEndTests(unittest.TestCase):
         con.commit()
         con.close()
         media = stage / PREFIX / "sdcard/Android/media/com.zing.zalo/Pictures/Zalo"
+        # build_stage đã tạo img1.jpg (chữ thường); trên Windows/tệp hệ không phân biệt hoa-thường thì ghi đè
+        # "IMG1.jpg" lên chính tệp đó sẽ giữ nguyên tên cũ, nên xoá trước để tên trên đĩa khớp đúng chữ hoa.
+        (media / "img1.jpg").unlink(missing_ok=True)
         (media / "IMG1.jpg").write_bytes(b"jpg-main")
         return [p for p in stage.rglob("*") if p.is_file()]
 

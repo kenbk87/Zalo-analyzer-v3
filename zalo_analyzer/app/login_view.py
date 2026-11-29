@@ -65,7 +65,16 @@ class LoginView(ttk.Frame):
             self.confirm_label.grid_remove()
             self.confirm.grid_remove()
 
+    def _alive(self) -> bool:
+        """Widget còn sống không; winfo_exists() cũng ném TclError khi lệnh Tcl đã bị xoá."""
+        try:
+            return bool(self.winfo_exists())
+        except tk.TclError:
+            return False
+
     def _submit(self) -> None:
+        if not self._alive():            # cửa sổ đã đóng (đăng nhập xong / gõ Enter lần hai)
+            return
         email, pw = self.email.get().strip(), self.password.get().strip()
         if not email or not pw:
             messagebox.showwarning("Thiếu thông tin", "Hãy nhập đầy đủ email và mật khẩu.")
@@ -76,8 +85,11 @@ class LoginView(ttk.Frame):
         auth = self._get_auth()
         if auth is None:
             return
-        self.config(cursor="watch")
-        self.update_idletasks()
+        self._set_cursor("watch")
+        try:
+            self.update_idletasks()
+        except tk.TclError:          # cửa sổ đã bị đóng trong lúc chờ
+            return
         try:
             if self.register_mode:
                 auth.register(email, pw)
@@ -89,4 +101,12 @@ class LoginView(ttk.Frame):
         except AuthError as exc:
             messagebox.showerror("Lỗi", f"Không thể thực hiện: {exc}")
         finally:
-            self.config(cursor="")
+            self._set_cursor("")
+
+    def _set_cursor(self, value: str) -> None:
+        """Đổi con trỏ chuột; cửa sổ có thể đã đóng trong lúc chờ mạng (TclError: invalid command name)."""
+        if self._alive():
+            try:
+                self.config(cursor=value)
+            except tk.TclError:
+                pass

@@ -15,6 +15,7 @@ from zalo_analyzer.app.settings import load_settings, save_settings
 from zalo_analyzer.app.theme import bar_colors, current_engine, load_themes, theme_report, use_theme
 from zalo_analyzer.app.widgets import Card, ConversationSidebar, PercentBar, ResultTable, RowDetailDialog
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, REPORT_TEMPLATE
+from zalo_analyzer.core.platforms.common import available_ram_mb
 from zalo_analyzer.core.thumbnails import pillow_available
 from zalo_analyzer.core.timeutil import TZ_CHOICES, format_ms, parse_tz
 from zalo_analyzer.core.services.summary import SUMMARY_COLUMNS
@@ -27,6 +28,7 @@ except ImportError:  # pragma: no cover
 
 ARCHIVE_TYPES = [("Ảnh nén", "*.zip *.tar *.gz *.tgz"), ("Tất cả", "*.*")]
 OVERVIEW_CHUNK = 400        # số hội thoại chèn mỗi lượt: hàng chục nghìn dòng cũng không chặn giao diện
+LOW_RAM_MB = 1200           # dưới mức này thì hỏi lại trước khi phân tích ảnh lớn
 
 
 class MainView(ttk.Frame):
@@ -366,8 +368,23 @@ class MainView(ttk.Frame):
             self.workdir_var.set(path)
 
     def _on_analyze(self) -> None:
-        self.controller.analyze(self.source_var.get().strip(), self.workdir_var.get().strip(),
+        source = self.source_var.get().strip()
+        if source and not self._enough_ram():
+            return
+        self.controller.analyze(source, self.workdir_var.get().strip(),
                                 self.full_var.get(), self.recover_var.get())
+
+    @staticmethod
+    def _enough_ram() -> bool:
+        """Cảnh báo khi RAM trống quá ít: phân tích ảnh Zalo lớn có thể làm treo cả máy."""
+        free = available_ram_mb()
+        if free is None or free >= LOW_RAM_MB:
+            return True
+        return ms.askyesno("Ít bộ nhớ trống",
+                           f"Máy chỉ còn khoảng {free} MB RAM trống (nên có từ {LOW_RAM_MB} MB trở lên).\n"
+                           "Phân tích ảnh Zalo lớn có thể làm máy treo hoặc bị Windows đóng ứng dụng.\n\n"
+                           "Hãy đóng bớt trình duyệt, VS Code... rồi thử lại.\n\nVẫn tiếp tục?",
+                           icon="warning")
 
     def _on_tz_change(self, _event=None) -> None:
         try:
