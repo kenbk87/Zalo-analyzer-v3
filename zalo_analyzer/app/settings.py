@@ -16,7 +16,7 @@ DEFAULTS = {
     "full_extract": False,
     "recover": True,
     "theme_dir": "",
-    "show_thumbs": True,
+    "show_thumbs": False,             # mặc định không bật ảnh thu nhỏ: dòng thấp, thấy được nhiều tin một lúc
 }
 
 

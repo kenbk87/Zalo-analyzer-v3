@@ -33,12 +33,12 @@ _ENGINE = "chưa khởi tạo"
 def palette(dark: bool) -> dict:
     """Màu dùng chung cho bảng dữ liệu (độc lập với engine theme)."""
     if dark:
-        return {"row_a": "#2f2f2f", "row_b": "#383838", "fg": "#eeeeee", "muted": "#9aa0a6",
-                "rec_bg": "#4b2b2b", "rec_fg": "#ffd9d9", "attr_bg": "#4a4326", "attr_fg": "#f1e6b0",
+        return {"row_a": "#2f2f2f", "row_b": "#353535", "fg": "#eeeeee", "muted": "#9aa0a6",
+                "rec_bg": "#432f2f", "rec_fg": "#ffd9d9", "attr_bg": "#3f3a2a", "attr_fg": "#f1e6b0",
                 "out_bg": "#2a3850", "out_fg": "#e3eeff"}
-    return {"row_a": "#ffffff", "row_b": "#eef2f7", "fg": "#1f2328", "muted": "#6b7280",
-            "rec_bg": "#fde8e8", "rec_fg": "#7a1f1f", "attr_bg": "#fff6d6", "attr_fg": "#6b5200",
-            "out_bg": "#e6f0fd", "out_fg": "#12315e"}
+    return {"row_a": "#ffffff", "row_b": "#f6f8fb", "fg": "#1f2328", "muted": "#6b7280",
+            "rec_bg": "#fdf2f2", "rec_fg": "#7a1f1f", "attr_bg": "#fffbea", "attr_fg": "#6b5200",
+            "out_bg": "#eef4fd", "out_fg": "#12315e"}
 
 
 _BUILTIN = {
@@ -180,7 +180,7 @@ def use_theme(root, style, dark: bool) -> str:
     p = palette(dark)
     # style.configure chỉ có hiệu lực cho theme hiện tại nên phải gọi lại sau mỗi lần đổi theme
     style.configure("Treeview", rowheight=24)
-    style.configure("Thumbs.Treeview", rowheight=64)          # đủ chỗ cho ảnh thu nhỏ 56 px
+    style.configure("Thumbs.Treeview", rowheight=46)          # đủ chỗ cho ảnh thu nhỏ 40 px
     style.configure("Treeview.Heading", font=(FONT, 10, "bold"))
     style.configure("Title.TLabel", font=(FONT, 17, "bold"))
     style.configure("Muted.TLabel", foreground=p["muted"])

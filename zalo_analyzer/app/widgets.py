@@ -98,7 +98,9 @@ class ResultTable(ttk.Frame):
                                          values=[ALL_COLUMNS])
         self.column_combo.pack(side="left", padx=(8, 14))
         ttk.Button(bar, text="Xóa lọc", command=self.clear_filter).pack(side="left", padx=(0, 6))
-        self.thumbs_var = tk.BooleanVar(value=True)
+        # Mặc định TẮT: bật ảnh thu nhỏ là mỗi dòng cao 64 điểm, chỉ còn vài dòng trên màn hình, khó nắm tổng quan.
+        # Ai cần xem ảnh thì tích ô này (chỉ hiện khi vụ việc có tệp đính kèm trong ảnh).
+        self.thumbs_var = tk.BooleanVar(value=False)
         self.thumbs_check = ttk.Checkbutton(bar, text="Ảnh thu nhỏ", variable=self.thumbs_var,
                                             command=self._on_thumbs_toggle)   # chỉ hiện khi có tệp đính kèm trong ảnh
         self.status_var = tk.StringVar(value=ALL_MESSAGES)
@@ -111,6 +113,7 @@ class ResultTable(ttk.Frame):
         # -- bảng + khung xem toàn văn
         paned = ttk.PanedWindow(self, orient="vertical")
         paned.grid(row=1, column=0, sticky="nsew")
+        self.paned = paned
         wrap = ttk.Frame(paned)
         wrap.columnconfigure(0, weight=1)
         wrap.rowconfigure(0, weight=1)
@@ -212,6 +215,7 @@ class ResultTable(ttk.Frame):
         else:
             self.thumbs_check.pack_forget()
         self._configure_thumb_mode()
+        self.after_idle(self._fit_split)
         self._status_idx = self._keys.index("status") + 1 if "status" in self._keys else None
         self._dir_idx = self._keys.index("direction") + 1 if "direction" in self._keys else None
         if self._status_idx is not None:
@@ -333,10 +337,29 @@ class ResultTable(ttk.Frame):
             self.tree.heading("#0", text="Ảnh")
         else:
             self.tree.configure(style="Treeview", show="headings")
+        self.after_idle(self._fit_split)
 
     def _on_thumbs_toggle(self) -> None:
         self._configure_thumb_mode()
         self._request()
+
+    def _fit_split(self, tries: int = 0) -> None:
+        """Chia chỗ: khung xem toàn văn giữ ~1/4, phần còn lại cho bảng.
+
+        ttk tự chia theo kích thước yêu cầu của từng khung nên khi bảng cần 10 dòng x 46 điểm thì khung xem
+        toàn văn bị ép còn vài chục điểm, ngược lại bảng chỉ còn 2-3 dòng. Đặt lại vị trí thanh chia sau khi
+        biết chiều cao thật; cửa sổ to ra thì ttk chia thêm theo tỉ lệ nên bảng vẫn rộng dần.
+        """
+        try:
+            height = self.paned.winfo_height()
+            if height < 140:                              # cửa sổ chưa hiện ra xong: hẹn thử lại vài lần
+                if tries < 6:
+                    self.after(120, lambda: self._fit_split(tries + 1))
+                return
+            keep = max(90, min(150, int(height * 0.28)))   # chừa cho khung toàn văn vừa đủ đọc
+            self.paned.sashpos(0, height - keep)
+        except tk.TclError:                               # bảng đã đóng trong lúc chờ
+            pass
 
     def _load_thumbs(self, refs: dict[int, tuple[int, str]]) -> None:
         """Nạp ảnh đã có trong cache (từng đợt nhỏ để không làm khựng) và yêu cầu tạo các ảnh còn thiếu."""
