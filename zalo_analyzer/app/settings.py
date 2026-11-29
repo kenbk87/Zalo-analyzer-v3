@@ -17,6 +17,7 @@ DEFAULTS = {
     "recover": True,
     "theme_dir": "",
     "show_thumbs": False,             # mặc định không bật ảnh thu nhỏ: dòng thấp, thấy được nhiều tin một lúc
+    "row_height": 22,                 # chiều cao dòng bảng tin nhắn (điểm); chỉnh trong menu Xem
 }
 
 

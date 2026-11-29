@@ -13,9 +13,11 @@ from tkinter import scrolledtext, ttk
 from zalo_analyzer.app.controller import AppController
 from zalo_analyzer.app.settings import load_settings, save_settings
 from zalo_analyzer.app.theme import bar_colors, current_engine, load_themes, theme_report, use_theme
-from zalo_analyzer.app.widgets import Card, ConversationSidebar, PercentBar, ResultTable, RowDetailDialog
+from zalo_analyzer.app.widgets import (Card, ConversationSidebar, PercentBar, ProcessPanel, ResultTable,
+                                     RowDetailDialog)
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, REPORT_TEMPLATE
 from zalo_analyzer.core.platforms.common import available_ram_mb
+from zalo_analyzer.core.procmon import hhmmss
 from zalo_analyzer.core.thumbnails import pillow_available
 from zalo_analyzer.core.timeutil import TZ_CHOICES, format_ms, parse_tz
 from zalo_analyzer.core.services.summary import SUMMARY_COLUMNS
@@ -82,6 +84,13 @@ class MainView(ttk.Frame):
         self.dark_var = tk.BooleanVar(value=True)
         view_menu.add_checkbutton(label="Giao diện tối", variable=self.dark_var, command=self._on_theme)
         view_menu.add_command(label="Tìm trong kết quả", accelerator="Ctrl+F", command=self._focus_search)
+        view_menu.add_separator()
+        self.row_height_var = tk.IntVar(value=ResultTable.DEFAULT_ROW_HEIGHT)
+        rows_menu = tk.Menu(view_menu, tearoff=False)
+        for height in ResultTable.ROW_HEIGHTS:
+            rows_menu.add_radiobutton(label=f"{height} điểm", variable=self.row_height_var, value=height,
+                                      command=lambda h=height: self.set_row_height(h))
+        view_menu.add_cascade(label="Chiều cao dòng bảng", menu=rows_menu)
         bar.add_cascade(label="Xem", menu=view_menu)
 
         help_menu = tk.Menu(bar, tearoff=False)
@@ -220,15 +229,16 @@ class MainView(ttk.Frame):
         info = info_card.body
         self.info_vars: dict[str, tk.StringVar] = {}
         for r, key in enumerate(["Nền tảng", "ID chủ tài khoản", "Tên chủ tài khoản", "Số hội thoại",
-                                 "Số tin nhắn", "Tin nhắn phục hồi", "Số liên hệ", "Từ", "Đến"]):
+                                 "Số tin nhắn", "Tin nhắn phục hồi", "Số liên hệ", "Từ", "Đến",
+                                 "Thời gian phân tích"]):
             ttk.Label(info, text=f"{key}:").grid(row=r, column=0, sticky="w", pady=3)
             self.info_vars[key] = tk.StringVar(value="—")
             ttk.Label(info, textvariable=self.info_vars[key], style="Value.TLabel", wraplength=260).grid(
                 row=r, column=1, sticky="w", padx=(10, 0))
-        ttk.Label(info, text="SHA-256 file ảnh:").grid(row=9, column=0, sticky="nw", pady=3)
+        ttk.Label(info, text="SHA-256 file ảnh:").grid(row=len(self.info_vars), column=0, sticky="nw", pady=3)
         self.sha_var = tk.StringVar(value="—")
         sha = ttk.Entry(info, textvariable=self.sha_var, state="readonly", width=34)
-        sha.grid(row=9, column=1, sticky="w", padx=(10, 0))
+        sha.grid(row=len(self.info_vars), column=1, sticky="w", padx=(10, 0))
 
         conv_card = Card(ov, "Hội thoại (nhấp đúp để lọc trong tab Tin nhắn)")
         conv_card.grid(row=1, column=1, sticky="nsew")
@@ -280,14 +290,18 @@ class MainView(ttk.Frame):
         bar = ttk.Frame(self, padding=(12, 2, 12, 8))
         bar.grid(row=4, column=0, sticky="ew")
         bar.columnconfigure(0, weight=1)
+        # Bảng theo dõi tiến trình nằm ngay trên dòng trạng thái; tự ẩn khi không có tác vụ nào chạy.
+        self.proc_panel = ProcessPanel(bar)
+        self.proc_panel.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 6))
+        self.proc_panel.grid_remove()
         self.status_var = tk.StringVar(value="Sẵn sàng")
-        ttk.Label(bar, textvariable=self.status_var).grid(row=0, column=0, sticky="w")
+        ttk.Label(bar, textvariable=self.status_var).grid(row=1, column=0, sticky="w")
         self.stat_var = tk.StringVar(value="")
-        ttk.Label(bar, textvariable=self.stat_var, style="Muted.TLabel").grid(row=0, column=1, sticky="e", padx=(0, 16))
+        ttk.Label(bar, textvariable=self.stat_var, style="Muted.TLabel").grid(row=1, column=1, sticky="e", padx=(0, 16))
         self.progress = PercentBar(bar, width=280, height=22)
-        self.progress.grid(row=0, column=2, sticky="e", padx=(0, 12))
+        self.progress.grid(row=1, column=2, sticky="e", padx=(0, 12))
         self.btn_cancel = ttk.Button(bar, text="Hủy tác vụ", command=self._on_cancel, state="disabled")
-        self.btn_cancel.grid(row=0, column=3, sticky="e", padx=(4, 0))
+        self.btn_cancel.grid(row=1, column=3, sticky="e", padx=(4, 0))
 
     # ================================================================ cài đặt, phím tắt
     def _apply_settings(self) -> None:
@@ -303,12 +317,14 @@ class MainView(ttk.Frame):
         self.full_var.set(bool(s["full_extract"]))
         self.recover_var.set(bool(s["recover"]))
         self.table.thumbs_var.set(bool(s["show_thumbs"]))
+        self.set_row_height(int(s.get("row_height", ResultTable.DEFAULT_ROW_HEIGHT)))
         self.workdir_var.set(s["last_workdir"])
 
     def _bind_keys(self) -> None:
         self.master.bind("<Control-o>", lambda _e: self._pick_archive())
         self.master.bind("<Control-e>", lambda _e: self._on_export())
         self.master.bind("<Control-f>", lambda _e: self._focus_search())
+        self.table.tree.bind("<Control-MouseWheel>", self._on_row_wheel)   # Ctrl + lăn chuột: chỉnh nhanh
 
     def _on_close(self) -> None:
         if self.controller.runner.running() and not ms.askyesno(
@@ -319,6 +335,7 @@ class MainView(ttk.Frame):
         s.update(dark=self.dark_var.get(), tz=self.tz_var.get(), format=self.fmt_var.get(),
                  with_attachments=self.attach_var.get(), full_extract=self.full_var.get(),
                  recover=self.recover_var.get(), show_thumbs=self.table.thumbs_var.get(),
+                 row_height=self.table.row_height,
                  last_workdir=self.workdir_var.get(),
                  last_export_dir=self.last_export_dir or "")
         save_settings(s)
@@ -457,6 +474,20 @@ class MainView(ttk.Frame):
     def set_progress(self, pct: float) -> None:
         self.progress.set(pct)
 
+    def set_row_height(self, height: int) -> None:
+        """Chiều cao dòng của bảng tin nhắn: áp ngay và nhớ cho lần mở sau."""
+        value = self.table.set_row_height(height)
+        self.row_height_var.set(value)          # giữ menu khớp khi chỉnh bằng Ctrl + lăn chuột
+        self.settings["row_height"] = value
+
+    def _on_row_wheel(self, event) -> str:
+        self.set_row_height(self.table.row_height + (2 if event.delta > 0 else -2))
+        return "break"
+
+    def set_process_rows(self, rows: list[dict]) -> None:
+        """Cập nhật bảng theo dõi tiến trình nền (controller gọi mỗi giây)."""
+        self.proc_panel.update_rows(rows)
+
     def set_tasks(self, labels: list[str], kinds: set[str]) -> None:
         """Cập nhật trạng thái theo các tác vụ đang chạy. Giao diện KHÔNG bị khóa: chỉ nút của đúng loại tác vụ
         đang chạy bị vô hiệu để tránh chạy trùng."""
@@ -499,6 +530,8 @@ class MainView(ttk.Frame):
             if total else ("0" if self.recover_var.get() else "(chưa bật phục hồi)"))
         v["Số liên hệ"].set(f"{meta.get('contacts_count', 0):,}")
         self.set_sha256(meta.get("sha256", ""))
+        seconds, self.controller.last_analyze_seconds = self.controller.last_analyze_seconds, None
+        v["Thời gian phân tích"].set(hhmmss(seconds) if seconds is not None else "—")
         att_total, att_found = meta.get("attachment_total", 0), meta.get("attachment_found", 0)
         self.kpi_vars["Tin nhắn"].set(f"{meta.get('message_count', 0):,}")
         self.kpi_vars["Hội thoại"].set(f"{meta.get('conversation_count', 0):,}")

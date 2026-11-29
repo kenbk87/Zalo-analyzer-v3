@@ -49,6 +49,11 @@ class Task:
     cancelled: bool = False
     started: float = field(default_factory=time.monotonic)
 
+    @property
+    def pid(self) -> int | None:
+        """PID của tiến trình nền: giao diện dùng để đọc CPU/RAM (None khi đã kết thúc)."""
+        return getattr(self.process, "pid", None)
+
 
 class TaskRunner:
     def __init__(self, post: Callable[[Callable[[], None]], None]):

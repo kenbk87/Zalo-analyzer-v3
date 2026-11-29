@@ -8,7 +8,7 @@ from pathlib import Path
 from tkinter import ttk
 
 from zalo_analyzer.app.auth import login_required
-from zalo_analyzer.app.login_view import LoginView
+from zalo_analyzer.app.login_view import MIN_HEIGHT, MIN_WIDTH, LoginView
 from zalo_analyzer.app.main_view import MainView
 from zalo_analyzer.app.settings import load_settings
 from zalo_analyzer.app.theme import load_themes, use_theme
@@ -60,9 +60,11 @@ class App(tk.Tk):
         self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _show_login(self) -> None:
-        self._center(470, 420)
         self.resizable(False, False)
-        self._swap(LoginView(self, on_success=self._show_main))
+        view = LoginView(self, on_success=self._show_main)
+        self._swap(view)
+        self.update_idletasks()
+        self._center(max(MIN_WIDTH, view.winfo_reqwidth() + 12), max(MIN_HEIGHT, view.winfo_reqheight() + 12))
 
     def _show_main(self) -> None:
         self.resizable(True, True)

@@ -179,7 +179,7 @@ def use_theme(root, style, dark: bool) -> str:
             _ENGINE = f"Phẳng tích hợp ({'tối' if dark else 'sáng'})"
     p = palette(dark)
     # style.configure chỉ có hiệu lực cho theme hiện tại nên phải gọi lại sau mỗi lần đổi theme
-    style.configure("Treeview", rowheight=24)
+    style.configure("Treeview", rowheight=22)
     style.configure("Thumbs.Treeview", rowheight=46)          # đủ chỗ cho ảnh thu nhỏ 40 px
     style.configure("Treeview.Heading", font=(FONT, 10, "bold"))
     style.configure("Title.TLabel", font=(FONT, 17, "bold"))

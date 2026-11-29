@@ -9,6 +9,7 @@ from typing import Callable
 from zalo_analyzer.app.query_worker import QueryWorker
 from zalo_analyzer.app.theme import FONT, palette
 from zalo_analyzer.config.constants import BINNET_DETAIL_LABEL, COLUMN_LABELS
+from zalo_analyzer.core.procmon import hhmmss
 from zalo_analyzer.core.recovery.labels import ALL_RECOVERED, STATE_STATUSES, STATUSES
 from zalo_analyzer.core.store.case_store import CaseStore, Query
 from zalo_analyzer.core.thumbnails import THUMB_SIZE, pillow_available, source_identity, thumb_key, thumb_path
@@ -43,6 +44,57 @@ class Card(ttk.Frame):
         self.body.grid(row=row, column=0, sticky="nsew")
 
 
+class ProcessPanel(ttk.Frame):
+    """Bảng nhỏ theo dõi tiến trình nền: thời gian đã chạy, % CPU và RAM của từng tiến trình.
+
+    Controller gọi update_rows() mỗi giây; bảng tự ẩn khi không còn tác vụ nào nên không chiếm chỗ.
+    """
+
+    MAX_ROWS = 4
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.columnconfigure(0, weight=1)
+        for col, (text, width) in enumerate([("Tiến trình nền", 0), ("Thời gian", 9), ("CPU", 6), ("RAM", 9)]):
+            ttk.Label(self, text=text, style="Muted.TLabel", font=(FONT, 9), width=width or None,
+                      anchor="w" if col == 0 else "e").grid(
+                row=0, column=col, sticky="w" if col == 0 else "e", padx=(0 if col == 0 else 12, 0))
+        self._rows: list[dict] = []
+
+    def _add_row(self) -> None:
+        row = len(self._rows) + 1
+        cells = [tk.StringVar() for _ in range(4)]
+        widgets = [ttk.Label(self, textvariable=cells[0], anchor="w")]
+        widgets[0].grid(row=row, column=0, sticky="w")
+        for col, width in ((1, 9), (2, 6), (3, 9)):
+            widgets.append(ttk.Label(self, textvariable=cells[col], style="Muted.TLabel", width=width,
+                                     anchor="e"))
+            widgets[-1].grid(row=row, column=col, sticky="e", padx=(12, 0))
+        self._rows.append({"vars": cells, "widgets": widgets})
+
+    def update_rows(self, rows: list[dict]) -> None:
+        """rows: [{label, pid, seconds, cpu_pct, ram_mb}]; cpu_pct/ram_mb = None khi chưa đọc được."""
+        rows = rows[: self.MAX_ROWS]
+        while len(self._rows) < len(rows):
+            self._add_row()
+        for i, row in enumerate(rows):
+            cpu, ram = row.get("cpu_pct"), row.get("ram_mb")
+            cells = self._rows[i]["vars"]
+            cells[0].set(f"{row['label']}  (pid {row['pid']})" if row.get("pid") else row["label"])
+            cells[1].set(hhmmss(row.get("seconds", 0.0)))
+            cells[2].set("—" if cpu is None else f"{cpu:.0f} %")
+            cells[3].set("—" if ram is None else f"{ram:,.0f} MB")
+            for widget in self._rows[i]["widgets"]:
+                widget.grid()
+        for i in range(len(rows), len(self._rows)):
+            for widget in self._rows[i]["widgets"]:
+                widget.grid_remove()
+        if rows:
+            self.grid()                     # hiện lại đúng ô lưới đã đặt trước đó
+        else:
+            self.grid_remove()
+
+
 def _display(value: str) -> str:
     value = value.replace("\r", "").replace("\n", " ↵ ")
     return value if len(value) <= MAX_CELL_CHARS else value[:MAX_CELL_CHARS] + "…"
@@ -50,6 +102,11 @@ def _display(value: str) -> str:
 
 class ResultTable(ttk.Frame):
     """Bảng kết quả. Mọi truy vấn nặng chạy ở QueryWorker; luồng giao diện chỉ vẽ tối đa một trang."""
+
+    # Chiều cao dòng (điểm) chọn được trong menu Xem; 18 là mức thấp nhất còn đọc rõ chữ Segoe UI 10.
+    ROW_HEIGHTS = (18, 20, 22, 24, 28, 32)
+    DEFAULT_ROW_HEIGHT = 22
+    MIN_ROW_HEIGHT, MAX_ROW_HEIGHT = 16, 40
 
     def __init__(self, master, on_detail: Callable[[dict, int], None] | None = None,
                  on_query_change: Callable[[Query], None] | None = None,
@@ -82,6 +139,7 @@ class ResultTable(ttk.Frame):
         self._after_id: str | None = None
         self._suspend = False
         self._dark = True
+        self.row_height = self.DEFAULT_ROW_HEIGHT   # người dùng chỉnh được (menu Xem > Chiều cao dòng)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
@@ -180,6 +238,18 @@ class ResultTable(ttk.Frame):
         self.preview.configure(bg=p["row_a"], fg=p["fg"], insertbackground=p["fg"])
         self.preview.tag_configure("meta", foreground=p["muted"], font=(FONT, 9))
         self.preview.tag_configure("status", foreground="#e5534b", font=(FONT, 10, "bold"))
+        self._apply_row_height()        # use_theme() vừa đặt rowheight về mặc định
+
+    def set_row_height(self, height: int) -> int:
+        """Đổi chiều cao dòng (điểm); trả về giá trị thực dùng sau khi kẹp trong khoảng cho phép."""
+        self.row_height = max(self.MIN_ROW_HEIGHT, min(self.MAX_ROW_HEIGHT, int(height)))
+        self._apply_row_height()
+        return self.row_height
+
+    def _apply_row_height(self) -> None:
+        style = ttk.Style(self)
+        style.configure("Treeview", rowheight=self.row_height)
+        style.configure("Thumbs.Treeview", rowheight=max(self.row_height, THUMB_SIZE + 6))
 
     def focus_search(self) -> None:
         self.entry.focus_set()
