@@ -65,11 +65,16 @@ class SQLiteSource:
                         if (side := self.path.with_name(self.path.name + suffix)).is_file()
                         and side.stat().st_size > 0]
             if self.snapshot and sidecars:
-                # Có dữ liệu chưa checkpoint: làm việc trên bản sao để áp dụng WAL mà không chạm file gốc
+                # Có dữ liệu chưa checkpoint: làm việc trên bản sao để áp dụng WAL mà không chạm file gốc.
+                # KHÔNG chép -journal: SQLite sẽ tự rollback (khôi phục trạng thái trước khi xóa) và như vậy
+                # phần phục hồi từ journal chẳng còn gì để tìm. Giữ nguyên file DB như bản giám định và đọc
+                # journal riêng trong recover_deleted.
                 self._tmp = tempfile.mkdtemp(prefix="zalo_analyzer_")
                 dst = Path(self._tmp) / self.path.name
                 shutil.copy2(self.path, dst)
                 for side in sidecars:
+                    if side.name.endswith("-journal"):
+                        continue
                     shutil.copy2(side, dst.with_name(dst.name + side.name[len(self.path.name):]))
                 conn = sqlite3.connect(str(dst))
             else:

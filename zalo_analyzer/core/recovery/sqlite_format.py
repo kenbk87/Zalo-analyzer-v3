@@ -57,10 +57,15 @@ def decode_value(t: int, data: bytes, enc: int):
 
 @dataclass
 class TableSpec:
-    """Mô tả bảng cần phục hồi (lấy từ PRAGMA table_info)."""
+    """Mô tả bảng cần phục hồi (lấy từ PRAGMA table_info).
+
+    ts_index=None: bảng không có cột thời gian (vd. danh bạ) - khi đó key_index là cột định danh
+    (uid) và phải giải mã ra số dương, thay cho phép kiểm tra mốc thời gian.
+    """
     columns: list[str]
-    ts_index: int
+    ts_index: int | None
     rowid_alias: int | None = None
+    key_index: int | None = None
 
     @property
     def ncols(self) -> int:
@@ -68,18 +73,40 @@ class TableSpec:
 
     @property
     def min_hs(self) -> int:
-        return self.ts_index + 2
+        return 2 if self.ts_index is None else self.ts_index + 2
 
     @property
     def max_hs(self) -> int:
         return min(127, 1 + 3 * self.ncols)
 
     def plausible(self, values: list) -> bool:
-        """Chống nhận nhầm dữ liệu của bảng khác: số cột hợp lý và cột thời gian là mili-giây hợp lệ."""
-        if not (self.ts_index < len(values) <= self.ncols):
+        """Chống nhận nhầm dữ liệu của bảng khác: số cột hợp lý; cột thời gian là mili-giây hợp lệ
+        hoặc (bảng không có thời gian) cột khóa là số dương."""
+        if not (0 < len(values) <= self.ncols):
             return False
-        v = values[self.ts_index]
-        return isinstance(v, int) and not isinstance(v, bool) and TS_MIN_MS <= v < TS_MAX_MS
+        if self.ts_index is not None:
+            if self.ts_index >= len(values):
+                return False
+            v = values[self.ts_index]
+            if not (isinstance(v, int) and not isinstance(v, bool) and TS_MIN_MS <= v < TS_MAX_MS):
+                return False
+        if self.key_index is not None:
+            if self.key_index >= len(values):
+                return False
+            k = values[self.key_index]
+            if isinstance(k, bytes):
+                k = k.decode("utf-8", "ignore")
+            if isinstance(k, bool):
+                return False
+            if isinstance(k, int):
+                if k <= 0:
+                    return False
+            elif isinstance(k, str):
+                if not k.strip().isdigit():
+                    return False
+            else:
+                return False
+        return True
 
 
 def parse_record(buf: bytes, pos: int, limit: int, enc: int) -> tuple[list, int]:
@@ -144,8 +171,11 @@ def parse_leaf_cell(page: bytes, off: int, usable: int, enc: int,
 
 
 def _decode_body(buf: bytes, body: int, limit: int, types: list[int], spec: TableSpec, enc: int):
-    if len(types) > spec.ncols or len(types) <= spec.ts_index or types[spec.ts_index] not in TS_SERIAL_TYPES:
+    if not (0 < len(types) <= spec.ncols):
         return None
+    if spec.ts_index is not None:
+        if len(types) <= spec.ts_index or types[spec.ts_index] not in TS_SERIAL_TYPES:
+            return None
     end = body
     for t in types:
         end += serial_size(t)
@@ -195,7 +225,7 @@ def _headless(buf: bytes, q: int, limit: int, spec: TableSpec, enc: int, known: 
             if t == 10 or t == 11:
                 return None
             types.append(t)
-            if len(types) - 1 == ts_i and t not in TS_SERIAL_TYPES:
+            if ts_i is not None and len(types) - 1 == ts_i and t not in TS_SERIAL_TYPES:
                 return None
         res = _decode_body(buf, pos, limit, types, spec, enc)
         return (res[0], res[1] - q) if res else None
@@ -208,7 +238,7 @@ def try_headless(buf: bytes, q: int, limit: int, spec: TableSpec, enc: int):
     (1) mất byte header-size; (2) mất cả header-size và serial type của cột đầu (dòng ngắn).
     Cột thời gian phải giải mã ra mili-giây hợp lệ nên rất ít khi nhận nhầm."""
     got = _headless(buf, q, limit, spec, enc, [])
-    if got is None and spec.ts_index >= 1:
+    if got is None and (spec.ts_index is None or spec.ts_index >= 1):
         for t0 in _FIRST_TYPES:
             got = _headless(buf, q, limit, spec, enc, [t0])
             if got:
@@ -226,7 +256,10 @@ def carve_region(buf: bytes, a: int, b: int, kind: str, spec: TableSpec, enc: in
                 return
             p = m.start()
         got = try_record(buf, p, b, spec, enc)
-        if got is None and kind == "freeblock":
+        # Chỉ dò "mất header" cho bảng có cột thời gian: 4 byte đầu freeblock luôn bị ghi đè nên với
+        # bảng danh bạ (không có cột thời gian) cách dò này hay ghép lệch cột. Bản ghi còn nguyên header
+        # vẫn được try_record nhận ở đúng vị trí của nó.
+        if got is None and kind == "freeblock" and spec.ts_index is not None:
             got = try_headless(buf, p, b, spec, enc)
         if got is None:
             p += 1
@@ -240,7 +273,8 @@ def _u16(page: bytes, off: int) -> int:
 
 
 def scan_leaf_page(page: bytes, spec: TableSpec, usable: int, enc: int,
-                   overflow: Callable[[int], bytes | None]) -> Iterator[tuple[list, int | None, str]]:
+                   overflow: Callable[[int], bytes | None],
+                   carve_freeblocks: bool = True) -> Iterator[tuple[list, int | None, str]]:
     """Sinh (values, rowid|None, vùng) với vùng: 'cell' | 'freeblock' | 'unallocated'."""
     if page[0] != LEAF_TABLE_PAGE:
         return
@@ -268,7 +302,8 @@ def scan_leaf_page(page: bytes, spec: TableSpec, usable: int, enc: int,
         size = _u16(page, fb + 2)
         if size < 4:
             break
-        regions.append((fb, min(fb + size, len(page)), "freeblock"))
+        if carve_freeblocks:
+            regions.append((fb, min(fb + size, len(page)), "freeblock"))
         fb = _u16(page, fb)
     for a, b, kind in regions:
         for values in carve_region(page, a, b, kind, spec, enc):

@@ -13,8 +13,8 @@ from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    conversation_id_from_filename, convert_rows, emit_messages, load_table, normalize_phone,
-    read_conversation_dbs, read_phones, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
+    conversation_id_from_filename, convert_rows, discover_phones, emit_messages, load_table, normalize_phone,
+    read_conversation_dbs, recover_contacts, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
 )
 
 _PROFILE_CONTACT_SQL = (
@@ -145,6 +145,25 @@ class IOSParser(ZaloParser):
         return max(counts, key=lambda d: (counts[d], -len(str(d))))
 
     # -- danh bạ -------------------------------------------------------------
+    _CONTACT_DB_HINTS = ("contact", "friend", "profile", "buddy", "user", "phone")
+
+    def _contact_dbs(self, app_dir: Path, skip: set[Path]) -> list[Path]:
+        """CSDL phụ có thể chứa danh bạ (contact.sqlite, friend.db...), bỏ DB hội thoại/hệ thống."""
+        out: list[Path] = []
+        blocked = {IOS_CHAT_DB, IOS_CHATGROUP_DB, IOS_APP_STATE_DB}
+        for suffix in SQLITE_SUFFIXES:
+            for path in self.index.files_ending(suffix, under=app_dir):
+                if path in skip or path.name in blocked:
+                    continue
+                try:
+                    if path.stat().st_size > 128 * 1024 * 1024:
+                        continue
+                except OSError:
+                    continue
+                if any(hint in path.name.lower() for hint in self._CONTACT_DB_HINTS) and is_sqlite_file(path):
+                    out.append(path)
+        return sorted(set(out), key=lambda p: str(p).lower())[:20]
+
     def _load_contacts(self, app_dir: Path) -> tuple[dict[int, str], set[int], dict[int, str]]:
         contacts: dict[int, str] = {}
         groups: set[int] = set()
@@ -164,14 +183,34 @@ class IOSParser(ZaloParser):
         profiles = self.index.files_named(IOS_PROFILE_DB, under=app_dir)
         if not profiles:
             self.reporter.log("Không tìm thấy dữ liệu danh bạ (profile.sqlite)")
-        for path in profiles[:1]:
+        for path in profiles:
             with SQLiteSource(path) as db:
                 for uid, name in safe_query(db, _PROFILE_CONTACT_SQL, self.reporter, "danh bạ iOS"):
                     add(uid, name)
-                # Số điện thoại: bảng hồ sơ/bạn bè của iOS đặt tên cột khác nhau theo bản Zalo
-                for table in ("ProfileEntity", "BuddyEntity", "ExtFriendRequestEntity"):
-                    for uid, phone in read_phones(db, table, self.reporter, f"điện thoại ({table})"):
+                # Số điện thoại: quét mọi bảng của profile.sqlite (cột tên quen thuộc + giá trị trông như số),
+                # các bảng hồ sơ/bạn bè xét trước để số ở đó thắng khi một uid có nhiều số.
+                for uid, phone in discover_phones(db, self.reporter, preferred=(
+                        "ProfileEntity", "BuddyEntity", "ExtFriendRequestEntity")):
+                    add_phone(uid, phone)
+            # Liên hệ đã xóa: số còn trong WAL / journal / vùng trống của trang
+            if self.recover:
+                for uid, name, phone in recover_contacts(path, self.reporter):
+                    add(uid, name)
+                    add_phone(uid, phone)
+
+        # CSDL danh bạ phụ (bản Zalo/iOS khác tách danh bạ sang tệp riêng)
+        extra_dbs = self._contact_dbs(app_dir, set(profiles))
+        for path in extra_dbs:
+            try:
+                with SQLiteSource(path) as db:
+                    for uid, phone in discover_phones(db, self.reporter):
                         add_phone(uid, phone)
+            except (SQLiteReadError, OSError, ValueError) as exc:
+                self.reporter.log(f"Không đọc được danh bạ trong {path.name}: {exc}")
+            if self.recover:
+                for uid, name, phone in recover_contacts(path, self.reporter):
+                    add(uid, name)
+                    add_phone(uid, phone)
 
         for path in self.index.files_named(IOS_CHATGROUP_DB, under=app_dir):
             with SQLiteSource(path) as db:

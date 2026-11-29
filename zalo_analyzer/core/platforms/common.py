@@ -1,7 +1,9 @@
 """Hàm dùng chung giữa Android và iOS (trước đây bị lặp ở nhiều file)."""
 from __future__ import annotations
 
+import json
 import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -37,9 +39,17 @@ def to_text(value) -> str:
     return str(value)
 
 
-PHONE_COLUMN_HINTS = ('phone', 'mobile', 'msisdn', 'dienthoai', 'dien_thoai', 'sdt', 'phonenumber')
+PHONE_COLUMN_HINTS = ('phone', 'mobile', 'msisdn', 'dienthoai', 'dien_thoai', 'sdt', 'tel', 'cellphone',
+                      'contactnumber', 'phone_no', 'phone_num')
 # Tên cột có thể chứa số điện thoại: mỗi bản Zalo đặt tên khác nhau nên dò theo từ khóa thay vì cố định.
-PHONE_UID_COLUMNS = ('uid', 'userid', 'zaloid', 'id')
+PHONE_UID_COLUMNS = ('uid', 'userid', 'user_id', 'zaloid', 'zalo_id', 'zalo_uid', 'id')
+# Bảng có thể là danh bạ: chỉ các bảng này mới dò số điện thoại nằm trong cột có tên lạ
+# (tránh nhặt số thoại trong nội dung tin nhắn).
+PHONE_TABLE_HINTS = ('contact', 'friend', 'buddy', 'profile', 'user', 'phone', 'people', 'address', 'member')
+PHONE_NAME_HINTS = ('displayname', 'display_name', 'dpn', 'nickname', 'fullname', 'full_name', 'zaloname',
+                    'name', 'alias')
+_NOT_PHONE_COLUMNS = ('time', 'date', 'stamp', 'birth', 'created', 'updated', 'last', 'id', 'read', 'seen')
+_PHONE_SHAPE = re.compile(r'^\+?[\d\s.\-()]{8,22}$')
 
 
 def normalize_phone(value) -> str:
@@ -48,27 +58,220 @@ def normalize_phone(value) -> str:
     return '' if text.lower() in ('', 'null', 'none', '-', '0') else text
 
 
+def looks_like_phone(value) -> bool:
+    '''Chuỗi trông như số điện thoại: 9-15 chữ số, có thể kèm +, khoảng trắng, dấu chấm, gạch nối.
+
+    Dùng cho cột không có tên gợi ý. Yêu cầu bắt đầu bằng 0, + hoặc 84 nên loại được mốc thời gian
+    (13 chữ số bắt đầu bằng 1) và id Zalo.
+    '''
+    text = to_text(value).strip()
+    if not text or len(text) > 24 or not _PHONE_SHAPE.match(text):
+        return False
+    digits = ''.join(ch for ch in text if ch.isdigit())
+    if not 9 <= len(digits) <= 15:
+        return False
+    if text.startswith('+'):
+        return True
+    return digits.startswith('0') or (digits.startswith('84') and len(digits) >= 11)
+
+
+def _phones_in_json(value) -> list[str]:
+    '''Số điện thoại nằm trong một cột JSON (metadata/hồ sơ): khóa kiểu phone/number/mobile.
+
+    Chỉ nhận giá trị đúng dạng số điện thoại nên không nhặt nhầm id/timestamp trong JSON.
+    '''
+    text = to_text(value).strip()
+    if len(text) < 8 or len(text) > 50_000 or text[0] not in '{[':
+        return []
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return []
+    keys = (*PHONE_COLUMN_HINTS, 'number', 'phonenumber', 'phone_number', 'value')
+    out: list[str] = []
+
+    def walk(node, depth: int = 0) -> None:
+        if depth > 8:            # JSON lồng quá sâu: bỏ qua để không tràn ngăn xếp
+            return
+        if isinstance(node, dict):
+            for key, item in node.items():
+                low = str(key).lower()
+                if any(hint in low for hint in keys):
+                    phone = normalize_phone(item)
+                    if looks_like_phone(phone):
+                        out.append(phone)
+                walk(item, depth + 1)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item, depth + 1)
+
+    try:
+        walk(data)
+    except RecursionError:
+        return []
+    return out
+
+
+def _uid_column(columns: list[str]) -> str | None:
+    '''Cột định danh tài khoản: ưu tiên tên quen thuộc, sau đó tới *uid / *id (friendId, senderUid...).'''
+    lower = {c.lower(): c for c in columns}
+    for name in PHONE_UID_COLUMNS:
+        if name in lower:
+            return lower[name]
+    for low, col in lower.items():
+        if low.endswith('uid') or low.endswith('id'):
+            return col
+    return None
+
+
+def _phone_columns(columns: list[str]) -> list[str]:
+    return [c for c in columns if any(hint in c.lower() for hint in PHONE_COLUMN_HINTS)]
+
+
 def phone_column(db: SQLiteSource, table: str) -> tuple[str, str] | None:
     '''(cột uid, cột số điện thoại) của bảng; None nếu bảng không có cột số điện thoại.'''
     try:
         cols = db.columns(table)
     except (SQLiteReadError, ValueError):
         return None
-    lower = {c.lower(): c for c in cols}
-    phone = next((c for low, c in lower.items() if any(hint in low for hint in PHONE_COLUMN_HINTS)), None)
-    uid = next((lower[c] for c in PHONE_UID_COLUMNS if c in lower), None)
-    return (uid, phone) if uid and phone else None
+    uid, phones = _uid_column(cols), _phone_columns(cols)
+    return (uid, phones[0]) if uid and phones else None
 
 
 def read_phones(db: SQLiteSource, table: str, reporter: Reporter, label: str) -> list[tuple]:
     '''[(uid, số điện thoại)] đọc từ bảng nếu bảng có cột số điện thoại (bản Zalo khác nhau đặt tên khác).'''
-    found = phone_column(db, table)
-    if found is None:
+    try:
+        cols = db.columns(table)
+    except (SQLiteReadError, ValueError):
         return []
-    uid_col, phone_col = found
-    sql = (f'SELECT "{uid_col}", "{phone_col}" FROM "{table}" '
-           f'WHERE "{phone_col}" IS NOT NULL AND trim(CAST("{phone_col}" AS TEXT)) <> \'\'')
-    return [(uid, normalize_phone(phone)) for uid, phone in safe_query(db, sql, reporter, label)]
+    uid, phones = _uid_column(cols), _phone_columns(cols)
+    if not uid or not phones:
+        return []
+    select = ', '.join(f'"{c}"' for c in (uid, *phones))
+    sql = f'SELECT {select} FROM "{table}"'
+    out = []
+    for row in safe_query(db, sql, reporter, label):
+        out.extend((row[0], text) for text in map(normalize_phone, row[1:]) if text)
+    return out
+
+
+def _is_contact_table(name: str) -> bool:
+    return any(hint in name.lower() for hint in PHONE_TABLE_HINTS)
+
+
+def discover_phones(db: SQLiteSource, reporter: Reporter, preferred: tuple[str, ...] = ()) -> list[tuple]:
+    '''[(uid, số điện thoại)] từ MỌI bảng của DB, không chỉ vài bảng cố định.
+
+    Hai lớp: (1) cột có tên gợi ý (phone/mobile/sdt/...); (2) với bảng danh bạ, dò cả cột tên lạ nhưng
+    giá trị trông như số điện thoại - một số bản Zalo đổi tên cột theo ngôn ngữ/phiên bản, hoặc để số
+    trong tên hiển thị.
+    '''
+    try:
+        tables = [t for t in db.tables() if not t.lower().startswith('sqlite_')]
+    except (SQLiteReadError, ValueError) as exc:
+        reporter.log(f'Không đọc được danh sách bảng: {exc}')
+        return []
+    order = {name.lower(): i for i, name in enumerate(preferred)}
+    tables.sort(key=lambda t: (order.get(t.lower(), len(order)), t.lower()))
+    out: list[tuple] = []
+    for table in tables:
+        try:
+            cols = db.columns(table)
+        except (SQLiteReadError, ValueError):
+            continue
+        uid = _uid_column(cols)
+        if uid is None:
+            continue
+        named = _phone_columns(cols)
+        contact_table = _is_contact_table(table)
+        if named:
+            select = ', '.join(f'"{c}"' for c in (uid, *named))
+            for row in safe_query(db, f'SELECT {select} FROM "{table}"', reporter, f'điện thoại ({table})'):
+                out.extend((row[0], text) for text in map(normalize_phone, row[1:]) if text)
+                if contact_table:      # cột 'phone' có thể chứa JSON lồng số điện thoại
+                    for value in row[1:]:
+                        out.extend((row[0], phone) for phone in _phones_in_json(value))
+        if not contact_table:
+            continue
+        select = ', '.join(f'"{c}"' for c in cols)
+        for row in safe_query(db, f'SELECT {select} FROM "{table}"', reporter, f'số điện thoại ({table})'):
+            uid_value = row[cols.index(uid)]
+            uid_text = to_text(uid_value).strip()
+            for col, value in zip(cols, row):
+                low = col.lower()
+                if low == uid.lower() or any(hint in low for hint in _NOT_PHONE_COLUMNS):
+                    continue
+                text = normalize_phone(value)
+                if text and text != uid_text:
+                    if looks_like_phone(text):
+                        out.append((uid_value, text))
+                    else:
+                        out.extend((uid_value, phone) for phone in _phones_in_json(value))
+    return out
+
+
+def _contact_layout(cols: list[str]) -> tuple[int, int | None, list[int]] | None:
+    '''(chỉ số cột uid, cột tên, các cột điện thoại) nếu bảng có thể là danh bạ.'''
+    uid = _uid_column(cols)
+    if uid is None:
+        return None
+    lower = [c.lower() for c in cols]
+    name_i = next((i for i, low in enumerate(lower) if any(h in low for h in PHONE_NAME_HINTS)), None)
+    phone_i = [i for i, c in enumerate(cols) if any(h in c.lower() for h in PHONE_COLUMN_HINTS)]
+    if name_i is None and not phone_i:
+        return None
+    return cols.index(uid), name_i, phone_i
+
+
+def recover_contacts(path: Path, reporter: Reporter, max_rows: int = 200_000) -> list[tuple[int, str, str]]:
+    '''[(uid, tên, số điện thoại)] của liên hệ đã bị xóa, phục hồi từ WAL / journal / vùng trống.
+
+    Chỉ nhận bản ghi có uid hợp lệ và số điện thoại trông hợp lý, nên kết quả rác từ vùng chưa cấp phát
+    (vốn không có schema) bị loại.
+    '''
+    try:
+        if path.stat().st_size > 512 * 1024 * 1024:
+            reporter.log(f'Bỏ qua phục hồi danh bạ {path.name}: file quá lớn')
+            return []
+        with SQLiteSource(path) as db:
+            tables = [t for t in db.tables() if _is_contact_table(t)]
+    except (OSError, SQLiteReadError, ValueError):
+        return []
+    found: dict[int, tuple[str, str]] = {}
+    for table in tables:
+        try:
+            with SQLiteSource(path) as db:
+                info, live = db.select_all(table)
+            cols = [r[1] for r in info]
+            layout = _contact_layout(cols)
+            if layout is None or len(live) > max_rows:
+                continue
+            rows, _stats = recover_deleted(path, info, None, live, reporter, key_column=cols[layout[0]])
+        except Exception as exc:          # DB hỏng / bảng đổi schema giữa chừng: bỏ qua bảng này
+            reporter.log(f'Không phục hồi được danh bạ {table}: {exc}')
+            continue
+        uid_i, name_i, phone_i = layout
+        for row in rows:
+            values = row.values
+            uid = to_int(values[uid_i]) if uid_i < len(values) else None
+            if not uid:
+                continue
+            name = to_text(values[name_i]).strip() if name_i is not None and name_i < len(values) else ''
+            phone = next((normalize_phone(values[i]) for i in phone_i
+                          if i < len(values) and looks_like_phone(normalize_phone(values[i]))), '')
+            if not phone:
+                for i, value in enumerate(values):
+                    if i in (uid_i, name_i) or i >= len(cols):
+                        continue
+                    text = normalize_phone(value)
+                    if text and looks_like_phone(text):
+                        phone = text
+                        break
+            if phone and uid not in found:
+                found[uid] = (name, phone)
+    if found:
+        reporter.log(f'Phục hồi danh bạ {path.name}: {len(found):,} số điện thoại từ dữ liệu đã xóa')
+    return [(uid, name, phone) for uid, (name, phone) in found.items()]
 
 
 def ts_to_ms(value) -> int | None:

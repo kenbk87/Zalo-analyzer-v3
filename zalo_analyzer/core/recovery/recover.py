@@ -1,16 +1,21 @@
-"""Phục hồi tin nhắn đã xóa/đã sửa từ file WAL và vùng trống của database SQLite.
+"""Phục hồi bản ghi đã xóa/đã sửa từ file DB, WAL, journal và vùng trống của SQLite.
 
 Nguyên lý
 ---------
 Khi xóa hoặc sửa một dòng, SQLite ghi một PHIÊN BẢN TRANG MỚI (vào WAL hoặc vào file DB), còn
 các phiên bản trang cũ vẫn tồn tại ở: (1) file DB gốc, (2) các khung WAL đã commit/chưa commit, (3) các
-khung WAL cũ còn sót sau checkpoint, (4) vùng freeblock/chưa cấp phát trong chính trang hiện tại.
+khung WAL cũ còn sót sau checkpoint, (4) vùng freeblock/chưa cấp phát trong chính trang hiện tại,
+(5) file journal rollback (bản cũ của trang trước khi sửa), (6) phần còn lại của trang freelist (trang
+đã bị SQLite trả về danh sách trống nhưng chưa ghi đè).
 Mọi trang lá của bảng ở các phiên bản đó đều được giải mã; bản ghi nào KHÔNG còn trong dữ liệu hiện hành
 (so khớp theo nội dung) là ứng viên phục hồi:
     * rowid không còn trong bảng hiện tại      -> kind='deleted'
     * rowid còn nhưng nội dung khác             -> kind='modified' (kèm danh sách cột thay đổi và giá trị hiện hành;
       lớp trình bày phân loại thành "sửa/thu hồi" hay "chỉ đổi thuộc tính")
-Giới hạn: nếu bật secure_delete, hoặc trang đã bị ghi đè hoàn toàn thì không còn gì để phục hồi.
+Bảng không có cột thời gian (vd. danh bạ) vẫn phục hồi được: thay cho phép kiểm tra mốc thời gian,
+cột khóa (uid) phải giải mã ra số dương.
+Giới hạn: nếu bật secure_delete VÀ không có WAL/journal, hoặc trang đã bị ghi đè hoàn toàn thì không
+còn gì để phục hồi.
 """
 from __future__ import annotations
 
@@ -23,7 +28,8 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from zalo_analyzer.core.recovery.sqlite_format import LEAF_TABLE_PAGE, TableSpec, scan_leaf_page
+from zalo_analyzer.core.recovery.journal import JournalError, JournalFile
+from zalo_analyzer.core.recovery.sqlite_format import LEAF_TABLE_PAGE, TableSpec, carve_region, scan_leaf_page
 from zalo_analyzer.core.recovery.wal import WalError, WalFile
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 
@@ -49,6 +55,9 @@ class RecoveryStats:
     wal_frames: int = 0
     wal_stale: int = 0
     wal_uncommitted: int = 0
+    journal_pages: int = 0
+    journal_valid: int = 0
+    freelist_trunks: int = 0
     deleted: int = 0
     modified: int = 0
     notes: list[str] = field(default_factory=list)
@@ -58,14 +67,25 @@ class RecoveryStats:
         return self.deleted + self.modified
 
 
-def build_spec(table_info: list[tuple], ts_column: str) -> TableSpec | None:
+def build_spec(table_info: list[tuple], ts_column: str | None,
+               key_column: str | None = None) -> TableSpec | None:
+    """TableSpec từ PRAGMA table_info. ts_column=None: bảng không có thời gian, dùng cột khóa (uid)."""
     cols = [r[1] for r in table_info]
     low = [c.lower() for c in cols]
-    if ts_column.lower() not in low:
-        return None
+    ts_index = None
+    if ts_column is not None:
+        if ts_column.lower() not in low:
+            return None
+        ts_index = low.index(ts_column.lower())
+    key_index = low.index(key_column.lower()) if key_column and key_column.lower() in low else None
+    if key_index is None and ts_index is None:      # tự chọn cột định danh quen thuộc
+        for name in ("uid", "userid", "zaloid", "id"):
+            if name in low:
+                key_index = low.index(name)
+                break
     pk = [r for r in table_info if r[5]]
     alias = pk[0][0] if len(pk) == 1 and str(pk[0][2]).upper() == "INTEGER" else None
-    return TableSpec(cols, low.index(ts_column.lower()), alias)
+    return TableSpec(cols, ts_index, alias, key_index)
 
 
 class _LiveIndex:
@@ -112,16 +132,17 @@ class _LiveIndex:
             shutil.rmtree(self.dir, ignore_errors=True)
 
 
-def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str,
+def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str | None,
                     live_rows: list[tuple], reporter: Reporter = NULL_REPORTER,
-                    include_db_pages: bool = True) -> tuple[list[RecoveredRow], RecoveryStats]:
+                    include_db_pages: bool = True, key_column: str | None = None) -> tuple[list[RecoveredRow], RecoveryStats]:
     """live_rows: các dòng HIỆN HÀNH dạng (rowid, *TẤT CẢ các cột theo thứ tự table_info).
 
     So sánh trên TẤT CẢ các cột (không chỉ vài cột hiển thị) nên phát hiện được cả thay đổi trạng thái gửi/xem.
+    ts_column=None: bảng không có cột thời gian (danh bạ); khi đó cần key_column (uid) để kiểm tra hợp lệ.
     """
     db_path = Path(db_path)
     stats = RecoveryStats()
-    spec = build_spec(table_info, ts_column)
+    spec = build_spec(table_info, ts_column, key_column)
     if spec is None:
         return [], stats
     with open(db_path, "rb") as f:
@@ -199,7 +220,22 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
             except WalError as exc:
                 stats.notes.append(f"Không đọc được WAL: {exc}")
 
-        # ---- 2) các trang trong file DB gốc (gồm trang freelist và vùng trống trong trang)
+        # ---- 2) file journal rollback: bản CŨ của trang trước khi bị sửa/xóa
+        journal_path = db_path.with_name(db_path.name + "-journal")
+        if journal_path.is_file() and journal_path.stat().st_size > 28:
+            try:
+                journal = JournalFile(journal_path, fallback_page_size=page_size)
+                if journal.page_size != page_size:
+                    stats.notes.append("Bỏ qua journal: page size khác với database")
+                else:
+                    _scan_journal(journal, spec, usable, enc, db_page, consider, stats, is_new_page)
+            except (JournalError, OSError) as exc:
+                stats.notes.append(f"Không đọc được journal: {exc}")
+
+        # ---- 3) các trang trong file DB gốc (gồm trang freelist và vùng trống trong trang)
+        # Nếu WAL/journal đã cho bản ghi chính xác thì không dò vùng giải phóng nữa: bản dò từ freeblock
+        # có thể thiếu header nên sinh thêm một bản ghi "gần giống" cho cùng dòng (trùng lặp khó phân biệt).
+        exact_rows = len(found)
         if include_db_pages:
             npages = db_path.stat().st_size // page_size
             for start in range(0, npages, _CHUNK_PAGES):
@@ -213,8 +249,12 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
                     if not is_new_page(page):
                         continue
                     stats.db_pages_scanned += 1
-                    for values, rowid, region in scan_leaf_page(page, spec, usable, enc, db_page):
+                    for values, rowid, region in scan_leaf_page(page, spec, usable, enc, db_page,
+                                                               carve_freeblocks=not exact_rows):
                         consider(values, rowid, f"DB gốc, trang {pgno}, {_REGION_VN[region]}")
+            # Trang freelist: SQLite không xóa nội dung khi trả trang về danh sách trống, nhưng trang
+            # "thân" (trunk) bị ghi đè 8 byte đầu nên phải dò phần còn lại thay vì đọc như trang lá.
+            _scan_freelist(header, spec, usable, enc, db_page, consider, stats, is_new_page)
 
     if live_index is not None:
         live_index.close()
@@ -258,3 +298,44 @@ def _scan_wal(wal: WalFile, spec: TableSpec, usable: int, enc: int, db_page, con
             origin = f"WAL khung #{fr.index + 1}, trang {fr.page_number} ({_STATE_VN[fr.state]})"
             for values, rowid, region in scan_leaf_page(page, spec, usable, enc, overflow):
                 consider(values, rowid, f"{origin}, {_REGION_VN[region]}")
+
+
+def _scan_journal(journal: JournalFile, spec: TableSpec, usable: int, enc: int, db_page, consider,
+                  stats: RecoveryStats, is_new_page) -> None:
+    """Quét các phiên bản trang cũ trong journal; checksum sai vẫn quét (ghi dở dang vẫn có ích)."""
+    pages = journal.pages()
+    stats.journal_pages = len(pages)
+    stats.journal_valid = sum(1 for p in pages if p.checksum_ok)
+    known = {p.page_number: p.data for p in pages if p.checksum_ok}
+
+    def overflow(pgno: int) -> bytes | None:
+        return known.get(pgno) or db_page(pgno)
+
+    for page in pages:
+        if page.page_number == 1 or not page.data or page.data[0] != LEAF_TABLE_PAGE:
+            continue
+        if not is_new_page(page.data):
+            continue
+        note = "" if page.checksum_ok else ", checksum lỗi"
+        origin = f"Journal trang {page.page_number} (bản cũ){note}"
+        for values, rowid, region in scan_leaf_page(page.data, spec, usable, enc, overflow):
+            consider(values, rowid, f"{origin}, {_REGION_VN[region]}")
+
+
+def _scan_freelist(header: bytes, spec: TableSpec, usable: int, enc: int, db_page, consider,
+                   stats: RecoveryStats, is_new_page) -> None:
+    """Đi theo chuỗi trang freelist; dò phần còn lại của trang thân (nội dung cũ chưa bị ghi đè hết)."""
+    trunk = struct.unpack(">I", header[32:36])[0]
+    seen: set[int] = set()
+    while trunk and trunk not in seen:
+        seen.add(trunk)
+        page = db_page(trunk)
+        if page is None:
+            break
+        leaves = min(int.from_bytes(page[4:8], "big"), (len(page) - 8) // 4)
+        stats.freelist_trunks += 1
+        begin = 8 + 4 * leaves
+        if begin < len(page) and is_new_page(page):
+            for values in carve_region(page, begin, len(page), "freeblock", spec, enc):
+                consider(values, None, f"DB gốc, trang {trunk} (trang freelist), vùng còn lại")
+        trunk = int.from_bytes(page[0:4], "big")

@@ -70,6 +70,10 @@ Vì vậy:
   hội thoại 1-1, số tin người đó đã gửi, tin cuối, nguồn),
   lọc tức thì bằng ô tìm kiếm (gõ liên tục chỉ truy vấn một lần), nhấp đúp để lọc tab Tin nhắn theo đúng người đó.
   Dữ liệu nằm trong bảng `contacts` của case DB nên mở lại kết quả cũ vẫn xem được, không phải đọc lại ảnh.
+  Số điện thoại được dò **theo schema thực tế** thay vì vài bảng cố định: cột có tên `phone/mobile/msisdn/sdt/dienthoai/tel/cellphone...`,
+  giá trị trông như số điện thoại trong bảng danh bạ (`contact/friend/buddy/profile/user/phone...`), số lồng trong JSON của cột
+  metadata, tệp `.bin` danh bạ (kể cả tệp bọc `{"data": [...]}` và số nằm trong dict con), và **CSDL danh bạ phụ** như
+  `zalo.db`, `contact.db`, `friend.db`. Khi bật phục hồi, số của liên hệ đã xóa được lấy thêm từ WAL / journal / vùng trống.
 * Tab **Tổng quan**: các **thẻ chỉ số**, thông tin phân tích, SHA-256, thống kê theo hội thoại (nhấp đúp để lọc).
 * **Thanh tiến độ bo tròn hiển thị số %** ngay trên thanh; tác vụ chưa báo tiến độ hiện thanh chạy "Đang xử lý…".
   Mỗi bước (trích xuất, đọc tin nhắn, sắp xếp, tạo chỉ mục) có một đoạn riêng trên thanh và **tên bước hiện sau tên tác vụ**
@@ -101,19 +105,24 @@ Cột `LocalPath` của tin nhắn là đường dẫn trên thiết bị. Công
 * Xuất Excel kèm đính kèm: ô *File đính kèm* là **liên kết tương đối** tới `Attachments/<nhãn>/<tệp>` trong thư mục xuất.
 * Tham số kỹ thuật của BinNet không còn là cột của bảng; xem trong hộp thoại chi tiết.
 
-## Phục hồi tin nhắn đã xóa / đã sửa (WAL)
+## Phục hồi tin nhắn đã xóa / đã sửa (DB, WAL, journal)
 
 Bật bằng ô "Phục hồi tin nhắn đã xóa/đã sửa" khi phân tích (mặc định bật). Module: `core/recovery/`.
 
 Khi xóa/sửa một dòng, SQLite ghi lại một *phiên bản trang mới*; các phiên bản cũ vẫn còn ở nhiều nơi. Công cụ giải mã
-mọi trang lá của bảng tin nhắn ở các nơi đó rồi đối chiếu với dữ liệu hiện hành:
+mọi trang lá của bảng tin nhắn (và cả bảng danh bạ) ở các nơi đó rồi đối chiếu với dữ liệu hiện hành:
 
 | Nguồn | Ghi chú |
 |---|---|
 | Khung WAL đã commit / chưa commit | Phiên bản trang trước khi xóa; giao dịch chưa hoàn tất hoặc bị rollback |
 | **Khung WAL cũ** (salt không khớp) | Sau checkpoint, WAL không bị xóa mà bị ghi đè dần; phần đuôi còn dữ liệu lần ghi trước |
+| File journal rollback (`<db>-journal`) | Bản trang TRƯỚC khi sửa/xóa. Đọc thẳng file journal, không để SQLite tự rollback rồi mất dấu |
 | Trang trong file DB gốc | Gồm cả trang freelist và các trang cũ chưa bị ghi đè |
+| Phần còn lại của trang freelist | Trang đã trả về danh sách trống nhưng nội dung cũ chưa bị ghi đè hết |
 | Vùng freeblock / vùng trống trong trang | Dò (carve) bản ghi; khôi phục được cả khi 4 byte đầu cell bị ghi đè |
+
+Bảng **không có cột thời gian** (điển hình là danh bạ) vẫn phục hồi được: thay cho phép kiểm tra mốc thời gian,
+cột khóa `uid` phải giải mã ra số dương và số điện thoại phải đúng dạng số.
 
 Kết quả gắn nhãn rõ ràng trong cột **Trạng thái** và giải thích đầy đủ trong cột **Giải thích phục hồi**:
 
@@ -137,7 +146,9 @@ Giới hạn cần nêu trong báo cáo giám định:
 * Nếu `secure_delete` bật (thường gặp), nội dung dòng xóa bị ghi đè bằng 0 nên chỉ còn phục hồi được từ các *phiên bản trang cũ*
   (WAL, khung cũ, trang DB cũ); việc dò vùng giải phóng không có kết quả.
 * Dữ liệu bị ghi đè hoàn toàn thì không phục hồi được. Dòng dò từ vùng giải phóng không có rowid.
-* Chưa hỗ trợ rollback journal (`-journal`) và dò bản ghi có overflow trong vùng giải phóng.
+* Journal chỉ còn khi ảnh/ứng dụng giữ lại tệp `-journal`; nếu SQLite đã rollback xong hoặc journal đã bị xóa thì không còn dấu.
+* Bản ghi dò từ freeblock không có rowid; với bảng danh bạ, phần header bị ghi đè có thể làm mất cột uid nên chỉ nhận bản ghi
+  còn nguyên header (tránh ghép lệch cột).
 * Kết quả là *ứng viên phục hồi*; cần đối chiếu độc lập trước khi dùng làm chứng cứ.
 
 ## Cột BinNet

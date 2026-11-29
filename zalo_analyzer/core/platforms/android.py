@@ -7,29 +7,55 @@ from pathlib import Path
 from zalo_analyzer.config.constants import (
     ANDROID_CONTACT_BIN_FILES, ANDROID_DATABASES_DIR, ANDROID_MAIN_DB_NAME, ANDROID_MEDIA_ROOTS, SQLITE_SUFFIXES,
 )
-from zalo_analyzer.core.db.sqlite_reader import SQLiteSource, is_sqlite_file
+from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    conversation_id_from_filename, convert_rows, emit_messages, load_table, normalize_phone, read_conversation_dbs,
-    read_phones, recovered_messages, relative_source, resolve_receiver, safe_query, to_int, to_text, ts_to_ms,
+    conversation_id_from_filename, convert_rows, discover_phones, emit_messages, load_table, normalize_phone,
+    read_conversation_dbs, recover_contacts, recovered_messages, relative_source, resolve_receiver, safe_query, to_int,
+    to_text, ts_to_ms,
 )
 
 
 # Khóa có thể chứa số điện thoại trong hai tệp .bin (JSON) của danh bạ máy; bản Zalo đặt tên khác nhau.
-_BIN_PHONE_KEYS = ("phoneNumber", "phoneNumbers", "phone", "phone_number", "phoneNum", "msisdn", "mobile")
+_BIN_PHONE_KEYS = ("phoneNumber", "phoneNumbers", "phone", "phone_number", "phoneNum", "msisdn", "mobile",
+                   "mobilePhone", "contactPhone", "tel")
+_BIN_LIST_KEYS = ("data", "contacts", "items", "list", "result", "friends")
+
+
+def _phone_value(value) -> str:
+    """Số trong một giá trị .bin: chuỗi, danh sách hoặc dict con ({"number": "..."})."""
+    if isinstance(value, dict):
+        keys = (*_BIN_PHONE_KEYS, "number", "value", "phoneNumber")
+        return next((normalize_phone(value.get(k)) for k in keys if normalize_phone(value.get(k))), "")
+    if isinstance(value, (list, tuple)):
+        return next((_phone_value(v) for v in value if _phone_value(v)), "")
+    return normalize_phone(value)
 
 
 def _bin_phone(item: dict) -> str:
-    """Số điện thoại trong một mục của phonecontactlist.bin (giá trị có thể là chuỗi hoặc danh sách)."""
+    """Số điện thoại trong một mục của phonecontactlist.bin (giá trị có thể là chuỗi, danh sách hoặc dict)."""
     for key in _BIN_PHONE_KEYS:
-        value = item.get(key)
-        if isinstance(value, (list, tuple)):
-            value = next((v for v in value if normalize_phone(v)), None)
-        phone = normalize_phone(value)
+        phone = _phone_value(item.get(key))
         if phone:
             return phone
     return ""
+
+
+def _bin_items(data, depth: int = 0):
+    """Các mục liên hệ trong tệp .bin: mảng, một dict, hoặc dict bọc {"data": [...]}/{"contacts": [...]}."""
+    if depth > 3:
+        return
+    if isinstance(data, list):
+        for item in data:
+            yield from _bin_items(item, depth + 1)
+    elif isinstance(data, dict):
+        for key in _BIN_LIST_KEYS:
+            value = data.get(key)
+            if isinstance(value, (list, dict)):
+                yield from _bin_items(value, depth + 1)
+        yield data
+
 
 class AndroidParser(ZaloParser):
     """Hai biến thể schema:
@@ -48,6 +74,10 @@ class AndroidParser(ZaloParser):
         main_db = self._find_main_db()
         bin_files = [p for name in ANDROID_CONTACT_BIN_FILES
                      for p in self.index.files_named(name, under=self.base_dir)]
+        # Bản Zalo/ROM khác đặt tên tệp danh bạ khác: nhận thêm .bin có 'phone'/'contact' trong tên.
+        bin_files += [p for p in self.index.files_ending(".bin", under=self.base_dir)
+                      if p not in bin_files and any(k in p.name.lower() for k in ("phone", "contact"))]
+        bin_files = list(dict.fromkeys(bin_files))
         with rp.stage("Đọc danh bạ Zalo", 0, 10):
             result.contacts, result.group_ids, result.phones = self._load_contacts(main_db, bin_files)
         rp.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)"
@@ -83,6 +113,28 @@ class AndroidParser(ZaloParser):
         if not candidates:
             raise ParserError("Không tìm thấy database danh bạ 'zalo' trong ứng dụng Zalo")
         return candidates[0]
+
+    _CONTACT_DB_HINTS = ("contact", "friend", "profile", "buddy", "user", "phone", "zalo_contact")
+
+    def _contact_dbs(self, main_db: Path) -> list[Path]:
+        """CSDL phụ có thể chứa danh bạ (zalo.db, contact.db, friend.db...).
+
+        Bản Zalo/ROM khác có thể tách danh bạ sang DB riêng; chỉ mở tệp có tên gợi ý và giới hạn kích
+        thước để không quét nhầm hàng trăm DB hội thoại.
+        """
+        main = main_db.resolve()
+        out: list[Path] = []
+        for suffix in SQLITE_SUFFIXES:
+            for path in self.index.files_ending(suffix, under=self.base_dir):
+                try:
+                    if path.resolve() == main or path.stat().st_size > 128 * 1024 * 1024:
+                        continue
+                except OSError:
+                    continue
+                low = path.name.lower()
+                if any(hint in low for hint in self._CONTACT_DB_HINTS) and is_sqlite_file(path):
+                    out.append(path)
+        return sorted(set(out), key=lambda p: str(p).lower())[:20]
 
     def _find_account_dirs(self) -> list[Path]:
         dirs = []
@@ -143,14 +195,13 @@ class AndroidParser(ZaloParser):
             if uid and phone and not phones.get(uid):      # giữ số đầu tiên gặp được
                 phones[uid] = phone
 
-        # 1) hai file .bin (JSON)
+        # 1) các tệp .bin (JSON) - kể cả tệp bọc {"data": [...]} và số nằm trong dict con
         for path in bin_files:
             try:
                 data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-                for item in data if isinstance(data, list) else [data]:
-                    if isinstance(item, dict):
-                        add(item.get("zaloUid"), item.get("displayName"))
-                        add_phone(item.get("zaloUid"), _bin_phone(item))
+                for item in _bin_items(data):
+                    add(item.get("zaloUid"), item.get("displayName"))
+                    add_phone(item.get("zaloUid"), _bin_phone(item))
             except (OSError, ValueError) as exc:
                 self.reporter.log(f"Không đọc được {path.name}: {exc}")
 
@@ -165,14 +216,35 @@ class AndroidParser(ZaloParser):
             for label, sql in sources:
                 for uid, name in safe_query(db, sql, self.reporter, label):
                     add(uid, name)
-            # 3) số điện thoại: bảng danh bạ của Zalo đặt tên cột khác nhau theo bản -> dò theo từ khóa
-            for table in ("contact_profile_5", "contact_profile_zalo", "friend_list", "chat_content"):
-                for uid, phone in read_phones(db, table, self.reporter, f"điện thoại ({table})"):
-                    add_phone(uid, phone)
+            # 3) số điện thoại: quét MỌI bảng (cột tên quen thuộc + giá trị trông như số điện thoại),
+            #    bảng danh bạ quen thuộc xét trước để số ở đó thắng khi một uid có nhiều số.
+            for uid, phone in discover_phones(db, self.reporter, preferred=(
+                    "contact_profile_5", "contact_profile_zalo", "friend_list", "chat_content")):
+                add_phone(uid, phone)
             for (gid,) in safe_query(db, "SELECT id FROM group_info_v6", self.reporter, "nhóm"):
                 gid = to_int(gid)
                 if gid:
                     groups.add(gid)
+
+        # 4) DB danh bạ phụ (zalo.db / contact.db / friend.db...)
+        extra_dbs = self._contact_dbs(main_db)
+        if extra_dbs:
+            self.reporter.log(f"Quét thêm {len(extra_dbs):,} tệp CSDL danh bạ: "
+                              + ", ".join(p.name for p in extra_dbs[:5]) + ("..." if len(extra_dbs) > 5 else ""))
+        for path in extra_dbs:
+            try:
+                with SQLiteSource(path) as db:
+                    for uid, phone in discover_phones(db, self.reporter):
+                        add_phone(uid, phone)
+            except (SQLiteReadError, OSError, ValueError) as exc:
+                self.reporter.log(f"Không đọc được danh bạ trong {path.name}: {exc}")
+
+        # 5) liên hệ đã xóa: số điện thoại có thể còn trong WAL, journal hoặc vùng trống của trang
+        if self.recover:
+            for path in [main_db, *extra_dbs]:
+                for uid, name, phone in recover_contacts(path, self.reporter):
+                    add(uid, name)
+                    add_phone(uid, phone)
         return contacts, groups, phones
 
     # -- biến thể 1: mỗi hội thoại một DB ----------------------------------
