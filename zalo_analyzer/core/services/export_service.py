@@ -14,14 +14,10 @@ from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
 from zalo_analyzer.core.models import AttachmentSource
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
+from zalo_analyzer.core.services.xlsx import write_xlsx
 
-_ILLEGAL_XLSX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _LEADING_ZERO = re.compile(r"0\d+")      # Excel bỏ số 0 đầu -> bọc dạng ="..."
 FORMATS = ("xlsx", "html", "csv")
-
-
-def _clean(df: pd.DataFrame) -> pd.DataFrame:
-    return df.apply(lambda col: col.map(lambda v: _ILLEGAL_XLSX.sub("", v) if isinstance(v, str) else v))
 
 
 class ExportService:
@@ -52,7 +48,7 @@ class ExportService:
                           info: dict | None = None, links=None) -> Path:
         """Xuất khi KHÔNG dựng cả bảng trong RAM: `batches` sinh ra từng lô dòng (đúng thứ tự cột `headers`).
 
-        CSV/HTML ghi nối tiếp; XLSX ghi thẳng ra file (write_only của openpyxl). Bộ nhớ chỉ còn một lô.
+        CSV/HTML ghi nối tiếp; XLSX cũng ghi thẳng ra file nên bộ nhớ chỉ còn một lô.
         """
         if fmt not in FORMATS:
             raise ValueError(f"Định dạng không hỗ trợ: {fmt}")
@@ -106,42 +102,12 @@ class ExportService:
         return rows
 
     def _xlsx_batches(self, headers: list[str], batches, out: Path, info: dict, links) -> int:
-        from openpyxl import Workbook
-        from openpyxl.cell import WriteOnlyCell
-        from openpyxl.styles import PatternFill
-
-        book = Workbook(write_only=True)
-        sheet = book.create_sheet("Messages")
-        sheet.freeze_panes = "A2"
-        fill = PatternFill("solid", start_color="FDE8E8", end_color="FDE8E8")
-        sheet.append([str(h) for h in headers])
         status = COLUMN_LABELS["status"]
         attachment = COLUMN_LABELS["attachment"]
-        status_idx = headers.index(status) if status in headers else None
-        att_idx = headers.index(attachment) if attachment in headers else None
-        link_iter = iter(links) if links is not None else None
-        rows = 0
-        for batch in batches:
-            for row in batch:
-                cells = []
-                for i, value in enumerate(row):
-                    cell = WriteOnlyCell(sheet, value=self._excel_safe(value))
-                    if status_idx is not None and i == status_idx and value:
-                        cell.fill = fill
-                    cells.append(cell)
-                link = next(link_iter, None) if link_iter is not None else None
-                if link and att_idx is not None:
-                    cells[att_idx].hyperlink = link
-                    cells[att_idx].style = "Hyperlink"
-                sheet.append(cells)
-            rows += len(batch)
-        if info:
-            info_sheet = book.create_sheet("Thông tin")
-            info_sheet.append(["Mục", "Giá trị"])
-            for key, value in info.items():
-                info_sheet.append([str(key), str(value)])
-        book.save(out)
-        return rows
+        return write_xlsx(
+            out, headers, (row for batch in batches for row in batch), info=info,
+            highlight_idx=headers.index(status) if status in headers else None,
+            links=links, link_idx=headers.index(attachment) if attachment in headers else None)
 
     # -- định dạng -------------------------------------------------------------
     @staticmethod
@@ -167,31 +133,14 @@ class ExportService:
 
     @staticmethod
     def _xlsx(df: pd.DataFrame, out: Path, info: dict, links: list[str | None] | None = None) -> None:
-        with pd.ExcelWriter(out, engine="openpyxl") as writer:
-            _clean(df).to_excel(writer, sheet_name="Messages")
-            ws = writer.sheets["Messages"]
-            ws.freeze_panes = "A2"
-            ws.auto_filter.ref = ws.dimensions
-            for i, col in enumerate(df.columns, start=2):
-                width = min(max(len(str(col)), int(df[col].astype(str).str.len().quantile(0.9) or 0)) + 2, 60)
-                ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = width
-            status = COLUMN_LABELS["status"]
-            if status in df.columns:  # tô nền đỏ nhạt các dòng tin nhắn phục hồi
-                from openpyxl.styles import PatternFill
-                fill = PatternFill("solid", start_color="FDE8E8", end_color="FDE8E8")
-                for pos in [i for i, v in enumerate(df[status].to_numpy()) if v][:50_000]:
-                    for cell in ws[pos + 2]:
-                        cell.fill = fill
-            att = COLUMN_LABELS["attachment"]
-            if links and att in df.columns:   # liên kết tương đối tới tệp trong thư mục Attachments đã xuất
-                col = list(df.columns).index(att) + 2
-                for pos, link in [(i, l) for i, l in enumerate(links) if l][:50_000]:
-                    cell = ws.cell(row=pos + 2, column=col)
-                    cell.hyperlink = link
-                    cell.style = "Hyperlink"
-            if info:
-                pd.DataFrame({"Mục": list(info), "Giá trị": [str(v) for v in info.values()]}) \
-                    .to_excel(writer, sheet_name="Thông tin", index=False)
+        headers = [str(df.index.name or "")] + [str(c) for c in df.columns]
+        rows = ([index] + ["" if pd.isna(v) else v for v in values]
+                for index, values in zip(df.index, df.itertuples(index=False, name=None)))
+        status = COLUMN_LABELS["status"]
+        attachment = COLUMN_LABELS["attachment"]
+        write_xlsx(out, headers, rows, info=info,
+                   highlight_idx=headers.index(status) if status in headers else None,
+                   links=links, link_idx=headers.index(attachment) if attachment in headers else None)
 
     # -- tệp đính kèm -------------------------------------------------------
     def copy_attachments(self, sources: list[AttachmentSource], dest_dir: str | Path) -> int:

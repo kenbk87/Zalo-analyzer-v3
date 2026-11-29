@@ -1,4 +1,6 @@
+import html
 import io
+import re
 import tarfile
 import tempfile
 import unittest
@@ -93,6 +95,58 @@ class ServiceTests(unittest.TestCase):
         n = svc.copy_attachments([AttachmentSource("Pictures/Zalo", src)], self.root / "exp")
         self.assertEqual(n, 1)
         self.assertEqual(len(sha256_file(src / "sub" / "a.jpg")), 64)
+
+
+class XlsxExportTests(unittest.TestCase):
+    """Tệp Excel do chương trình tự ghi: máy thiếu openpyxl vẫn xuất được, dòng thấp, cột thẳng hàng."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _sheet(path, row):
+        with zipfile.ZipFile(path) as zf:
+            xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        block = re.search(rf'<row r="{row}"[^>]*>(.*?)</row>', xml, re.S).group(1)
+        return [html.unescape(v) for v in re.findall(r"<(?:t|v)(?: [^>]*)?>(.*?)</(?:t|v)>", block, re.S)]
+
+    def test_xlsx_needs_no_third_party_engine(self):
+        from zalo_analyzer.core.services import xlsx
+        source = Path(xlsx.__file__).read_text(encoding="utf-8")
+        for engine in ("openpyxl", "pandas", "import xlwt"):
+            self.assertNotIn(f"import {engine}", source)
+        df = pd.DataFrame({"Nội dung": ["0912345678", "xin chào\x01"]}, index=pd.RangeIndex(1, 3, name="STT"))
+        path = ExportService(AuditLog()).export_messages(df, self.root / "exp", "xlsx")
+        with zipfile.ZipFile(path) as zf:
+            self.assertIsNone(zf.testzip())
+            sheet = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            styles = zf.read("xl/styles.xml").decode("utf-8")
+        self.assertIn('ht="15" customHeight="1"', sheet)        # dòng thấp: nhìn được nhiều dòng
+        self.assertNotIn("wrapText", sheet)
+        self.assertIn("1F2A37", styles)                            # tiêu đề nền đậm chữ trắng
+        self.assertEqual(self._sheet(path, 1), ["STT", "Nội dung"])
+        self.assertEqual(self._sheet(path, 3)[1], "xin chào")      # ký tự điều khiển bị loại
+
+    def test_batch_export_has_stt_column_and_lines_up(self):
+        from zalo_analyzer.core.models import Account, Message, ParseResult
+        from zalo_analyzer.core.store.case_store import write_case
+        import zalo_analyzer.core.jobs as jobs
+        from zalo_analyzer.core.reporter import NULL_REPORTER
+        msgs = [Message(1, 7, 7, 1_700_000_000_000 + i * 1000, f"tin {i}", "", account_id=1) for i in range(5)]
+        case = self.root / "c.sqlite"
+        write_case(case, ParseResult("android", self.root, [Account(1, "Chủ máy")], {7: "Nhóm A"}, msgs, 1))
+        dest = self.root / "exp"
+        with mock.patch.object(jobs, "SMALL_EXPORT", 1):            # ép ghi theo lô (đường của vụ việc lớn)
+            out = jobs.export_job(NULL_REPORTER, {"case_path": str(case), "fmt": "xlsx", "dest": str(dest),
+                                                 "with_attachments": False, "tz": 7.0, "audit": []})
+        head, first = self._sheet(out["file"], 1), self._sheet(out["file"], 2)
+        self.assertEqual(head[0], "STT")                             # trước đây thiếu -> lệch hết một cột
+        self.assertEqual(len(head), len(first))
+        self.assertEqual(first[0], "1")
 
 
 if __name__ == "__main__":

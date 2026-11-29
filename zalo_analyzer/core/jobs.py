@@ -106,7 +106,7 @@ def export_job(rp: Reporter, p: dict) -> dict:
         meta = store.meta()
         rp.log("Đang đếm bản ghi trong cơ sở dữ liệu kết quả...")
         total = store.count(Query(), tz)
-        headers = store.labels(tz)
+        headers = ["STT", *store.labels(tz)]     # page() đã kèm số thứ tự ở đầu mỗi dòng
         # Vụ việc lớn: ghi theo lô để RAM chỉ còn một trang; vụ việc nhỏ: dựng DataFrame để giữ định dạng đầy đủ.
         df = store.to_dataframe(tz) if total <= SMALL_EXPORT else None
         links = store.attachment_links() if p.get("with_attachments") else None
