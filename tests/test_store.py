@@ -24,7 +24,8 @@ def sample_result(n=60) -> ParseResult:
             origin="WAL khung #3" if i in (5, 9, 11) else "", source_file="x/y.db"))
     return ParseResult("android", Path("/img"), [Account(1, "Chủ máy")],
                        {1: "Chủ máy", 2: "Nguyễn Văn Á", 3: "Bạn C", 100: "Nhóm A", 101: "Nhóm B"}, msgs, 4,
-                       [AttachmentSource("Pictures/Zalo", archive=Path("/i.zip"), archive_prefix="a/b")])
+                       [AttachmentSource("Pictures/Zalo", archive=Path("/i.zip"), archive_prefix="a/b")],
+                       phones={2: "0912 345 678"})
 
 
 class CaseStoreTests(unittest.TestCase):
@@ -50,6 +51,36 @@ class CaseStoreTests(unittest.TestCase):
         self.assertEqual(sum(r[2] for r in m["summary"]), 60)
         att = attachments_from_meta(m)[0]
         self.assertEqual((att.archive, att.archive_prefix), (Path("/i.zip"), "a/b"))
+
+    def test_contacts_are_persisted(self):
+        rows = self.store.contacts(7)
+        ids = [r[0] for r in rows]
+        self.assertNotIn("1", ids)                            # chủ máy không phải liên hệ
+        self.assertEqual(set(ids), {"2", "3", "100", "101", "102", "103"})
+        by_id = {r[0]: r for r in rows}
+        self.assertEqual(by_id["2"][1], "Nguyễn Văn Á")
+        self.assertEqual(by_id["2"][2], "0912 345 678")                       # số điện thoại từ danh bạ máy
+        self.assertEqual((by_id["2"][3], by_id["2"][6]), ("0", "Danh bạ"))   # có tên nhưng chưa chat 1-1
+        self.assertEqual(by_id["102"][2], "")                                 # chỉ biết qua tin nhắn: chưa có số
+        self.assertEqual((by_id["102"][3], by_id["102"][6]), ("15", "Tin nhắn"))  # chỉ biết qua tin nhắn
+        self.assertEqual([r[3] for r in rows], sorted((r[3] for r in rows), key=int, reverse=True))
+        self.assertEqual(self.store.contact_count(), len(rows))
+        self.assertEqual(self.store.contacts(7, text="nguyễn")[0][0], "2")   # không phân biệt hoa/thường
+        self.assertEqual(self.store.contacts(7, text="bạn c")[0][1], "Bạn C")
+        self.assertEqual(self.store.contacts(7, text="0912")[0][0], "2")      # tìm được theo số điện thoại
+        self.assertEqual(self.store.contacts(7, text="không có ai"), [])
+
+    def test_group_is_not_listed_as_a_contact(self):
+        result = sample_result(4)
+        result.group_ids.add(100)
+        path = Path(self.tmp.name) / "g.sqlite"
+        meta = write_case(path, result)
+        store = CaseStore(path)
+        try:
+            self.assertNotIn("100", [r[0] for r in store.contacts(7)])
+            self.assertEqual(meta["contacts_total"], len(store.contacts(7)))
+        finally:
+            store.close()
 
     def test_page_matches_dataframe_builder(self):
         """case DB phải cho kết quả giống hệt build_dataframe (so sánh toàn bộ)."""
@@ -118,10 +149,29 @@ class CaseStoreTests(unittest.TestCase):
     def test_rejects_non_case_file_and_bad_columns(self):
         other = Path(self.tmp.name) / "other.sqlite"
         sqlite3.connect(other).close()
+        leaked = CaseStore(other)
         with self.assertRaises(ValueError):
-            CaseStore(other).meta()
+            leaked.meta()
+        leaked.close()          # Windows: không đóng thì TemporaryDirectory không xóa được file
         with self.assertRaises(ValueError):
             self.store.count(Query(text="x", column="id; DROP TABLE messages"), 0)   # chống SQL injection
+
+    def test_summary_matches_sql_and_messages_are_released(self):
+        """Tổng hợp tính trong lúc ghi phải khớp SQL; free_messages=True phải giải phóng danh sách tin nhắn."""
+        path = Path(self.tmp.name) / "s.sqlite"
+        result = sample_result()
+        meta = write_case(path, result, free_messages=True)
+        self.assertEqual(result.messages, [])                      # đã bỏ tham chiếu -> trả RAM
+        con = sqlite3.connect(path)
+        rows = con.execute("SELECT conversation_id, COUNT(*), MIN(ts), MAX(ts) FROM messages "
+                           "GROUP BY conversation_id").fetchall()
+        first_last = con.execute("SELECT MIN(ts), MAX(ts) FROM messages").fetchone()
+        con.close()
+        got = {r[0]: (r[2], r[3], r[4]) for r in meta["summary"]}
+        # cột conversation_id là TEXT nên SQL trả chuỗi; meta trả số nguyên (như khi mở lại case đã lưu)
+        self.assertEqual(got, {int(r[0]): (r[1], r[2], r[3]) for r in rows})
+        self.assertEqual((meta["first_ts"], meta["last_ts"]), first_last)
+        self.assertEqual(meta["message_count"], 60)
 
     def test_empty_result(self):
         path = Path(self.tmp.name) / "e.sqlite"

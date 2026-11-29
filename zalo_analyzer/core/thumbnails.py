@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-THUMB_SIZE = 56
+THUMB_SIZE = 40          # nhỏ để dòng không cao quá: bảng còn thấy được nhiều tin một lúc
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".3gp", ".webm", ".m4v"}
 AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav", ".amr", ".ogg", ".opus"}

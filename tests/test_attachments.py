@@ -10,7 +10,7 @@ from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.attachments import (basename_of, direction_of, index_archive_names,
-                                                     resolve_attachment)
+                                                     keep_used_sources, referenced_basenames, resolve_attachment)
 from zalo_analyzer.core.services.dataframe import build_dataframe
 from zalo_analyzer.core.services.export_service import ExportService
 from zalo_analyzer.core.evidence.integrity import AuditLog
@@ -48,6 +48,29 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(out, {"photo.jpg": (0, "x/Photo.JPG"), "z.mp4": (0, "z.mp4")})
 
 
+class UsedSourceTests(unittest.TestCase):
+    """Chỉ xuất thư mục media có tệp được tin nhắn nhắc tới."""
+
+    def test_referenced_basenames_ignores_empty_paths(self):
+        msgs = [Message(1, 2, 2, TS, local_path="/a/B/X.JPG"),
+                Message(1, 2, 2, TS, local_path=""),
+                Message(1, 2, 2, TS, local_path="C:\\y\\z.mp4")]
+        self.assertEqual(referenced_basenames(msgs), {"x.jpg", "z.mp4"})
+
+    def test_prunes_sources_and_reindexes_files(self):
+        srcs = [AttachmentSource("Pictures/Zalo", path=Path("/a")), AttachmentSource("Zalo/Pictures", path=Path("/b"))]
+        files = {"1.jpg": (0, "1.jpg"), "2.jpg": (1, "sub/2.jpg")}
+        kept, out = keep_used_sources(srcs, files, {"2.jpg"})
+        self.assertEqual([s.label for s in kept], ["Zalo/Pictures"])
+        self.assertEqual(out, {"2.jpg": (0, "sub/2.jpg")})   # chỉ số nguồn được đánh lại từ 0
+
+    def test_keeps_everything_when_nothing_matches(self):
+        srcs = [AttachmentSource("A", path=Path("/a")), AttachmentSource("B", path=Path("/b"))]
+        files = {"1.jpg": (0, "1.jpg")}
+        self.assertEqual(keep_used_sources(srcs, files, set()), (srcs, files))
+        self.assertEqual(keep_used_sources(srcs, files, {"missing.jpg"}), (srcs, files))
+
+
 class EndToEndTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -65,6 +88,9 @@ class EndToEndTests(unittest.TestCase):
         con.commit()
         con.close()
         media = stage / PREFIX / "sdcard/Android/media/com.zing.zalo/Pictures/Zalo"
+        # build_stage đã tạo img1.jpg (chữ thường); trên Windows/tệp hệ không phân biệt hoa-thường thì ghi đè
+        # "IMG1.jpg" lên chính tệp đó sẽ giữ nguyên tên cũ, nên xoá trước để tên trên đĩa khớp đúng chữ hoa.
+        (media / "img1.jpg").unlink(missing_ok=True)
         (media / "IMG1.jpg").write_bytes(b"jpg-main")
         return [p for p in stage.rglob("*") if p.is_file()]
 

@@ -15,6 +15,7 @@ import hashlib
 import queue
 import shutil
 import time
+import traceback
 from pathlib import Path
 from typing import Any, Callable
 
@@ -22,6 +23,7 @@ from zalo_analyzer.app.system import open_attachment_file
 from zalo_analyzer.config.constants import REPORT_TEMPLATE
 from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER
 from zalo_analyzer.core.evidence.integrity import AuditLog
+from zalo_analyzer.core.procmon import UsageMeter, hhmmss
 from zalo_analyzer.core.store.case_store import CaseStore
 from zalo_analyzer.core.tasks import Task, TaskRunner
 from zalo_analyzer.core.thumbnails import THUMB_SIZE
@@ -32,6 +34,7 @@ DEFAULT_CACHE_DIR = Path.home() / ".zalo_analyzer" / "cache"
 DEFAULT_THUMB_DIR = Path.home() / ".zalo_analyzer" / "thumbs"
 PUMP_BUDGET_S = 0.012
 MAX_LOG_LINES_PER_TICK = 400
+MONITOR_EVERY_S = 1.0        # nhịp cập nhật bảng theo dõi tiến trình (CPU/RAM/giờ đã chạy)
 
 
 class AppController:
@@ -48,6 +51,12 @@ class AppController:
         self._logs: "collections.deque[str]" = collections.deque()
         self._progress: float | None = None
         self._pending_thumbs: list | None = None
+        self.meter = UsageMeter()                   # đổi giây CPU luỹ kế thành % CPU giữa hai lần đọc
+        self._monitor_at = 0.0
+        self._monitor_shown = False
+        self.last_analyze_seconds: float | None = None   # thời gian chạy của lần phân tích vừa xong
+        self._stage = ""                                 # bước đang chạy (do tiến trình nền báo về)
+        self._stage_shown = ""
 
     # ================================================================ vòng lặp UI
     def pump(self) -> None:
@@ -60,12 +69,50 @@ class AppController:
         if self._progress is not None:
             pct, self._progress = self._progress, None
             self.view.set_progress(pct)
+        if self._stage != self._stage_shown:
+            self._stage_shown = self._stage
+            setter = getattr(self.view, "set_stage", None)     # giao diện giả lập trong test không có hàm này
+            if setter is not None:
+                setter(self._stage)
+        now = time.monotonic()
+        if now - self._monitor_at >= MONITOR_EVERY_S:
+            self._monitor_at = now
+            try:
+                self._refresh_monitor()
+            except Exception as exc:       # số đo là phụ: lỗi ở đây không được làm chết vòng lặp giao diện
+                self._logs.append(f"LỖI đọc số đo tiến trình: {type(exc).__name__}: {exc}")
         deadline = time.monotonic() + PUMP_BUDGET_S
         while time.monotonic() < deadline:
             try:
-                self.events.get_nowait()()
+                event = self.events.get_nowait()
             except queue.Empty:
                 break
+            try:
+                event()
+            except Exception as exc:  # noqa: BLE001 - một callback lỗi không được làm chết vòng lặp giao diện
+                tail = chr(10).join(traceback.format_exc().strip().splitlines()[-6:])
+                self.audit.add("ui_error", {"error": f"{type(exc).__name__}: {exc}"})
+                self._logs.append(f"LỖI giao diện (chương trình vẫn chạy tiếp):{chr(10)}{tail}")
+
+    # ================================================================ theo dõi tiến trình
+    def process_rows(self) -> list[dict]:
+        """Mỗi tác vụ đang chạy -> một dòng cho bảng theo dõi: nhãn, PID, giây đã chạy, % CPU, RAM, số luồng."""
+        now = time.monotonic()
+        rows = []
+        for task in self.runner.running():
+            usage = self.meter.read(task.pid)
+            rows.append({"label": task.label, "pid": task.pid or 0, "seconds": now - task.started,
+                         "cpu_pct": usage["cpu_pct"] if usage else None,
+                         "ram_mb": usage["rss_mb"] if usage else None,
+                         "threads": usage.get("threads") if usage else None})
+        return rows
+
+    def _refresh_monitor(self) -> None:
+        """Chỉ gọi giao diện khi có gì để vẽ (đang chạy) hoặc vừa hết (cần xóa bảng)."""
+        rows = self.process_rows()
+        if rows or self._monitor_shown:
+            self._monitor_shown = bool(rows)
+            self.view.set_process_rows(rows)
 
     # ================================================================ chạy tác vụ
     def _start(self, kind: str, label: str, func: str, params: dict,
@@ -76,24 +123,36 @@ class AppController:
             return None
 
         def finished(task: Task, status: str, payload: Any) -> None:
+            seconds = max(0.0, time.monotonic() - task.started)
+            if task.kind == "analyze":
+                self.last_analyze_seconds = seconds
+            self._monitor_at = 0.0                  # vẽ lại bảng theo dõi ngay ở chu kỳ kế tiếp
+            self._monitor_shown = True
+            self._stage = ""                        # hết việc: bỏ dòng "bước đang chạy"
             self._refresh_tasks()
+            done_in = hhmmss(seconds)
             if status == "done":
+                self.view.append_logs([f"Xong sau {done_in}: {task.label}"])
                 on_done(payload)
             elif status == "cancelled":
-                self.view.append_logs([f"Đã hủy: {task.label}"])
+                self.view.append_logs([f"Đã hủy sau {done_in}: {task.label}"])
             else:
-                self.audit.add("error", {"task": task.label, "detail": str(payload)[-2000:]})
-                last = str(payload).strip().splitlines()[-1]
-                self.view.append_logs([f"LỖI ({task.label}): {last}"])
+                self.audit.add("error", {"task": task.label, "detail": str(payload)[-4000:]})
+                # giữ vài dòng cuối của traceback: chỉ dòng cuối thì không biết lỗi xảy ra ở bước nào
+                lines = str(payload).strip().splitlines()
+                detail = chr(10).join(lines[-8:]) if lines else ""
+                self.view.append_logs([f"LỖI ({task.label}): {detail}"])
                 if not quiet:
-                    self.view.show_error(f"{task.label} không thành công:\n\n{last}")
+                    self.view.show_error(f"{task.label} không thành công:{chr(10)}{chr(10)}{detail}")
 
         task = self.runner.start(kind, label, JOBS_MODULE, func, params,
                                  on_log=self._logs.append,
                                  on_progress=lambda p: setattr(self, "_progress", p),
-                                 on_finish=finished)
+                                 on_finish=finished,
+                                 on_status=lambda text: setattr(self, "_stage", text))
         if not quiet:
             self.view.append_logs([f"Bắt đầu: {label}"])
+        self._monitor_at = 0.0                  # hiện bảng theo dõi ngay, không đợi nhịp 1 giây
         self._refresh_tasks()
         return task
 
@@ -121,14 +180,17 @@ class AppController:
         self._start("analyze", f"Phân tích {Path(source).name}", "analyze_job", params, self._analyze_done)
 
     def _analyze_done(self, payload: dict) -> None:
-        self._open(payload["case_path"])
+        self.open_case(payload["case_path"])    # qua open_case để lỗi hiện thành hộp thoại, không làm chết UI
 
     # ================================================================ mở / hiển thị kết quả
     def open_case(self, path: str) -> None:
         try:
             self._open(path)
-        except (ValueError, OSError) as exc:
-            self.view.show_error(f"Không mở được file kết quả:\n{exc}")
+        except Exception as exc:  # noqa: BLE001 - mọi lỗi mở kết quả phải nhìn thấy được
+            tail = chr(10).join(traceback.format_exc().strip().splitlines()[-6:])
+            self.audit.add("error", {"task": "open_case", "detail": tail[-4000:]})
+            self.view.append_logs([f"LỖI mở kết quả: {tail}"])
+            self.view.show_error(f"Không mở được file kết quả:{chr(10)}{chr(10)}{tail}")
 
     def _open(self, path: str) -> None:
         store = CaseStore(path)

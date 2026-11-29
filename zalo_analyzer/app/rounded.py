@@ -25,19 +25,23 @@ def _clamp01(x: float) -> float:
     return 0.0 if x < 0 else 1.0 if x > 1 else x
 
 
-def encode_png(w: int, h: int, pixel: Callable[[int, int], tuple[int, int, int, int]]) -> bytes:
+def encode_png_rows(w: int, h: int, rows: list[bytes], level: int = 9) -> bytes:
+    """Ghép PNG RGBA từ các hàng đã dựng sẵn (mỗi hàng dài w*4 byte)."""
     raw = bytearray()
-    for y in range(h):
+    for row in rows:
         raw.append(0)                                   # filter: none
-        for x in range(w):
-            raw.extend(pixel(x, y))
+        raw += row
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+            + chunk(b"IDAT", zlib.compress(bytes(raw), level)) + chunk(b"IEND", b""))
+
+
+def encode_png(w: int, h: int, pixel: Callable[[int, int], tuple[int, int, int, int]]) -> bytes:
+    return encode_png_rows(w, h, [bytes(v for x in range(w) for v in pixel(x, y)) for y in range(h)])
 
 
 def png_base64(data: bytes) -> str:
@@ -106,11 +110,30 @@ def rounded_rect(w: int, h: int, radius: float | tuple, fill: Color | None, bord
             out = _blend(layer, out)
         return _px(out)
 
-    return encode_png(w, h, pixel)
+    # Ảnh lớn (nút/thẻ/thanh cuộn) được dựng theo hàng: chỉ tính chính xác `edge` cột mỗi bên, phần giữa lặp lại
+    # một điểm ảnh, và các hàng ở giữa giống nhau. Nhờ vậy ảnh 700x260 chỉ tốn vài mili giây thay vì vài trăm.
+    edge = int(margin) + int(max(radii)) + int(border_w) + 2
+    band = int(margin) + int(max(radii)) + 2          # số hàng trên/dưới có hình dạng khác nhau
+
+    def row(y: int) -> bytes:
+        if w <= 2 * edge:
+            return bytes(v for x in range(w) for v in pixel(x, y))
+        return (b"".join(bytes(pixel(x, y)) for x in range(edge))
+                + bytes(pixel(w // 2, y)) * (w - 2 * edge)
+                + b"".join(bytes(pixel(x, y)) for x in range(w - edge, w)))
+
+    if 2 * band + 1 < h:
+        rows = [row(y) for y in range(band)]
+        rows += [row(band)] * (h - 2 * band)
+        rows += [row(y) for y in range(h - band, h)]
+    else:
+        rows = [row(y) for y in range(h)]
+    return encode_png_rows(w, h, rows, 6 if w * h > 40000 else 9)
 
 
 def solid(w: int, h: int, color: Color) -> bytes:
-    return encode_png(w, h, lambda x, y: (*color, 255))
+    row = bytes((*color, 255)) * w
+    return encode_png_rows(w, h, [row] * h, 6 if w * h > 40000 else 9)
 
 
 def checkbox(size: int, fill: Color, border: Color, check: Color | None, radius: float = 4.5) -> bytes:
@@ -168,10 +191,18 @@ def build_image_set(c: dict) -> dict[str, bytes]:
     rgb = {k: hex_rgb(v) for k, v in c.items() if isinstance(v, str) and v.startswith("#")}
     bg, surface, border, accent = rgb["bg"], rgb["surface"], rgb["border"], rgb["accent"]
     img: dict[str, bytes] = {}
-    R, SZ, M = 8, 22, 2                                    # nút: bán kính, kích thước ảnh, lề trong suốt
+    # Kích thước ảnh phải gần với kích thước widget thật: ttk kéo giãn ảnh nine-patch tới kích thước widget và
+    # chi phí kéo giãn tăng theo tỉ lệ chênh lệch. Ảnh 22x22 cho một nút rộng 300 px từng làm cửa sổ đơ ~5 giây
+    # ngay sau khi mở (mỗi widget bị kéo giãn tốn hàng chục mili giây).
+    R, M = 8, 2                                            # nút: bán kính, lề trong suốt
+    BTN_W, BTN_H = 160, 56                                 # nút thật trong app: 80..181 x 51
+    FIELD_W, FIELD_H = 240, 40                             # ô nhập/combobox: 60..240 (có ô kéo rộng tới ~800)
+    TAB_W, TAB_H = 160, 40
+    CARD_W, CARD_H = 700, 260
+    THUMB_W, THUMB_H = 14, 260                             # con trượt dọc (ngang thì hoán đổi)
 
     def btn(name: str, fill: Color, edge: Color) -> None:
-        img[name] = rounded_rect(SZ, SZ, R, fill, edge, 1.0, M)
+        img[name] = rounded_rect(BTN_W, BTN_H, R, fill, edge, 1.0, M)
 
     btn("btn", rgb["btn"], border)
     btn("btn_hover", rgb["btn_hover"], rgb["btn_hover"])
@@ -183,19 +214,19 @@ def build_image_set(c: dict) -> dict[str, bytes]:
     btn("acc_dis", rgb["btn"], rgb["btn"])
 
     def field(name: str, edge: Color, fill: Color = surface) -> None:
-        img[name] = rounded_rect(SZ, SZ, 7, fill, edge, 1.0, 1)
+        img[name] = rounded_rect(FIELD_W, FIELD_H, 7, fill, edge, 1.0, 1)
 
     field("field", border)
     field("field_hover", rgb["muted"])
     field("field_focus", accent)
     field("field_dis", border, bg)
 
-    TS = 26                                                # tab: bo hai góc trên
-    img["tab"] = rounded_rect(TS, TS, (9, 9, 0, 0), rgb["btn"], border, 1.0, 0)
-    img["tab_hover"] = rounded_rect(TS, TS, (9, 9, 0, 0), rgb["btn_hover"], border, 1.0, 0)
-    img["tab_sel"] = rounded_rect(TS, TS, (9, 9, 0, 0), bg, border, 1.0, 0)
+    # tab: bo hai góc trên
+    img["tab"] = rounded_rect(TAB_W, TAB_H, (9, 9, 0, 0), rgb["btn"], border, 1.0, 0)
+    img["tab_hover"] = rounded_rect(TAB_W, TAB_H, (9, 9, 0, 0), rgb["btn_hover"], border, 1.0, 0)
+    img["tab_sel"] = rounded_rect(TAB_W, TAB_H, (9, 9, 0, 0), bg, border, 1.0, 0)
 
-    img["card"] = rounded_rect(30, 30, 11, bg, border, 1.0, 1)   # thẻ: nền = nền trang, chỉ có viền bo
+    img["card"] = rounded_rect(CARD_W, CARD_H, 11, bg, border, 1.0, 1)   # thẻ: nền = nền trang, chỉ có viền bo
 
     CS = 18                                                # ô chọn / nút radio
     img["chk"] = checkbox(CS, surface, border, None)
@@ -214,10 +245,10 @@ def build_image_set(c: dict) -> dict[str, bytes]:
     img["chev_dis"] = chevron_down(20, 20, rgb["muted"], 0.6)
 
     # thanh cuộn: rãnh phẳng + con trượt hình viên thuốc
-    img["v_trough"] = solid(14, 14, bg)
-    img["h_trough"] = solid(14, 14, bg)
-    img["v_thumb"] = rounded_rect(14, 28, 5, rgb["scroll"], None, 0, 2)
-    img["v_thumb_hover"] = rounded_rect(14, 28, 5, rgb["scroll_hover"], None, 0, 2)
-    img["h_thumb"] = rounded_rect(28, 14, 5, rgb["scroll"], None, 0, 2)
-    img["h_thumb_hover"] = rounded_rect(28, 14, 5, rgb["scroll_hover"], None, 0, 2)
+    img["v_trough"] = solid(14, 300, bg)
+    img["h_trough"] = solid(300, 14, bg)
+    img["v_thumb"] = rounded_rect(THUMB_W, THUMB_H, 5, rgb["scroll"], None, 0, 2)
+    img["v_thumb_hover"] = rounded_rect(THUMB_W, THUMB_H, 5, rgb["scroll_hover"], None, 0, 2)
+    img["h_thumb"] = rounded_rect(THUMB_H, THUMB_W, 5, rgb["scroll"], None, 0, 2)
+    img["h_thumb_hover"] = rounded_rect(THUMB_H, THUMB_W, 5, rgb["scroll_hover"], None, 0, 2)
     return img

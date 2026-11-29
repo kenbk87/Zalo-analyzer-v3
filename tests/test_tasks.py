@@ -3,7 +3,7 @@ import threading
 import time
 import unittest
 
-from zalo_analyzer.core.tasks import TaskRunner
+from zalo_analyzer.core.tasks import Task, TaskRunner
 
 JOBS = "zalo_analyzer.core.jobs"
 
@@ -74,6 +74,62 @@ class TaskRunnerTests(unittest.TestCase):
         h.start({}, func="khong_ton_tai")
         self.assertTrue(h.pump(lambda: h.finished))
         self.assertEqual(h.finished[0][1], "error")
+
+
+class StubProcess:
+    """Tiến trình giả: không tạo ống/process thật (môi trường sandbox chặn Win32 pipe)."""
+
+    def __init__(self, alive: bool = False, exitcode: int | None = -9):
+        self._alive, self.exitcode = alive, exitcode
+
+    def is_alive(self) -> bool:
+        return self._alive
+
+    def join(self, timeout=None) -> None:
+        return None
+
+
+class StubQueue:
+    """Hàng đợi giả: hết thông điệp thì ném đúng lỗi mà mp.Queue ném khi đường ống đã đóng."""
+
+    def __init__(self, items=(), error=EOFError):
+        self.items, self.error = list(items), error
+
+    def get(self, timeout=None):
+        if self.items:
+            return self.items.pop(0)
+        raise self.error()
+
+
+class PumpTests(unittest.TestCase):
+    """Đường ống đóng mà không có 'done'/'error' không được làm luồng đọc chết im lặng (giao diện treo ở 100%)."""
+
+    def _run(self, task: Task, q) -> list:
+        finished: list = []
+        runner = TaskRunner(lambda cb: cb())
+        with runner._lock:
+            runner.tasks[task.id] = task
+        runner._pump(task, q, lambda m: None, lambda p: None, lambda t, s, p: finished.append((s, p)))
+        return finished
+
+    def test_closed_pipe_reports_error_instead_of_hanging(self):
+        task = Task(1, "analyze", "test", StubProcess(alive=False, exitcode=-9))
+        finished = self._run(task, StubQueue(error=EOFError))
+        self.assertEqual(len(finished), 1)                        # luôn có đúng một sự kiện kết thúc
+        self.assertEqual(finished[0][0], "error")
+        self.assertIn("-9", finished[0][1])
+        self.assertEqual(TaskRunner(lambda cb: cb()).running(), [])
+
+    def test_closed_pipe_after_cancel_is_cancelled(self):
+        task = Task(2, "analyze", "test", StubProcess(alive=False, exitcode=1))
+        task.cancelled = True
+        finished = self._run(task, StubQueue(error=OSError))
+        self.assertEqual(finished[0], ("cancelled", None))
+
+    def test_done_message_still_wins(self):
+        task = Task(3, "analyze", "test", StubProcess(alive=False, exitcode=0))
+        finished = self._run(task, StubQueue(items=[("done", {"ok": True})], error=EOFError))
+        self.assertEqual(finished[0], ("done", {"ok": True}))
 
 
 if __name__ == "__main__":

@@ -2,11 +2,13 @@
 import json
 import plistlib
 import sqlite3
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 
 from zalo_analyzer.core.parsers.binnet import BinNetError, binnet_to_dict, parse_binnet, render_binnet
+from zalo_analyzer.core.recovery.journal import MAGIC, page_checksum
 from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
 from zalo_analyzer.core.services.dataframe import build_dataframe
 from zalo_analyzer.core.timeutil import format_tz, parse_tz
@@ -164,6 +166,41 @@ class IOSTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_phone_numbers_from_profile_entities(self):
+        (self.app / "Documents/profile.sqlite").unlink()
+        make_db(self.app / "Documents/profile.sqlite", [
+            "CREATE TABLE BuddyEntity (zaloid INTEGER, displayname TEXT, phoneNumber TEXT)",
+            "CREATE TABLE ExtFriendRequestEntity (zaloid INTEGER, displayname TEXT)",
+            "CREATE TABLE ProfileEntity (userid INTEGER, displayname TEXT, phone TEXT)",
+        ], [("INSERT INTO BuddyEntity VALUES (222, 'Bạn A', '+84912223344')", ()),
+            ("INSERT INTO ProfileEntity VALUES (111, 'Chủ máy', '0901111222')", ())])
+        make_db(self.app / "Documents/chat_dbs/222.db", [
+            "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
+            [("INSERT INTO ChatContent VALUES (222, ?, 'iOS', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.phones, {222: "+84912223344", 111: "0901111222"})
+
+    def test_phone_numbers_from_secondary_contact_sqlite(self):
+        make_db(self.app / "Documents/contact.sqlite", [
+            "CREATE TABLE ContactEntity (uid INTEGER, fullname TEXT, mobile TEXT)",
+        ], [("INSERT INTO ContactEntity VALUES (333, 'Bạn C', '0933333444')", ())])
+        make_db(self.app / "Documents/chat_dbs/222.db", [
+            "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
+            [("INSERT INTO ChatContent VALUES (222, ?, 'iOS', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.phones[333], "0933333444")
+
+    def test_loose_conversation_db_in_chat_dbs(self):
+        # Bản sao lưu mất thư mục tài khoản: DB hội thoại nằm ngay trong Documents/chat_dbs
+        make_db(self.app / "Documents/chat_dbs/222.db", [
+            "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
+            [("INSERT INTO ChatContent VALUES (222, ?, 'iOS rời', '', NULL)", (TS,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.platform, "ios")
+        self.assertEqual([m.content for m in result.messages], ["iOS rời"])
+
     def test_chat_dbs_variant(self):
         make_db(self.app / "Documents/chat_dbs/111/222.db", [
             "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
@@ -172,6 +209,22 @@ class IOSTests(unittest.TestCase):
         self.assertEqual(result.platform, "ios")
         self.assertEqual([a.id for a in result.accounts], [111])
         self.assertEqual(build_dataframe(result, 0).iloc[0]["Tên người nhận"], "Chủ máy")
+
+    def test_app_dir_found_when_kvs_blob_is_missing(self):
+        # applicationState.db không có blob kvs (bản sao lưu bị cắt / iOS đổi schema):
+        # trước đây parser báo lỗi và dừng, nay phải tìm được thư mục Zalo theo chính dữ liệu.
+        fb = self.root / "private/var/mobile/Library/FrontBoard"
+        (fb / "applicationState.db").unlink()
+        make_db(fb / "applicationState.db", [
+            "CREATE TABLE application_identifier_tab (id INTEGER, application_identifier TEXT)",
+            "CREATE TABLE kvs (application_identifier INTEGER, key INTEGER, value BLOB)"], [])
+        make_db(self.app / "Documents/chat.sqlite", [
+            "CREATE TABLE ChatEntity (userid INTEGER, fuid INTEGER, tuid INTEGER, message TEXT, ts INTEGER,"
+            " metadata BLOB)"],
+            [("INSERT INTO ChatEntity VALUES (111, 222, 111, 'a', ?, NULL)", (TS,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.platform, "ios")
+        self.assertEqual(len(result.messages), 1)
 
     def test_chat_sqlite_variant(self):
         make_db(self.app / "Documents/chat.sqlite", [
@@ -188,6 +241,175 @@ class IOSTests(unittest.TestCase):
         self.assertEqual(result.conversation_count, 2)
         df = build_dataframe(result, 0)
         self.assertEqual(df.iloc[2]["Tên hội thoại"], "Nhóm X")
+
+
+class AndroidSourcesTests(unittest.TestCase):
+    """Ảnh có nhiều nơi chứa dữ liệu: phải đọc hết tin nhắn và chỉ xuất thư mục đính kèm thật sự dùng tới."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.zalo = self.root / "data/data/com.zing.zalo"
+        self.dbs = self.zalo / "databases"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _main_db(self, name="zalo", with_chat_content=False):
+        ddl = ["CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT)",
+               "CREATE TABLE group_info_v6 (id TEXT, name TEXT)"]
+        rows = [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy')", ()),
+                ("INSERT INTO contact_profile_5 VALUES ('222','Bạn A')", ()),
+                ("INSERT INTO group_info_v6 VALUES ('900','Nhóm X')", ())]
+        if with_chat_content:
+            ddl.append("CREATE TABLE chat_content (senderUid TEXT, senderName TEXT, message TEXT, ownerId TEXT,"
+                       " timestamp INTEGER, localpath TEXT, currentUserUid TEXT)")
+            rows.append(("INSERT INTO chat_content VALUES ('222','Bạn A','từ DB chính','222',?, NULL, '111')", (TS,)))
+        make_db(self.dbs / name, ddl, rows)
+
+    @staticmethod
+    def _conv(path: Path, rows: list[tuple[str, tuple]]) -> None:
+        make_db(path, ["CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT,"
+                       " BinNet BLOB)"], rows)
+
+    def test_reads_every_message_source_and_keeps_only_used_media(self):
+        self._main_db(with_chat_content=True)
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'ảnh', '/sdcard/Pictures/Zalo/IMG1.JPG', NULL)", (TS + 1,)),
+            ("INSERT INTO ChatContent VALUES (111, ?, 'trả lời', '', NULL)", (TS + 2,))])
+        # Dữ liệu nằm rời ngay trong thư mục databases (không có thư mục tài khoản cho nó)
+        self._conv(self.dbs / "333.db", [
+            ("INSERT INTO ChatContent VALUES (333, ?, 'tin rời', '', NULL)", (TS + 3,))])
+        (self.root / "sdcard/media/Pictures/Zalo").mkdir(parents=True)
+        (self.root / "sdcard/media/Pictures/Zalo/IMG1.JPG").write_bytes(b"a")
+        (self.root / "sdcard/Zalo/Pictures").mkdir(parents=True)
+        (self.root / "sdcard/Zalo/Pictures/OTHER.JPG").write_bytes(b"b")
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(sorted(m.content for m in result.messages), ["tin rời", "trả lời", "ảnh"])
+        self.assertNotIn("từ DB chính", [m.content for m in result.messages])   # không nhân đôi dữ liệu
+        self.assertEqual(result.group_ids, {900})
+        self.assertEqual(result.referenced_names, {"img1.jpg"})
+        self.assertEqual([a.label for a in result.attachments], ["Pictures/Zalo"])
+        self.assertEqual(result.attachment_files, {"img1.jpg": (0, "IMG1.JPG")})
+
+    def test_keeps_all_media_when_no_message_points_at_a_file(self):
+        self._main_db()
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'không đính kèm', '', NULL)", (TS,))])
+        (self.root / "sdcard/media/Pictures/Zalo").mkdir(parents=True)
+        (self.root / "sdcard/media/Pictures/Zalo/IMG1.JPG").write_bytes(b"a")
+        (self.root / "sdcard/Zalo/Pictures").mkdir(parents=True)
+        (self.root / "sdcard/Zalo/Pictures/OTHER.JPG").write_bytes(b"b")
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(sorted(a.label for a in result.attachments), ["Pictures/Zalo", "Zalo/Pictures"])
+
+    def test_falls_back_to_single_db_when_conversation_dbs_have_no_messages(self):
+        self._main_db(with_chat_content=True)
+        self._conv(self.dbs / "111" / "222.db", [])                       # DB hội thoại rỗng (đã xóa hết)
+        result = AnalysisService().run(self.root)
+        self.assertEqual([m.content for m in result.messages], ["từ DB chính"])
+
+    def test_phone_numbers_from_contacts_bin_and_profile_table(self):
+        make_db(self.dbs / "zalo", [
+            "CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT, phone TEXT)",
+            "CREATE TABLE group_info_v6 (id TEXT, name TEXT)",
+        ], [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy','0901111222')", ()),
+            ("INSERT INTO contact_profile_5 VALUES ('222','Bạn A','')", ()),
+            ("INSERT INTO contact_profile_5 VALUES ('333','Bạn C','0913333444')", ())])
+        (self.dbs / "phonecontactlist.bin").write_text(json.dumps([
+            {"zaloUid": 222, "displayName": "Bạn A", "phoneNumber": "+84912223344"},
+            {"zaloUid": 444, "displayName": "Bạn D", "phoneNumbers": ["+84955556666"]},
+        ]), encoding="utf-8")
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.phones[222], "+84912223344")      # .bin đọc trước nên thắng bảng hồ sơ
+        self.assertEqual(result.phones[333], "0913333444")
+        self.assertEqual(result.phones[444], "+84955556666")      # giá trị dạng danh sách
+
+    def test_phone_numbers_from_unknown_columns_and_bin_wrappers(self):
+        # Bảng/cột do bản Zalo khác đặt tên: friend_list.sdt, contact_extra.note (số nằm trong cột tên lạ)
+        make_db(self.dbs / "zalo", [
+            "CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT, phone TEXT)",
+            "CREATE TABLE friend_list (friendId TEXT, friendName TEXT, sdt TEXT)",
+            "CREATE TABLE contact_extra (zaloid INTEGER, nickname TEXT, note TEXT)",
+            "CREATE TABLE contact_meta (zaloid INTEGER, payload TEXT)",
+            "CREATE TABLE group_info_v6 (id TEXT, name TEXT)",
+        ], [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy','')", ()),
+            ("INSERT INTO friend_list VALUES ('555','Bạn E','0987 654 321')", ()),
+            ("INSERT INTO contact_extra VALUES (666,'Bạn F','+84917778888')", ()),
+            ("INSERT INTO contact_meta VALUES (999, ?)", (json.dumps({"phoneNumber": "+84918889999", "id": 123}),))])
+        # Tệp .bin không có trong danh sách cố định, lại bọc {"data": [...]} và số nằm trong dict con
+        (self.dbs / "contact_backup.bin").write_text(json.dumps({"data": [
+            {"zaloUid": 444, "displayName": "Bạn D", "phone": {"number": "+84955556666"}},
+            {"zaloUid": 777, "displayName": "Bạn G", "phoneNumbers": [{"number": "0907777666"}]},
+        ]}), encoding="utf-8")
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.phones[555], "0987 654 321")       # cột sdt có tên gợi ý
+        self.assertEqual(result.phones[666], "+84917778888")       # số trong cột 'note' của bảng danh bạ
+        self.assertEqual(result.phones[444], "+84955556666")       # .bin bọc data + dict con
+        self.assertEqual(result.phones[777], "0907777666")         # danh sách dict con
+        self.assertEqual(result.phones[999], "+84918889999")       # số nằm trong JSON của cột metadata
+
+    def test_negative_integer_binnet_does_not_break_analysis(self):
+        # Cột BinNet bị ghi sai kiểu (INTEGER -1) từng làm binnet_views gọi bytes(-1) -> "negative count".
+        self._main_db()
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', -1)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.messages[0].binnet, "")
+        self.assertEqual(result.messages[0].binnet_detail, "BinNet kiểu số: -1")
+
+    def test_phone_numbers_from_secondary_contact_db(self):
+        self._main_db()
+        make_db(self.dbs / "contact_backup.db", [
+            "CREATE TABLE Friend (friendId TEXT, friendName TEXT, mobile TEXT)",
+        ], [("INSERT INTO Friend VALUES ('888','Bạn H','0938888999')", ())])
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.phones[888], "0938888999")
+
+    def test_deleted_contact_phone_recovered_from_journal(self):
+        main = self.dbs / "zalo"
+        make_db(main, [
+            "CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT, phone TEXT)",
+            "CREATE TABLE group_info_v6 (id TEXT, name TEXT)",
+        ], [(f"INSERT INTO contact_profile_5 VALUES ('{1000 + i}','Bạn {i}','0900{i:06d}')", ())
+            for i in range(1, 31)] + [("INSERT INTO group_info_v6 VALUES ('900','Nhóm X')", ())])
+        c = sqlite3.connect(main)
+        page_size = c.execute("PRAGMA page_size").fetchone()[0]
+        pages = c.execute("PRAGMA page_count").fetchone()[0]
+        page2 = main.read_bytes()[page_size:2 * page_size]
+        c.execute("PRAGMA secure_delete=OFF")
+        c.execute("DELETE FROM contact_profile_5 WHERE uid='1010'")
+        c.commit()
+        c.close()
+
+        header = struct.pack(">8sIIIII", MAGIC, 1, 0, pages, 512, page_size) + b"\x00" * (512 - 28)
+        record = struct.pack(">I", 2) + page2 + struct.pack(">I", page_checksum(page2, 0))
+        Path(str(main) + "-journal").write_bytes(header + record)
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root, recover=True)
+        self.assertEqual(result.phones[1010], "0900000010")          # số của liên hệ đã xóa, chỉ còn trong journal
+        self.assertEqual(result.phones[1001], "0900000001")          # dòng còn sống vẫn đọc bình thường
+
+    def test_main_db_can_be_named_zalo_db(self):
+        self._main_db(name="zalo.db")
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', NULL)", (TS,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual([m.content for m in result.messages], ["hi"])
 
 
 if __name__ == "__main__":

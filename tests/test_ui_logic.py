@@ -10,7 +10,9 @@ import pandas as pd
 
 from tests.test_core import SAMPLE
 from zalo_analyzer.core.evidence.fs_index import FsIndex
-from zalo_analyzer.core.parsers.binnet import binnet_to_dict, binnet_views, describe_binnet, dump_binnet, render_binnet
+from zalo_analyzer.core.parsers.binnet import (
+    binnet_to_dict, binnet_views, describe_binnet, dump_binnet, parse_binnet, render_binnet,
+)
 from zalo_analyzer.core.services.summary import conversation_summary
 
 
@@ -74,6 +76,38 @@ class BinNetFilterTests(unittest.TestCase):
         payload = b'{"a":{"b":1,"c":[true,null,"x"]},"empty":"","n":null}'
         blob = struct.pack(">II", 1, 8 + len(payload)) + struct.pack(">II", 7, len(payload)) + payload
         self.assertEqual(describe_binnet(blob).params, {"a.b": "1", "a.c[0]": "true", "a.c[2]": "x"})
+
+    def test_url_not_prefixed_by_length_byte_in_raw_section(self):
+        # Blob thật có section 0xc chứa ảnh base64 (không phải TLV) và section 0xd chứa JSON thô.
+        # Trước đây parse_binnet ném lỗi -> quét chuỗi dự phòng dính byte độ dài (0x45='E') vào URL.
+        def sec(sid, payload):
+            return struct.pack(">II", sid, len(payload)) + payload
+
+        def entry(tag, value):
+            return struct.pack(">II", tag, len(value)) + value
+
+        url = b"https://zalo.me/abc"
+        blob = (sec(6, entry(0x30, url))
+                + sec(0xC, b"\x02\x00\x1eAgAeABr/2gAMAwEAAhEDEQA/")
+                + sec(0xF, entry(0xBF, b"\x00\x00\x00\x00")))
+        sections = parse_binnet(blob)
+        self.assertEqual(sections[1].raw, b"\x02\x00\x1eAgAeABr/2gAMAwEAAhEDEQA/")
+        self.assertEqual(describe_binnet(blob).urls, ["https://zalo.me/abc"])
+        self.assertEqual(render_binnet(blob), "https://zalo.me/abc")
+
+    def test_fallback_strips_length_byte_before_url(self):
+        # Blob hỏng còn nguyên entry [tag][len][url]; byte cuối của len là 'E' (0x45) từng bị dính vào URL.
+        url = b"https://zalo.me/" + b"a" * 53          # dài 69 = 0x45
+        raw = struct.pack(">II", 5, 0xFFFFFFFF) + struct.pack(">II", 0x30, len(url)) + url
+        self.assertEqual(render_binnet(raw), url.decode())
+
+    def test_non_byte_binnet_values_do_not_crash(self):
+        # Cột BinNet có thể bị ghi sai kiểu (INTEGER âm) trong một số bản DB: trước đây bytes(-1) ném
+        # "ValueError: negative count" làm hỏng cả quá trình phân tích.
+        self.assertEqual(binnet_views(-1), ("", "BinNet kiểu số: -1"))
+        self.assertEqual(binnet_views(123), ("", "BinNet kiểu số: 123"))
+        self.assertEqual(binnet_views(1.5), ("", "BinNet kiểu số: 1.5"))
+        self.assertEqual(binnet_views(memoryview(SAMPLE)), binnet_views(SAMPLE))
 
     def test_dump_shows_structure_and_hex(self):
         dump = dump_binnet(SAMPLE)

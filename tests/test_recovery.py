@@ -1,12 +1,14 @@
-"""Test phục hồi tin nhắn đã xóa bằng DB / WAL THẬT do SQLite sinh ra (không dùng dữ liệu mô phỏng)."""
+"""Test phục hồi tin nhắn đã xóa bằng DB / WAL / journal THẬT do SQLite sinh ra (không dùng dữ liệu mô phỏng)."""
 import shutil
 import sqlite3
+import struct
 import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
 
 from zalo_analyzer.core.db.sqlite_reader import SQLiteSource
+from zalo_analyzer.core.recovery.journal import MAGIC, page_checksum
 from zalo_analyzer.core.recovery.labels import (STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT,
                                                 VALUE_LABELS, column_kind, describe)
 from zalo_analyzer.core.recovery.recover import recover_deleted
@@ -132,6 +134,61 @@ class RecoveryTests(unittest.TestCase):
         live, rows, stats = run(path)
         self.assertEqual((len(live), rows), (120, []))
         self.assertGreater(stats.db_pages_scanned, 0)
+
+    def test_rollback_journal_recovers_deleted_row(self):
+        old = self.root / "old.db"
+        c = make_db(old, 30, long_text=False)          # đủ nhỏ để trang 2 còn là trang lá của ChatContent
+        page_size = c.execute("PRAGMA page_size").fetchone()[0]
+        pages = c.execute("PRAGMA page_count").fetchone()[0]
+        c.close()
+        page2 = old.read_bytes()[page_size:2 * page_size]
+
+        new = self.root / "new.db"
+        shutil.copy2(old, new)
+        c = sqlite3.connect(new)
+        c.execute("PRAGMA secure_delete=OFF")
+        c.execute("DELETE FROM ChatContent WHERE rowid=10")
+        c.commit()
+        c.close()
+
+        # Journal thật gồm header 28 byte + đệm tới sector 512 + bản ghi (số trang, trang cũ, checksum)
+        header = struct.pack(">8sIIIII", MAGIC, 1, 0, pages, 512, page_size) + b"\x00" * (512 - 28)
+        record = struct.pack(">I", 2) + page2 + struct.pack(">I", page_checksum(page2, 0))
+        Path(str(new) + "-journal").write_bytes(header + record)
+
+        live, rows, stats = run(new)
+        self.assertEqual(len(live), 29)
+        self.assertEqual([num(r) for r in rows], [10])
+        self.assertIn("Journal", rows[0].origin)
+        self.assertEqual((stats.journal_pages, stats.journal_valid), (1, 1))
+
+    def test_freelist_trunk_pages_are_carved(self):
+        path = self.root / "freelist.db"
+        c = sqlite3.connect(path)
+        c.execute("PRAGMA page_size=512")
+        c.execute(DDL)
+        for i in range(1, 401):
+            c.execute("INSERT INTO ChatContent VALUES (?,?,?,?,?)",
+                      (1, TS + i * 1000, f"Tin nhắn số {i} " + "x" * 40, "", None))
+        c.commit()
+        c.execute("PRAGMA secure_delete=OFF")
+        c.execute("DELETE FROM ChatContent")
+        c.commit()
+        c.close()
+
+        live, rows, stats = run(path)
+        self.assertEqual(live, [])
+        self.assertGreater(len(rows), 300)             # phần lớn dòng còn nguyên trong các trang đã trả về freelist
+        self.assertGreaterEqual(stats.freelist_trunks, 1)
+        self.assertTrue(any("trang freelist" in r.origin for r in rows))
+
+    def test_bad_journal_is_ignored(self):
+        path = self.root / "j.db"
+        make_db(path, 20, long_text=False).close()
+        Path(str(path) + "-journal").write_bytes(b"x" * 64)
+        live, rows, stats = run(path)
+        self.assertEqual((len(live), rows), (20, []))
+        self.assertTrue(any("journal" in note.lower() for note in stats.notes))
 
     def test_bad_wal(self):
         bad = self.root / "bad-wal"

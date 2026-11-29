@@ -62,11 +62,29 @@ Vì vậy:
   (ảnh `.tar.gz` vẫn phải đọc xuôi cả file nên trang đầu tiên có thể chậm). Cần thư viện **Pillow**; không có Pillow thì ô này ẩn.
 * Khung *Nguồn dữ liệu* **tự thu gọn** sau khi phân tích (bấm "▸ Nguồn dữ liệu" để mở lại) nhường chỗ cho bảng.
 * **Thanh hội thoại** bên trái tab Tin nhắn: bấm để lọc theo hội thoại, có ô tìm nhanh theo tên/ID, đồng bộ hai chiều với bộ lọc của bảng.
-* Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; khung **Nội dung đầy đủ** bên dưới hiển thị toàn văn dòng đang chọn;
+* Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; bảng chiếm trọn chiều cao tab (khung "Nội dung đầy đủ của dòng đang
+  chọn" đã bỏ, toàn văn vẫn xem trong hộp thoại chi tiết);
   cột **Chiều** (Gửi/Nhận, so với chủ thiết bị) và dòng gửi đi được tô xanh nhạt; tin phục hồi tô đỏ/vàng; tìm kiếm theo cột, sắp xếp,
   phân trang; nhấp đúp để xem chi tiết (kèm tham số BinNet, cấu trúc TLV/hex, nút **Mở file đính kèm**); Ctrl+C sao chép dòng đã chọn.
+* Tab **Danh bạ**: mọi liên hệ đọc được (tên, Zalo ID, **số điện thoại** lấy từ danh bạ máy và các bảng hồ sơ Zalo, số tin trong
+  hội thoại 1-1, số tin người đó đã gửi, tin cuối, nguồn),
+  lọc tức thì bằng ô tìm kiếm (gõ liên tục chỉ truy vấn một lần), nhấp đúp để lọc tab Tin nhắn theo đúng người đó.
+  Dữ liệu nằm trong bảng `contacts` của case DB nên mở lại kết quả cũ vẫn xem được, không phải đọc lại ảnh.
+* Tab **Lịch sử cuộc gọi** (cạnh Danh bạ): đọc các bản ghi `recommened.calltime` / `recommened.misscall` /
+  `recommened.groupcall` trong BinNet — thời gian, gọi đi/đến, người liên hệ, Zalo ID, thoại/video, thời lượng,
+  đã kết nối/nhỡ, nguồn phục hồi. Lọc theo tên/ID/loại/kết quả, nhấp đúp để mở tab Tin nhắn của hội thoại đó.
+  Case DB mới lưu sẵn bảng `calls`; case DB cũ vẫn đọc trực tiếp từ BinNet, không cần phân tích lại.
+  Số điện thoại được dò **theo schema thực tế** thay vì vài bảng cố định: cột có tên `phone/mobile/msisdn/sdt/dienthoai/tel/cellphone...`,
+  giá trị trông như số điện thoại trong bảng danh bạ (`contact/friend/buddy/profile/user/phone...`), số lồng trong JSON của cột
+  metadata, tệp `.bin` danh bạ (kể cả tệp bọc `{"data": [...]}` và số nằm trong dict con), và **CSDL danh bạ phụ** như
+  `zalo.db`, `contact.db`, `friend.db`. Khi bật phục hồi, số của liên hệ đã xóa được lấy thêm từ WAL / journal / vùng trống.
 * Tab **Tổng quan**: các **thẻ chỉ số**, thông tin phân tích, SHA-256, thống kê theo hội thoại (nhấp đúp để lọc).
 * **Thanh tiến độ bo tròn hiển thị số %** ngay trên thanh; tác vụ chưa báo tiến độ hiện thanh chạy "Đang xử lý…".
+  Mỗi bước (trích xuất, đọc tin nhắn, sắp xếp, tạo chỉ mục) có một đoạn riêng trên thanh và **tên bước hiện sau tên tác vụ**
+  ở thanh trạng thái, nên khi thanh đã 100 % mà còn lập chỉ mục thì vẫn thấy "Đang tạo chỉ mục tra cứu cho N tin nhắn";
+  thanh tiến độ không bao giờ chạm 100 % rồi quay lại.
+* Bảng **tiến trình nền**: tiến trình con đang chạy, thời gian, **% CPU của cả máy** (cùng cách tính với Task Manager:
+  1 lõi chạy hết mức trên máy 8 lõi ≈ 12 %, nên không bao giờ vượt 100 %), RAM và **số luồng** đang chạy của tiến trình đó.
 * Menu, phím tắt (Ctrl+O mở ảnh, Ctrl+E xuất, Ctrl+F tìm kiếm), theme sáng/tối, nhớ cài đặt tại `~/.zalo_analyzer/settings.json`.
 
 ## Cột "File đính kèm"
@@ -79,6 +97,11 @@ Cột `LocalPath` của tin nhắn là đường dẫn trên thiết bị. Công
 | `IMG_123.jpg (không có trong ảnh)` | có nguồn media để đối chiếu nhưng không thấy tệp |
 | `IMG_123.jpg` (không kèm ghi chú) | không có thư mục media nào trong ảnh để đối chiếu, chưa kết luận |
 
+* Nguồn media được dò ở **nhiều vị trí**, không chỉ `Pictures/Zalo` (xem `ANDROID_MEDIA_ROOTS` trong `config/constants.py`):
+  `Pictures/Zalo`, `Movies/Zalo`, `DCIM/Zalo`, `Zalo/Pictures`, `Zalo/Movies`, `Zalo/Voice`, `Zalo/Files`, `Downloads/Zalo`,
+  `Android/data/com.zing.zalo/files`, `Android/media/com.zing.zalo`, `com.zing.zalo/files`. Thư mục nào không có tệp được tin nhắn
+  nhắc tới sẽ **không** được xuất, nên không kéo theo hàng loạt ảnh không liên quan; nếu tin nhắn không có `LocalPath` nào
+  (không đối chiếu được) thì giữ nguyên mọi thư mục để không làm mất dữ liệu.
 * Việc đối chiếu không cần giải nén media: với ảnh nén chỉ đọc danh sách tên trong archive.
 * Hộp thoại chi tiết có nút **Mở file đính kèm**: thư mục thật mở thẳng; ảnh nén thì trích xuất đúng tệp đó vào `~/.zalo_analyzer/cache` rồi mở.
   Chỉ ảnh/video/âm thanh/PDF/văn bản được mở trực tiếp; tệp loại khác (exe, bat, js, html, apk, lnk...) **không bao giờ được mở**, chỉ hiện thư mục chứa tệp
@@ -86,19 +109,24 @@ Cột `LocalPath` của tin nhắn là đường dẫn trên thiết bị. Công
 * Xuất Excel kèm đính kèm: ô *File đính kèm* là **liên kết tương đối** tới `Attachments/<nhãn>/<tệp>` trong thư mục xuất.
 * Tham số kỹ thuật của BinNet không còn là cột của bảng; xem trong hộp thoại chi tiết.
 
-## Phục hồi tin nhắn đã xóa / đã sửa (WAL)
+## Phục hồi tin nhắn đã xóa / đã sửa (DB, WAL, journal)
 
 Bật bằng ô "Phục hồi tin nhắn đã xóa/đã sửa" khi phân tích (mặc định bật). Module: `core/recovery/`.
 
 Khi xóa/sửa một dòng, SQLite ghi lại một *phiên bản trang mới*; các phiên bản cũ vẫn còn ở nhiều nơi. Công cụ giải mã
-mọi trang lá của bảng tin nhắn ở các nơi đó rồi đối chiếu với dữ liệu hiện hành:
+mọi trang lá của bảng tin nhắn (và cả bảng danh bạ) ở các nơi đó rồi đối chiếu với dữ liệu hiện hành:
 
 | Nguồn | Ghi chú |
 |---|---|
 | Khung WAL đã commit / chưa commit | Phiên bản trang trước khi xóa; giao dịch chưa hoàn tất hoặc bị rollback |
 | **Khung WAL cũ** (salt không khớp) | Sau checkpoint, WAL không bị xóa mà bị ghi đè dần; phần đuôi còn dữ liệu lần ghi trước |
+| File journal rollback (`<db>-journal`) | Bản trang TRƯỚC khi sửa/xóa. Đọc thẳng file journal, không để SQLite tự rollback rồi mất dấu |
 | Trang trong file DB gốc | Gồm cả trang freelist và các trang cũ chưa bị ghi đè |
+| Phần còn lại của trang freelist | Trang đã trả về danh sách trống nhưng nội dung cũ chưa bị ghi đè hết |
 | Vùng freeblock / vùng trống trong trang | Dò (carve) bản ghi; khôi phục được cả khi 4 byte đầu cell bị ghi đè |
+
+Bảng **không có cột thời gian** (điển hình là danh bạ) vẫn phục hồi được: thay cho phép kiểm tra mốc thời gian,
+cột khóa `uid` phải giải mã ra số dương và số điện thoại phải đúng dạng số.
 
 Kết quả gắn nhãn rõ ràng trong cột **Trạng thái** và giải thích đầy đủ trong cột **Giải thích phục hồi**:
 
@@ -122,7 +150,9 @@ Giới hạn cần nêu trong báo cáo giám định:
 * Nếu `secure_delete` bật (thường gặp), nội dung dòng xóa bị ghi đè bằng 0 nên chỉ còn phục hồi được từ các *phiên bản trang cũ*
   (WAL, khung cũ, trang DB cũ); việc dò vùng giải phóng không có kết quả.
 * Dữ liệu bị ghi đè hoàn toàn thì không phục hồi được. Dòng dò từ vùng giải phóng không có rowid.
-* Chưa hỗ trợ rollback journal (`-journal`) và dò bản ghi có overflow trong vùng giải phóng.
+* Journal chỉ còn khi ảnh/ứng dụng giữ lại tệp `-journal`; nếu SQLite đã rollback xong hoặc journal đã bị xóa thì không còn dấu.
+* Bản ghi dò từ freeblock không có rowid; với bảng danh bạ, phần header bị ghi đè có thể làm mất cột uid nên chỉ nhận bản ghi
+  còn nguyên header (tránh ghép lệch cột).
 * Kết quả là *ứng viên phục hồi*; cần đối chiếu độc lập trước khi dùng làm chứng cứ.
 
 ## Cột BinNet
@@ -162,6 +192,10 @@ Quy tắc nằm trong `core/evidence/selection.py`.
 * SHA-256 file ảnh được tính song song trong lúc quét.
 * Tùy chọn "Giải nén toàn bộ ảnh" vẫn còn nếu bạn cần toàn bộ cây thư mục.
 * Nếu ảnh có cấu trúc khác với các quy tắc nhận diện, chỉnh `is_zalo_relevant` và hằng số trong `constants.py`.
+* Tin nhắn còn được tìm thêm ở: `databases/<chủ tài khoản>/**.db` (mỗi hội thoại một DB), DB rời ngay trong `databases/`
+  (`<id>.db`, `group_<id>.db`), DB chính `zalo` / `zalo.db` / `zalo.sqlite` (bảng `chat_content` của bản Zalo cũ, chỉ đọc khi
+  DB hội thoại không cho tin nhắn nào để tránh nhân đôi) và cùng với `-wal`/`-shm` đi kèm. iOS: `Documents/chat_dbs/<uid>/`
+  và `chat.sqlite` / `chatgroup.sqlite` với cùng nguyên tắc dự phòng.
 
 ## Cấu trúc
 

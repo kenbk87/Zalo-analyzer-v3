@@ -65,11 +65,16 @@ class SQLiteSource:
                         if (side := self.path.with_name(self.path.name + suffix)).is_file()
                         and side.stat().st_size > 0]
             if self.snapshot and sidecars:
-                # Có dữ liệu chưa checkpoint: làm việc trên bản sao để áp dụng WAL mà không chạm file gốc
+                # Có dữ liệu chưa checkpoint: làm việc trên bản sao để áp dụng WAL mà không chạm file gốc.
+                # KHÔNG chép -journal: SQLite sẽ tự rollback (khôi phục trạng thái trước khi xóa) và như vậy
+                # phần phục hồi từ journal chẳng còn gì để tìm. Giữ nguyên file DB như bản giám định và đọc
+                # journal riêng trong recover_deleted.
                 self._tmp = tempfile.mkdtemp(prefix="zalo_analyzer_")
                 dst = Path(self._tmp) / self.path.name
                 shutil.copy2(self.path, dst)
                 for side in sidecars:
+                    if side.name.endswith("-journal"):
+                        continue
                     shutil.copy2(side, dst.with_name(dst.name + side.name[len(self.path.name):]))
                 conn = sqlite3.connect(str(dst))
             else:
@@ -102,6 +107,25 @@ class SQLiteSource:
             return rows
         except sqlite3.Error as exc:
             raise SQLiteReadError(f"{self.path.name}: {exc} | {sql}") from exc
+
+    def query_iter(self, sql: str, params: Sequence[Any] = (), batch: int = 2000):
+        """Đọc kết quả theo từng lô bằng fetchmany (thay fetchall): bảng lớn không nằm trọn trong RAM."""
+        conn = self._connect()
+        try:
+            cur = conn.execute(sql, tuple(params))
+        except sqlite3.Error as exc:
+            raise SQLiteReadError(f"{self.path.name}: {exc} | {sql}") from exc
+        try:
+            while True:
+                try:
+                    chunk = cur.fetchmany(batch)
+                except sqlite3.Error as exc:
+                    raise SQLiteReadError(f"{self.path.name}: {exc} | {sql}") from exc
+                if not chunk:
+                    return
+                yield from chunk
+        finally:
+            cur.close()
 
     def tables(self) -> list[str]:
         return [r[0] for r in self.query("SELECT name FROM sqlite_master WHERE type='table'")]

@@ -60,6 +60,12 @@ class ParseResult:
     warnings: list[str] = field(default_factory=list)
     # tên tệp (chữ thường) -> (chỉ số nguồn đính kèm, đường dẫn tương đối): dùng để biết tệp đính kèm có trong ảnh không
     attachment_files: dict[str, tuple[int, str]] = field(default_factory=dict)
+    # Tên tệp (chữ thường) mà tin nhắn nhắc tới qua LocalPath: chỉ giữ những nguồn đính kèm thật sự có tệp
+    # được nhắc tới, nhờ đó có thể quét nhiều thư mục media mà không xuất thừa cả thư mục không liên quan.
+    referenced_names: set[str] = field(default_factory=set)
+    group_ids: set[int] = field(default_factory=set)      # ID nhóm: có tên trong danh bạ nhưng không phải liên hệ
+    message_count: int = 0                                # đếm ngay khi phát ra (có sink thì result.messages rỗng)
+    phones: dict[int, str] = field(default_factory=dict)   # uid -> số điện thoại lấy từ danh bạ máy
 
     def name_of(self, uid: int | None) -> str:
         return "" if uid is None else self.contacts.get(uid, "")

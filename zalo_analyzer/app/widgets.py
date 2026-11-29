@@ -8,10 +8,12 @@ from typing import Callable
 
 from zalo_analyzer.app.query_worker import QueryWorker
 from zalo_analyzer.app.theme import FONT, palette
-from zalo_analyzer.config.constants import BINNET_DETAIL_LABEL, COLUMN_LABELS
+from zalo_analyzer.core.procmon import hhmmss
 from zalo_analyzer.core.recovery.labels import ALL_RECOVERED, STATE_STATUSES, STATUSES
 from zalo_analyzer.core.store.case_store import CaseStore, Query
 from zalo_analyzer.core.thumbnails import THUMB_SIZE, pillow_available, source_identity, thumb_key, thumb_path
+
+MAX_THUMB_IMAGES = 200     # giới hạn ảnh thu nhỏ nạp đồng thời (giữ RAM của giao diện ở mức thấp)
 
 ALL_COLUMNS = "(Tất cả cột)"
 ALL_MESSAGES = "(Mọi tin nhắn)"
@@ -41,6 +43,61 @@ class Card(ttk.Frame):
         self.body.grid(row=row, column=0, sticky="nsew")
 
 
+class ProcessPanel(ttk.Frame):
+    """Bảng nhỏ theo dõi tiến trình nền: thời gian đã chạy, % CPU, RAM và số luồng của từng tiến trình.
+
+    Controller gọi update_rows() mỗi giây; bảng tự ẩn khi không còn tác vụ nào nên không chiếm chỗ.
+    """
+
+    MAX_ROWS = 4
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.columnconfigure(0, weight=1)
+        # 'CPU máy': 100 % là toàn bộ CPU của máy (giống Task Manager), không phải một nhân.
+        # 'Luồng': số luồng đang chạy của tiến trình nền (tiến trình càng nhiều luồng đọc DB càng song song).
+        for col, (text, width) in enumerate([("Tiến trình nền", 0), ("Thời gian", 9), ("CPU máy", 8), ("RAM", 9),
+                                             ("Luồng", 7)]):
+            ttk.Label(self, text=text, style="Muted.TLabel", font=(FONT, 9), width=width or None,
+                      anchor="w" if col == 0 else "e").grid(
+                row=0, column=col, sticky="w" if col == 0 else "e", padx=(0 if col == 0 else 12, 0))
+        self._rows: list[dict] = []
+
+    def _add_row(self) -> None:
+        row = len(self._rows) + 1
+        cells = [tk.StringVar() for _ in range(5)]
+        widgets = [ttk.Label(self, textvariable=cells[0], anchor="w")]
+        widgets[0].grid(row=row, column=0, sticky="w")
+        for col, width in ((1, 9), (2, 8), (3, 9), (4, 7)):
+            widgets.append(ttk.Label(self, textvariable=cells[col], style="Muted.TLabel", width=width,
+                                     anchor="e"))
+            widgets[-1].grid(row=row, column=col, sticky="e", padx=(12, 0))
+        self._rows.append({"vars": cells, "widgets": widgets})
+
+    def update_rows(self, rows: list[dict]) -> None:
+        """rows: [{label, pid, seconds, cpu_pct, ram_mb, threads}]; số đo = None khi chưa đọc được."""
+        rows = rows[: self.MAX_ROWS]
+        while len(self._rows) < len(rows):
+            self._add_row()
+        for i, row in enumerate(rows):
+            cpu, ram, threads = row.get("cpu_pct"), row.get("ram_mb"), row.get("threads")
+            cells = self._rows[i]["vars"]
+            cells[0].set(f"{row['label']}  (pid {row['pid']})" if row.get("pid") else row["label"])
+            cells[1].set(hhmmss(row.get("seconds", 0.0)))
+            cells[2].set("—" if cpu is None else f"{cpu:.0f} %")
+            cells[3].set("—" if ram is None else f"{ram:,.0f} MB")
+            cells[4].set("—" if threads is None else f"{threads:,}")
+            for widget in self._rows[i]["widgets"]:
+                widget.grid()
+        for i in range(len(rows), len(self._rows)):
+            for widget in self._rows[i]["widgets"]:
+                widget.grid_remove()
+        if rows:
+            self.grid()                     # hiện lại đúng ô lưới đã đặt trước đó
+        else:
+            self.grid_remove()
+
+
 def _display(value: str) -> str:
     value = value.replace("\r", "").replace("\n", " ↵ ")
     return value if len(value) <= MAX_CELL_CHARS else value[:MAX_CELL_CHARS] + "…"
@@ -48,6 +105,11 @@ def _display(value: str) -> str:
 
 class ResultTable(ttk.Frame):
     """Bảng kết quả. Mọi truy vấn nặng chạy ở QueryWorker; luồng giao diện chỉ vẽ tối đa một trang."""
+
+    # Chiều cao dòng (điểm) chọn được trong menu Xem; 18 là mức thấp nhất còn đọc rõ chữ Segoe UI 10.
+    ROW_HEIGHTS = (18, 20, 22, 24, 28, 32)
+    DEFAULT_ROW_HEIGHT = 22
+    MIN_ROW_HEIGHT, MAX_ROW_HEIGHT = 16, 40
 
     def __init__(self, master, on_detail: Callable[[dict, int], None] | None = None,
                  on_query_change: Callable[[Query], None] | None = None,
@@ -80,6 +142,7 @@ class ResultTable(ttk.Frame):
         self._after_id: str | None = None
         self._suspend = False
         self._dark = True
+        self.row_height = self.DEFAULT_ROW_HEIGHT   # người dùng chỉnh được (menu Xem > Chiều cao dòng)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
 
@@ -96,7 +159,9 @@ class ResultTable(ttk.Frame):
                                          values=[ALL_COLUMNS])
         self.column_combo.pack(side="left", padx=(8, 14))
         ttk.Button(bar, text="Xóa lọc", command=self.clear_filter).pack(side="left", padx=(0, 6))
-        self.thumbs_var = tk.BooleanVar(value=True)
+        # Mặc định TẮT: bật ảnh thu nhỏ là mỗi dòng cao 64 điểm, chỉ còn vài dòng trên màn hình, khó nắm tổng quan.
+        # Ai cần xem ảnh thì tích ô này (chỉ hiện khi vụ việc có tệp đính kèm trong ảnh).
+        self.thumbs_var = tk.BooleanVar(value=False)
         self.thumbs_check = ttk.Checkbutton(bar, text="Ảnh thu nhỏ", variable=self.thumbs_var,
                                             command=self._on_thumbs_toggle)   # chỉ hiện khi có tệp đính kèm trong ảnh
         self.status_var = tk.StringVar(value=ALL_MESSAGES)
@@ -106,10 +171,10 @@ class ResultTable(ttk.Frame):
         self.count_var = tk.StringVar(value="Chưa có dữ liệu")
         ttk.Label(bar, textvariable=self.count_var, style="Muted.TLabel").pack(side="right")
 
-        # -- bảng + khung xem toàn văn
-        paned = ttk.PanedWindow(self, orient="vertical")
-        paned.grid(row=1, column=0, sticky="nsew")
-        wrap = ttk.Frame(paned)
+        # -- bảng chiếm trọn chỗ (khung "Nội dung đầy đủ của dòng đang chọn" đã bỏ để bảng cao hơn;
+        #    toàn văn vẫn xem được trong hộp thoại chi tiết khi nhấp đúp một dòng)
+        wrap = ttk.Frame(self)
+        wrap.grid(row=1, column=0, sticky="nsew")
         wrap.columnconfigure(0, weight=1)
         wrap.rowconfigure(0, weight=1)
         self.tree = ttk.Treeview(wrap, show="headings", selectmode="extended")
@@ -119,18 +184,6 @@ class ResultTable(ttk.Frame):
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
-        paned.add(wrap, weight=4)
-
-        card = Card(paned, "Nội dung đầy đủ của dòng đang chọn", padding=(12, 8))
-        pv = card.body
-        pv.columnconfigure(0, weight=1)
-        pv.rowconfigure(0, weight=1)
-        self.preview = tk.Text(pv, height=7, wrap="word", relief="flat", state="disabled", padx=6, pady=4)
-        psb = ttk.Scrollbar(pv, orient="vertical", command=self.preview.yview)
-        self.preview.configure(yscrollcommand=psb.set)
-        self.preview.grid(row=0, column=0, sticky="nsew")
-        psb.grid(row=0, column=1, sticky="ns")
-        paned.add(card, weight=1)
 
         # -- phân trang
         pager = ttk.Frame(self)
@@ -157,7 +210,6 @@ class ResultTable(ttk.Frame):
         size_combo.bind("<<ComboboxSelected>>", self._on_size)
         self.query_var.trace_add("write", lambda *_: self._schedule_filter())
         self.column_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_filter_changed())
-        self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Double-1>", self._on_detail)
         self.tree.bind("<Return>", self._on_detail)
         self.tree.bind("<Control-c>", self._copy_selection)
@@ -172,9 +224,19 @@ class ResultTable(ttk.Frame):
         self.tree.tag_configure("recovered", background=p["rec_bg"], foreground=p["rec_fg"])
         self.tree.tag_configure("recovered_attr", background=p["attr_bg"], foreground=p["attr_fg"])
         self.tree.tag_configure("out", background=p["out_bg"], foreground=p["out_fg"])
-        self.preview.configure(bg=p["row_a"], fg=p["fg"], insertbackground=p["fg"])
-        self.preview.tag_configure("meta", foreground=p["muted"], font=(FONT, 9))
-        self.preview.tag_configure("status", foreground="#e5534b", font=(FONT, 10, "bold"))
+
+        self._apply_row_height()        # use_theme() vừa đặt rowheight về mặc định
+
+    def set_row_height(self, height: int) -> int:
+        """Đổi chiều cao dòng (điểm); trả về giá trị thực dùng sau khi kẹp trong khoảng cho phép."""
+        self.row_height = max(self.MIN_ROW_HEIGHT, min(self.MAX_ROW_HEIGHT, int(height)))
+        self._apply_row_height()
+        return self.row_height
+
+    def _apply_row_height(self) -> None:
+        style = ttk.Style(self)
+        style.configure("Treeview", rowheight=self.row_height)
+        style.configure("Thumbs.Treeview", rowheight=max(self.row_height, THUMB_SIZE + 6))
 
     def focus_search(self) -> None:
         self.entry.focus_set()
@@ -188,7 +250,7 @@ class ResultTable(ttk.Frame):
         self.worker.set_path(case_path)
         self.tz = tz_hours
         meta = self.store.meta()
-        self._total = int(meta["message_count"])
+        self._total = int(meta.get("message_count") or 0)
         self._keys = self.store.visible_keys()
 
         self._col_ids = [f"c{i}" for i in range(len(self._keys) + 1)]
@@ -318,7 +380,6 @@ class ResultTable(ttk.Frame):
         else:
             self.count_var.set(f"{self._count:,} / {self._total:,} tin nhắn (đã lọc)")
         self.tree.yview_moveto(0)
-        self._set_preview(None)
         self._last_refs = refs
         self._load_thumbs(refs)
 
@@ -344,7 +405,10 @@ class ResultTable(ttk.Frame):
         if not refs or not (self.thumbs_var.get() and self._thumbs_ready):
             return
         missing = []
+        limit = MAX_THUMB_IMAGES       # mỗi trang chỉ giữ tối đa chừng này ảnh trong bộ nhớ
         for row_id, (idx, rel) in refs.items():
+            if len(self._thumb_queue) + len(missing) >= limit:
+                break
             path = thumb_path(self.thumb_cache_dir, thumb_key(self._identities[idx], rel))
             if path.is_file():
                 self._thumb_queue.append((row_id, path))
@@ -404,12 +468,19 @@ class ResultTable(ttk.Frame):
         self.query_var.set(text)
         self.column_var.set(label)
         self._suspend = False
-        self.query = Query(text, column_key, exact, self._status_filter(),
-                           self.query.sort_key, self.query.ascending)
+        query = Query(text, column_key, exact, self._status_filter(),
+                      self.query.sort_key, self.query.ascending)
+        if query.filter_key() == self.query.filter_key() and self.page_index == 0:
+            return                    # lọc y hệt đang xem: khỏi truy vấn lại (tránh vòng sự kiện với thanh hội thoại)
+        self.query = query
         self.page_index = 0
         self._request()
 
     def clear_filter(self) -> None:
+        # Đã sạch lọc rồi thì không gửi truy vấn mới: thanh hội thoại đồng bộ lại (select) phát sinh sự kiện
+        # chọn, sự kiện đó lại gọi clear_filter() - gửi truy vấn nữa sẽ thành vòng lặp vô hạn làm đơ giao diện.
+        if self.query.filter_key() == ("", None, False, None) and self.page_index == 0:
+            return
         self._suspend = True
         self.query_var.set("")
         self.column_var.set(ALL_COLUMNS)
@@ -445,33 +516,6 @@ class ResultTable(ttk.Frame):
         self._request()
 
     # ============================================================ thao tác trên dòng (truy vấn theo khóa chính: tức thì)
-    def _on_select(self, _event=None) -> None:
-        sel = self.tree.selection()
-        if len(sel) == 1 and self.store is not None:
-            self._set_preview(self.store.row(int(sel[0]), self.tz))
-
-    def _set_preview(self, row: dict[str, str] | None) -> None:
-        t = self.preview
-        t.configure(state="normal")
-        t.delete("1.0", "end")
-        if row:
-            L = COLUMN_LABELS
-            tkey = next((k for k in row if k.startswith(L["time"])), None)
-            t.insert("end", f"{row.get(tkey, '') if tkey else ''}    "
-                            f"{row.get(L['sender_name'], '')} → {row.get(L['receiver_name'], '')}\n", "meta")
-            if row.get(L["status"]):
-                t.insert("end", row[L["status"]] + "\n", "status")
-                for key in ("note", "origin"):
-                    if row.get(L[key]):
-                        t.insert("end", f"{L[key]}: {row[L[key]]}\n", "meta")
-            t.insert("end", "\n" + row.get(L["content"], ""))
-            for key in ("attachment", "local_path", "binnet", "metadata"):
-                if row.get(L[key]):
-                    t.insert("end", f"\n\n{L[key]}: {row[L[key]]}", "meta")
-            if row.get(BINNET_DETAIL_LABEL):
-                t.insert("end", f"\n{BINNET_DETAIL_LABEL}: {row[BINNET_DETAIL_LABEL]}", "meta")
-        t.configure(state="disabled")
-
     def _on_detail(self, _event=None) -> None:
         item = self.tree.focus()
         if item and self.store is not None and self.on_detail:
@@ -634,6 +678,7 @@ class ConversationSidebar(ttk.Frame):
         self._rows: list = []
         self._total = 0
         self._programmatic = False
+        self._expect: str | None = None      # iid mà chính chương trình vừa chọn (bỏ qua sự kiện kèm theo)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
         ttk.Label(self, text="Hội thoại", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 4))
@@ -652,6 +697,7 @@ class ConversationSidebar(ttk.Frame):
         ttk.Label(self, textvariable=self.note_var, style="Muted.TLabel").grid(row=3, column=0, sticky="w", pady=(4, 0))
         self.search_var.trace_add("write", lambda *_: self.refresh())
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.bind("<Button-1>", self._on_click, add="+")   # chạy trước lớp ttk đổi lựa chọn
 
     def load(self, rows: list, total_messages: int) -> None:
         self._rows, self._total = rows, total_messages
@@ -668,6 +714,7 @@ class ConversationSidebar(ttk.Frame):
         for conv_id, name, count, *_ in shown:
             self.tree.insert("", "end", iid=f"c{conv_id}", values=(name or f"ID {conv_id}", f"{count:,}"))
         if selected and self.tree.exists(selected[0]):
+            self._expect = selected[0]
             self.tree.selection_set(selected[0])
         self._programmatic = False
         self.note_var.set(f"Hiện {len(shown):,}/{matched:,} hội thoại" if matched > len(shown) else f"{matched:,} hội thoại")
@@ -677,15 +724,24 @@ class ConversationSidebar(ttk.Frame):
         iid = self.ALL_IID if conv_id is None else f"c{conv_id}"
         self._programmatic = True
         if self.tree.exists(iid):
-            self.tree.selection_set(iid)
+            self._expect = iid
+            if self.tree.selection() != (iid,):      # đặt lại lựa chọn cũ vẫn phát sinh sự kiện -> vòng lặp
+                self.tree.selection_set(iid)
             self.tree.see(iid)
         elif self.tree.selection():
             self.tree.selection_remove(*self.tree.selection())
         self._programmatic = False
 
+    def _on_click(self, _event=None) -> None:
+        """Người dùng thật sự bấm chuột: sự kiện chọn kèm theo là của người dùng, không phải do select() ở trên."""
+        self._expect = None
+
     def _on_tree_select(self, _event=None) -> None:
-        if self._programmatic:
-            return
         sel = self.tree.selection()
+        # Tk phát <<TreeviewSelect>> SAU khi lệnh selection_set trả về, nên cờ _programmatic đã tắt: so với lựa
+        # chọn mà chính select()/refresh() vừa đặt để không coi đó là người dùng bấm (coi nhầm sẽ lặp vô hạn).
+        if self._programmatic or (self._expect is not None and sel == (self._expect,)):
+            return
+        self._expect = None
         if sel:
             self.on_select(None if sel[0] == self.ALL_IID else sel[0][1:])

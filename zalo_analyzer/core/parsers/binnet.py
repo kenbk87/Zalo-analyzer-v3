@@ -29,7 +29,8 @@ _TEXT_RUN = re.compile(rb"(?:[\x20-\x7e]|[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80
 _BAD_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
 
 # Nhãn tiếng Việt cho các loại bản ghi đã biết (bổ sung dần khi gặp mẫu mới)
-KNOWN_TYPES = {"recommened.calltime": "Cuộc gọi"}
+KNOWN_TYPES = {"recommened.calltime": "Cuộc gọi", "recommened.misscall": "Cuộc gọi nhỡ",
+               "recommened.groupcall": "Cuộc gọi nhóm"}
 
 
 class BinNetError(ValueError):
@@ -164,9 +165,28 @@ class BinNetEntry:
 class BinNetSection:
     section_id: int
     entries: list[BinNetEntry] = field(default_factory=list)
+    raw: bytes = b""       # phần không phải TLV (ảnh/base64, JSON thô) - giữ nguyên, không diễn giải
+
+
+def _parse_entries(body: bytes) -> list[BinNetEntry]:
+    entries: list[BinNetEntry] = []
+    pos, n = 0, len(body)
+    while pos < n:
+        if pos + 8 > n:
+            raise BinNetError("Header entry bị cắt cụt")
+        tag, ln = struct.unpack_from(">II", body, pos)
+        pos += 8
+        if pos + ln > n:
+            raise BinNetError("Độ dài entry vượt quá section")
+        entries.append(BinNetEntry(tag, body[pos:pos + ln]))
+        pos += ln
+    return entries
 
 
 def parse_binnet(buf: bytes) -> list[BinNetSection]:
+    """Tách các section. Một số section không phải TLV (ảnh base64, JSON thô) nên được giữ ở .raw
+    thay vì làm hỏng toàn bộ blob - nếu không, phần dự phòng quét chuỗi sẽ dính cả byte độ dài
+    (byte cuối của length) vào trước URL."""
     sections: list[BinNetSection] = []
     pos, n = 0, len(buf)
     while pos < n:
@@ -177,17 +197,14 @@ def parse_binnet(buf: bytes) -> list[BinNetSection]:
         end = pos + sec_len
         if end > n:
             raise BinNetError("Độ dài section vượt quá dữ liệu")
+        body = buf[pos:end]
         section = BinNetSection(sec_id)
-        while pos < end:
-            if pos + 8 > end:
-                raise BinNetError("Header entry bị cắt cụt")
-            tag, ln = struct.unpack_from(">II", buf, pos)
-            pos += 8
-            if pos + ln > end:
-                raise BinNetError("Độ dài entry vượt quá section")
-            section.entries.append(BinNetEntry(tag, buf[pos:pos + ln]))
-            pos += ln
+        try:
+            section.entries = _parse_entries(body)
+        except BinNetError:
+            section.raw = body
         sections.append(section)
+        pos = end
     return sections
 
 
@@ -225,6 +242,30 @@ def _flatten(prefix: str, obj: object, out: dict[str, str], limit: int = 40) -> 
         out[prefix or "value"] = text if len(text) <= 200 else text[:200] + "…"
 
 
+def _strip_url_length_prefix(raw: bytes, start: int, text: str) -> str:
+    """Bỏ byte độ dài TLV bị dính vào đầu URL khi quét dự phòng blob hỏng.
+
+    Blob hỏng/không đúng TLV có thể còn nguyên một entry: [tag][len][https://...]. Bộ quét chuỗi thấy
+    byte cuối của len là ký tự in được (vd. 0x45 = 'E') nên trả về 'Ehttps://...'. Chỉ bỏ khi 4 byte
+    ngay trước URL đúng bằng độ dài phần URL, tránh cắt nhầm chữ có thật.
+    """
+    for prefix_len in (1, 2, 3, 4):
+        if len(text) <= prefix_len:
+            continue
+        tail = text[prefix_len:]
+        head = tail[:8].lower()
+        if not (head.startswith("http://") or head.startswith("https://")):
+            continue
+        if any(ord(c) < 32 or ord(c) > 126 for c in text[:prefix_len]):
+            continue
+        end = start + prefix_len
+        if end < 4 or end > len(raw):
+            continue
+        if int.from_bytes(raw[end - 4:end], "big") == len(tail.encode("utf-8")):
+            return tail
+    return text
+
+
 def describe_binnet(raw: bytes) -> BinNetInfo:
     info = BinNetInfo()
     raw = bytes(raw)
@@ -233,7 +274,10 @@ def describe_binnet(raw: bytes) -> BinNetInfo:
     except BinNetError:
         info.parsed_ok = False
         for m in _TEXT_RUN.finditer(raw):
-            s = m.group().decode("utf-8", "ignore").strip()
+            decoded = m.group().decode("utf-8", "ignore")
+            s = decoded.strip()
+            if s and s == decoded:
+                s = _strip_url_length_prefix(raw, m.start(), s)
             if is_meaningful(s, strict=True):
                 _add(info.texts, s)
             elif any(ch.isalnum() for ch in s):
@@ -293,15 +337,26 @@ def _detail(info: BinNetInfo) -> str:
     return " ".join(parts)
 
 
-def binnet_views(raw: bytes | str | None) -> tuple[str, str]:
-    """-> (summary, detail). summary: chỉ dữ liệu chính; detail: tham số kỹ thuật."""
+def binnet_views(raw: bytes | bytearray | memoryview | int | float | str | None) -> tuple[str, str]:
+    """-> (summary, detail). summary: chỉ dữ liệu chính; detail: tham số kỹ thuật.
+
+    Cột BinNet khai báo BLOB nhưng SQLite có thể trả INTEGER/REAL nếu dữ liệu bị ghi sai kiểu; khi đó
+    không được gọi bytes(raw) (với số âm sẽ ném ValueError: negative count) mà hiển thị chính giá trị đó.
+    """
     if raw is None:
         return "", ""
     if isinstance(raw, str):
         return raw, ""
+    if isinstance(raw, (int, float)):
+        # Số nguyên/REAL không phải dữ liệu đọc được: để cột chính trống, chỉ ghi chú ở cột tham số.
+        return "", f"BinNet kiểu số: {raw}"
     if not raw:
         return "", ""
-    info = describe_binnet(bytes(raw))
+    try:
+        data = bytes(raw)
+    except (TypeError, ValueError):
+        return str(raw), ""
+    info = describe_binnet(data)
     return _summary(info), _detail(info)
 
 
@@ -331,6 +386,9 @@ def dump_binnet(raw: bytes | None, hex_limit: int = 512) -> str:
         sections = parse_binnet(raw)
         lines.append(f"Cấu trúc TLV hợp lệ: {len(sections)} phần, {len(raw)} byte")
         for sec in sections:
+            if sec.raw:
+                lines.append(f"[phần 0x{sec.section_id:x}] dữ liệu thô {len(sec.raw)} byte")
+                continue
             lines.append(f"[phần 0x{sec.section_id:x}]")
             for e in sec.entries:
                 shown = e.parsed if e.kind in ("text", "int") else e.value[:24].hex()

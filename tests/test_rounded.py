@@ -40,6 +40,27 @@ class RoundedImageTests(unittest.TestCase):
                            "card", "chk", "chk_on", "rad", "rad_on", "chev", "v_thumb", "h_thumb"):
                 self.assertIn(needed, imgs)
 
+    def test_large_image_keeps_uniform_middle_rows_and_rounded_corners(self):
+        # Ảnh lớn được dựng theo hàng (chỉ tính chính xác phần mép): hàng giữa phải đồng nhất, góc vẫn trong suốt.
+        im = load(rounded_rect(700, 260, 11, (20, 21, 24), (67, 70, 76), 1.0, 1))
+        middle = [im.getpixel((x, 130)) for x in range(20, 680)]
+        self.assertEqual(set(middle), {(20, 21, 24, 255)})
+        self.assertEqual(im.getpixel((0, 0))[3], 0)
+        self.assertEqual(im.getpixel((699, 259))[3], 0)
+        self.assertEqual(im.getpixel((350, 1))[:3], (67, 70, 76))          # viền trên
+        for y in (0, 130, 259):                                            # đối xứng trái/phải
+            self.assertEqual(im.getpixel((40, y)), im.getpixel((700 - 41, y)))
+
+    def test_images_are_big_enough_for_real_widgets(self):
+        # ttk kéo giãn ảnh nine-patch tới kích thước widget; ảnh quá nhỏ làm việc kéo giãn tốn hàng chục ms mỗi
+        # widget (cửa sổ đơ nhiều giây sau khi mở). Giữ ảnh gần với kích thước widget thật trong app.
+        imgs = build_image_set(_BUILTIN[True])
+        for name, min_w, min_h in (("btn", 140, 48), ("field", 200, 36), ("tab", 140, 36),
+                                   ("card", 600, 200), ("v_thumb", 12, 200), ("v_trough", 12, 200)):
+            im = load(imgs[name])
+            self.assertGreaterEqual(im.width, min_w, name)
+            self.assertGreaterEqual(im.height, min_h, name)
+
     def test_checked_box_has_white_tick(self):
         im = load(build_image_set(_BUILTIN[True])["chk_on"])
         whites = sum(1 for x in range(im.width) for y in range(im.height) if im.getpixel((x, y))[:3] == (255, 255, 255))

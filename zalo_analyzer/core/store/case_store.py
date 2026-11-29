@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +24,10 @@ from zalo_analyzer.config.constants import APP_NAME, APP_VERSION, BINNET_DETAIL_
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
 from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
-from zalo_analyzer.core.services.attachments import direction_of, resolve_attachment
+from zalo_analyzer.core.services.attachments import direction_ids, resolve_attachment
+from zalo_analyzer.core.services.calls import (
+    call_type_label, format_duration, outcome_label, parse_call,
+)
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.services.dataframe import format_times, time_label
 
@@ -45,8 +50,23 @@ CREATE TABLE messages (
   local_path TEXT, binnet TEXT, binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT,
   sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, phone TEXT, messages INTEGER, sent INTEGER,
+                       last_ts INTEGER, source TEXT);
+CREATE TABLE calls (msg_id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, peer_id TEXT, peer_name TEXT,
+                    call_type TEXT, duration INTEGER, outcome TEXT, reason INTEGER, status TEXT, origin TEXT,
+                    conversation_id TEXT, peer_name_l TEXT, call_type_l TEXT, outcome_l TEXT);
+CREATE INDEX idx_contact_name ON contacts(name);
+CREATE INDEX idx_calls_ts ON calls(ts);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
+# Bảng tạm trên đĩa: nhận tin nhắn ngay khi phân tích, chưa cần tên hiển thị/đính kèm (chỉ biết sau khi xong).
+_STAGE_DDL = """
+CREATE TABLE _stage (
+  seq INTEGER PRIMARY KEY, ts INTEGER, account_id INTEGER, status TEXT, note TEXT, sender_id INTEGER,
+  receiver_id INTEGER, conversation_id INTEGER, content TEXT, local_path TEXT, binnet TEXT,
+  binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT);
+"""
+_STAGE_INSERT = "INSERT INTO _stage VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
 _OPTIONAL_ATTR = {"status": "status", "note": "note", "local_path": "local_path", "binnet": "binnet",
                   "metadata": "metadata", "origin": "origin"}
 
@@ -64,83 +84,224 @@ class Query:
         return (self.text.strip(), self.column, self.exact, self.status)
 
 
+def _contact_rows(people: dict[int, list[int]], contacts: dict[int, str], phones: dict[int, str],
+                  groups: set[int], owners: set[int]) -> list[tuple]:
+    """Dòng bảng contacts: liên hệ có tin nhắn (và người chỉ có trong danh bạ), bỏ nhóm và tài khoản máy."""
+    rows = []
+    for uid, (msgs, sent, last) in people.items():
+        if uid in owners:
+            continue
+        rows.append((uid, contacts.get(uid, ""), phones.get(uid, ""), msgs, sent, last or None,
+                     "Danh bạ" if uid in contacts else "Tin nhắn"))
+    for uid, nm in contacts.items():          # người có trong danh bạ nhưng chưa có tin nhắn nào
+        if uid in groups or uid in owners or uid in people:
+            continue
+        rows.append((uid, nm, phones.get(uid, ""), 0, 0, None, "Danh bạ"))
+    rows.sort(key=lambda r: (-r[3], -r[4], r[0]))
+    return rows
+
+
 # ===================================================================== ghi
-def write_case(path: str | Path, result: ParseResult, reporter: Reporter = NULL_REPORTER,
-               extra_meta: dict | None = None) -> dict:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for suffix in ("", "-journal", "-wal", "-shm"):
-        Path(str(path) + suffix).unlink(missing_ok=True)
+class CaseWriter:
+    """Ghi tin nhắn xuống case DB ngay trong lúc phân tích.
 
-    con = sqlite3.connect(path)
-    con.execute("PRAGMA journal_mode=OFF")
-    con.execute("PRAGMA synchronous=OFF")
-    con.executescript(_DDL)
-    contacts = result.contacts
+    Tin nhắn của mỗi hội thoại được đẩy vào bảng tạm `_stage` (nằm trên đĩa) rồi mới sắp xếp theo thời gian và
+    ghi vào bảng `messages`. Nhờ vậy RAM không phải giữ toàn bộ tin nhắn của vụ việc; cách cũ (gom hết vào
+    danh sách Message rồi mới ghi) làm máy hết RAM và Windows đóng tiến trình khi dữ liệu lớn.
+    """
 
-    def name(i):
-        return contacts.get(i, "") if i is not None else ""
+    def __init__(self, path: str | Path, reporter: Reporter = NULL_REPORTER):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            Path(str(path) + suffix).unlink(missing_ok=True)
 
-    def sid(i):
-        return "" if i is None else str(i)
+        self.path, self.reporter = path, reporter
+        self._lock = threading.Lock()
+        self._seq = 0
+        self.con = sqlite3.connect(str(path), check_same_thread=False)
+        self.con.execute("PRAGMA journal_mode=OFF")
+        self.con.execute("PRAGMA synchronous=OFF")
+        self.con.execute("PRAGMA temp_store=FILE")      # sắp xếp bằng file tạm, không chiếm RAM
+        self.con.executescript(_DDL)
+        self.con.executescript(_STAGE_DDL)
+        self.con.commit()
 
-    ordered = sorted(result.messages, key=lambda m: (m.timestamp_ms is None, m.timestamp_ms or 0))
-    flags = dict.fromkeys(OPTIONAL_COLUMNS, False)
-    have_sources, files = bool(result.attachments), result.attachment_files
-    att_total = att_found = 0
-    batch, total = [], max(len(ordered), 1)
-    for i, m in enumerate(ordered, 1):
-        sn, rn, cn = name(m.sender_id), name(m.receiver_id), name(m.conversation_id)
-        for key, attr in _OPTIONAL_ATTR.items():
-            if not flags[key] and getattr(m, attr):
-                flags[key] = True
-        direction = direction_of(m)
-        attachment, ref = resolve_attachment(m.local_path, files, have_sources)
-        if direction:
-            flags["direction"] = True
-        if attachment:
-            flags["attachment"] = True
-            att_total += 1
-            att_found += ref is not None
-        batch.append((i, m.timestamp_ms, direction, m.status, m.note, sn, rn, m.content, attachment, ref, cn,
-                      sid(m.sender_id), sid(m.conversation_id), m.local_path, m.binnet, m.binnet_detail, m.binnet_raw,
-                      m.metadata, m.origin, m.source_file, sn.lower(), rn.lower(), cn.lower(), m.content.lower()))
-        if len(batch) >= BATCH:
+    def add(self, messages) -> None:
+        """Nhận tin nhắn của một hội thoại (có thể gọi từ nhiều luồng đọc song song)."""
+        with self._lock:
+            for start in range(0, len(messages), BATCH):
+                batch = []
+                for m in messages[start:start + BATCH]:
+                    self._seq += 1
+                    batch.append((self._seq, m.timestamp_ms, m.account_id, m.status, m.note, m.sender_id,
+                                  m.receiver_id, m.conversation_id, m.content, m.local_path, m.binnet,
+                                  m.binnet_detail, m.binnet_raw, m.metadata, m.origin, m.source_file))
+                self.con.executemany(_STAGE_INSERT, batch)
+            self.con.commit()
+
+    def finish(self, result: ParseResult, extra_meta: dict | None = None) -> dict:
+        """Sắp xếp theo thời gian, ghi bảng `messages`, tạo chỉ mục rồi ghi metadata."""
+        con, reporter = self.con, self.reporter
+        contacts, phones = result.contacts, result.phones
+        groups, owners = result.group_ids, {a.id for a in result.accounts}
+        people: dict[int, list[int]] = {}    # uid -> [số tin trong hội thoại 1-1, số tin đã gửi, ts cuối]
+
+        def name(i):
+            return contacts.get(i, "") if i is not None else ""
+
+        def sid(i):
+            return "" if i is None else str(i)
+
+        total = con.execute("SELECT COUNT(*) FROM _stage").fetchone()[0]
+        flags = dict.fromkeys(OPTIONAL_COLUMNS, False)
+        have_sources, files = bool(result.attachments), result.attachment_files
+        att_total = att_found = 0
+        first_ts = last_ts = None
+        by_status: dict[str, int] = {}
+        call_total = call_out = call_missed = 0
+        conv: dict[tuple, list] = {}         # (conversation_id, tên) -> [số tin, ts đầu, ts cuối]
+        cur = con.execute("SELECT ts, account_id, status, note, sender_id, receiver_id, conversation_id, content,"
+                          " local_path, binnet, binnet_detail, binnet_raw, metadata, origin, source"
+                          " FROM _stage ORDER BY (ts IS NULL), ts, seq")
+        written = 0
+        last_note = [0.0]
+        reporter.log(f"Đang sắp xếp {total:,} tin nhắn theo thời gian...")
+        while True:
+            chunk = cur.fetchmany(BATCH)
+            if not chunk:
+                break
+            batch, call_batch = [], []
+            for (ts, account_id, status, note, sender_id, receiver_id, conversation_id, content, local_path,
+                 binnet, binnet_detail, binnet_raw, metadata, origin, source) in chunk:
+                written += 1
+                status, note = status or "", note or ""
+                content, local_path = content or "", local_path or ""
+                sn, rn, cn = name(sender_id), name(receiver_id), name(conversation_id)
+                for key, value in (("status", status), ("note", note), ("local_path", local_path),
+                                   ("binnet", binnet), ("metadata", metadata), ("origin", origin)):
+                    if value and not flags[key]:
+                        flags[key] = True
+                direction = direction_ids(sender_id, account_id)
+                call = parse_call(binnet_detail, binnet_raw)
+                if call is not None:
+                    outgoing = account_id is not None and sender_id == account_id
+                    peer_id = conversation_id
+                    if peer_id is None:
+                        peer_id = receiver_id if outgoing else sender_id
+                    call_total += 1
+                    call_out += outgoing
+                    call_missed += call.kind == "missed"
+                    peer_name = cn or sn or rn
+                    kind_label, result_label = call_type_label(call), outcome_label(call)
+                    call_batch.append((written, ts, "out" if outgoing else "in", sid(peer_id), peer_name,
+                                       kind_label, call.duration, result_label, call.reason, status, origin,
+                                       sid(conversation_id), peer_name.lower(), kind_label.lower(), result_label.lower()))
+                attachment, ref = resolve_attachment(local_path, files, have_sources)
+                if direction:
+                    flags["direction"] = True
+                if attachment:
+                    flags["attachment"] = True
+                    att_total += 1
+                    att_found += ref is not None
+                # Tổng hợp ngay trong lúc ghi: khỏi phải quét lại cả bảng bằng GROUP BY / MIN / MAX ở bước sau.
+                if ts is not None:
+                    first_ts = ts if first_ts is None else min(first_ts, ts)
+                    last_ts = ts if last_ts is None else max(last_ts, ts)
+                if status:
+                    by_status[status] = by_status.get(status, 0) + 1
+                row = conv.get((conversation_id, cn))
+                if row is None:
+                    conv[(conversation_id, cn)] = [1, ts, ts]
+                else:
+                    row[0] += 1
+                    if ts is not None:
+                        row[1] = ts if row[1] is None else min(row[1], ts)
+                        row[2] = ts if row[2] is None else max(row[2], ts)
+                # Thống kê danh bạ (nhóm không phải liên hệ nên bỏ qua; tên nhóm vẫn nằm trong `contacts`)
+                if conversation_id is not None and conversation_id not in groups:
+                    st = people.get(conversation_id)
+                    if st is None:
+                        people[conversation_id] = [1, 0, ts or 0]
+                    else:
+                        st[0] += 1
+                        if ts is not None and ts > st[2]:
+                            st[2] = ts
+                if sender_id is not None and sender_id not in groups:
+                    st = people.get(sender_id)
+                    if st is None:
+                        people[sender_id] = [0, 1, ts or 0]
+                    else:
+                        st[1] += 1
+                        if ts is not None and ts > st[2]:
+                            st[2] = ts
+                batch.append((written, ts, direction, status, note, sn, rn, content, attachment, ref, cn,
+                              sid(sender_id), sid(conversation_id), local_path, binnet, binnet_detail,
+                              binnet_raw, metadata, origin, source,
+                              sn.lower(), rn.lower(), cn.lower(), content.lower()))
             con.executemany(_INSERT, batch)
-            batch.clear()
-            reporter.progress(round(i / total * 100, 2))
-    if batch:
-        con.executemany(_INSERT, batch)
-    con.execute("CREATE INDEX idx_conv ON messages(conversation_id)")
+            if call_batch:
+                con.executemany("INSERT OR REPLACE INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", call_batch)
+            # 80 % cho phần ghi/sắp xếp, 20 % còn lại dành cho bước tạo chỉ mục (nặng nhưng có mốc rõ ràng)
+            reporter.emit(round(min(written, total) / max(total, 1) * 80, 2))
+            now = time.monotonic()
+            if now - last_note[0] >= 0.5:
+                last_note[0] = now
+                reporter.status(f"Đang ghi {written:,}/{total:,} tin nhắn")
+        cur.close()
+        con.execute("DROP TABLE _stage")        # bảng tạm chỉ dùng để sắp xếp theo thời gian
 
-    summary = [list(r) for r in con.execute(
-        "SELECT conversation_id, conversation_name, COUNT(*), MIN(ts), MAX(ts) FROM messages "
-        "GROUP BY conversation_id, conversation_name ORDER BY COUNT(*) DESC LIMIT ?", (SUMMARY_LIMIT,))]
-    first, last = con.execute("SELECT MIN(ts), MAX(ts) FROM messages").fetchone()
-    by_status = dict(con.execute("SELECT status, COUNT(*) FROM messages WHERE status != '' GROUP BY status"))
+        contact_rows = _contact_rows(people, contacts, phones, groups, owners)
+        if contact_rows:
+            con.executemany("INSERT OR REPLACE INTO contacts VALUES (?,?,?,?,?,?,?)", contact_rows)
+        people.clear()
+        reporter.emit(82)
 
-    meta = {
-        "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
-        "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "platform": result.platform, "source_dir": str(result.source_dir),
-        "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
-        "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
-        "message_count": len(ordered), "recovered_total": sum(by_status.values()),
-        "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
-        "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
-        "recovered_attr": by_status.get(STATUS_ATTR, 0),
-        "attachment_total": att_total, "attachment_found": att_found,
-        "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
-        "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,
-                         "archive": str(a.archive) if a.archive else None, "archive_prefix": a.archive_prefix}
-                        for a in result.attachments],
-        "summary": summary, "first_ts": first, "last_ts": last, "warnings": result.warnings,
-    }
-    meta.update(extra_meta or {})
-    con.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in meta.items()])
-    con.commit()
-    con.close()
-    return meta
+        summary = [[cid, cname, row[0], row[1], row[2]]
+                   for (cid, cname), row in sorted(conv.items(), key=lambda kv: -kv[1][0])[:SUMMARY_LIMIT]]
+        first, last = first_ts, last_ts
+        conv.clear()
+
+        reporter.log("Đang tạo chỉ mục tra cứu (bước cuối, có thể mất vài phút với dữ liệu lớn)...")
+        reporter.status(f"Đang tạo chỉ mục tra cứu cho {total:,} tin nhắn")
+        con.execute("CREATE INDEX idx_conv ON messages(conversation_id)")
+        reporter.emit(95)
+
+        meta = {
+            "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
+            "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "platform": result.platform, "source_dir": str(result.source_dir),
+            "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
+            "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
+            "contacts_total": len(contact_rows),
+            "call_total": call_total, "call_outgoing": call_out, "call_missed": call_missed,
+            "message_count": total, "recovered_total": sum(by_status.values()),
+            "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
+            "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
+            "recovered_attr": by_status.get(STATUS_ATTR, 0),
+            "attachment_total": att_total, "attachment_found": att_found,
+            "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
+            "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,
+                             "archive": str(a.archive) if a.archive else None, "archive_prefix": a.archive_prefix}
+                            for a in result.attachments],
+            "summary": summary, "first_ts": first, "last_ts": last, "warnings": result.warnings,
+        }
+        meta.update(extra_meta or {})
+        con.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in meta.items()])
+        con.commit()
+        con.close()
+        reporter.emit(100)              # chỉ báo 100% khi mọi bước (kể cả tạo chỉ mục) đã xong
+        return meta
+
+
+def write_case(path: str | Path, result: ParseResult, reporter: Reporter = NULL_REPORTER,
+               extra_meta: dict | None = None, free_messages: bool = False) -> dict:
+    """Ghi một ParseResult đã có sẵn toàn bộ tin nhắn ra case DB."""
+    writer = CaseWriter(path, reporter)
+    writer.add(result.messages)
+    if free_messages:
+        result.messages.clear()
+    return writer.finish(result, extra_meta)
 
 
 def update_meta(path: str | Path, values: dict) -> None:
@@ -165,6 +326,7 @@ class CaseStore:
         self.path = Path(path)
         self.con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
         self._meta: dict | None = None
+        self._has_calls_table: bool | None = None
 
     def close(self) -> None:
         self.con.close()
@@ -247,6 +409,126 @@ class CaseStore:
             vals = iter(r[2:])
             out.append((r[0], (str(r[0]), *[t if k == "time" else _s(next(vals)) for k in keys])))
         return out
+
+    # -- danh bạ ---------------------------------------------------------------------
+    def _contact_columns(self) -> set[str]:
+        try:
+            return {r[1].lower() for r in self.con.execute("PRAGMA table_info(contacts)")}
+        except sqlite3.Error:
+            return set()
+
+    def contacts(self, tz_hours: float = 0.0, text: str = "", limit: int = 20000) -> list[tuple[str, ...]]:
+        """[(uid, tên, điện thoại, số tin 1-1, số tin đã gửi, tin cuối, nguồn)] - nhiều tin trước.
+
+        Case DB tạo bằng bản cũ (chưa có bảng contacts hoặc chưa có cột phone) vẫn đọc được: cột thiếu trả về "".
+        """
+        phone = "phone" if "phone" in self._contact_columns() else "NULL"
+        sql = f"SELECT uid, name, {phone}, messages, sent, last_ts, source FROM contacts"
+        params: list = []
+        needle = text.strip().lower()
+        if needle:
+            sql += " WHERE lower(name) LIKE ? OR CAST(uid AS TEXT) LIKE ? OR lower(COALESCE(" + phone + ", '')) LIKE ?"
+            params += [f"%{needle}%", f"%{needle}%", f"%{needle}%"]
+        sql += " ORDER BY messages DESC, sent DESC, uid LIMIT ?"
+        params.append(int(limit))
+        try:
+            rows = self.con.execute(sql, params).fetchall()
+        except sqlite3.Error:
+            return []
+        if not rows:
+            return []
+        times = format_times(np.array([np.nan if r[5] is None else r[5] for r in rows], dtype="float64"), tz_hours)
+        return [(str(r[0]), r[1] or "", r[2] or "", f"{r[3]:,}", f"{r[4]:,}", t, r[6] or "")
+                for r, t in zip(rows, times)]
+
+    def contact_count(self) -> int:
+        try:
+            return int(self.con.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
+        except sqlite3.Error:
+            return 0
+
+    # -- lịch sử cuộc gọi -------------------------------------------------------------
+    def _has_calls(self) -> bool:
+        if self._has_calls_table is None:
+            try:
+                self._has_calls_table = self.con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calls'").fetchone() is not None
+            except sqlite3.Error:
+                self._has_calls_table = False
+        return self._has_calls_table
+
+    def call_count(self) -> int:
+        """Số cuộc gọi. Case DB cũ chưa có bảng calls vẫn đếm được từ cột BinNet - tham số."""
+        if self._has_calls():
+            try:
+                return int(self.con.execute("SELECT COUNT(*) FROM calls").fetchone()[0])
+            except sqlite3.Error:
+                return 0
+        try:
+            return int(self.con.execute(
+                "SELECT COUNT(*) FROM messages WHERE binnet_detail LIKE '%recommened.calltime%'"
+                " OR binnet_detail LIKE '%recommened.misscall%'"
+                " OR binnet_detail LIKE '%recommened.groupcall%'").fetchone()[0])
+        except sqlite3.Error:
+            return 0
+
+    def calls(self, tz_hours: float = 0.0, text: str = "", limit: int = 5000) -> list[tuple[str, ...]]:
+        """[(msg_id, thời gian, hướng, tên, Zalo ID, loại, thời lượng, kết quả, nguồn)] - mới nhất trước.
+
+        Case DB cũ (chưa có bảng calls) được đọc trực tiếp từ messages để không phải phân tích lại ảnh.
+        """
+        needle = text.strip().lower()
+        if self._has_calls():
+            sql = ("SELECT msg_id, ts, direction, peer_name, peer_id, call_type, duration, outcome, status, origin"
+                   " FROM calls")
+            params: list = []
+            if needle:
+                sql += (" WHERE COALESCE(peer_name_l, '') LIKE ? OR COALESCE(peer_id, '') LIKE ?"
+                        " OR COALESCE(call_type_l, '') LIKE ? OR COALESCE(outcome_l, '') LIKE ?")
+                params += [f"%{needle}%"] * 4
+            sql += " ORDER BY ts IS NULL, ts DESC, msg_id DESC LIMIT ?"
+            params.append(int(limit))
+            try:
+                rows = self.con.execute(sql, params).fetchall()
+            except sqlite3.Error:
+                return []
+            raw = [(r[0], r[1], "Gọi đi" if r[2] == "out" else "Gọi đến", r[3] or "", r[4] or "",
+                    r[5] or "", r[6], r[7] or "", r[9] or ("Phục hồi: " + r[8] if r[8] else "DB"))
+                   for r in rows]
+        else:
+            raw = self._calls_from_messages(needle, int(limit))
+        if not raw:
+            return []
+        times = format_times(np.array([np.nan if r[1] is None else r[1] for r in raw], dtype="float64"), tz_hours)
+        return [(str(r[0]), t, r[2], r[3], r[4], r[5], format_duration(r[6]), r[7], r[8])
+                for r, t in zip(raw, times)]
+
+    def _calls_from_messages(self, needle: str, limit: int) -> list[tuple]:
+        """Dự phòng cho case DB tạo trước khi có bảng calls: đọc thẳng binnet_detail của messages."""
+        try:
+            rows = self.con.execute(
+                "SELECT id, ts, sender_id, conversation_id, sender_name, conversation_name, binnet_detail, status, origin"
+                " FROM messages WHERE binnet_detail LIKE '%recommened.calltime%'"
+                " OR binnet_detail LIKE '%recommened.misscall%'"
+                " OR binnet_detail LIKE '%recommened.groupcall%'"
+                " ORDER BY ts IS NULL, ts DESC, id DESC").fetchall()
+        except sqlite3.Error:
+            return []
+        accounts = {str(a.get("id")) for a in self.meta().get("accounts", []) if isinstance(a, dict)}
+        out = []
+        for msg_id, ts, sender_id, conversation_id, sender_name, conversation_name, detail, status, origin in rows:
+            call = parse_call(detail)
+            if call is None:
+                continue
+            outgoing = str(sender_id) in accounts
+            peer_id = conversation_id if conversation_id is not None else sender_id
+            row = (str(msg_id), ts, "Gọi đi" if outgoing else "Gọi đến", conversation_name or sender_name or "",
+                   "" if peer_id is None else str(peer_id), call_type_label(call), call.duration, outcome_label(call),
+                   origin or ("Phục hồi: " + status if status else "DB"))
+            if needle and not any(needle in str(value).lower() for value in row[2:9]):
+                continue
+            out.append(row)
+        return out[:limit]
 
     def page(self, q: Query, offset: int, limit: int, tz_hours: float) -> list[tuple[int, tuple[str, ...]]]:
         where, params = self._where(q, tz_hours)
