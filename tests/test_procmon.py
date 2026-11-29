@@ -11,10 +11,11 @@ class SampleTests(unittest.TestCase):
         if sample(os.getpid()) is None:
             self.skipTest('hệ điều hành này không đọc được số đo tiến trình')
 
-    def test_own_process_reports_cpu_time_and_memory(self):
-        cpu, rss = sample(os.getpid())
+    def test_own_process_reports_cpu_time_memory_and_threads(self):
+        cpu, rss, threads = sample(os.getpid())
         self.assertGreaterEqual(cpu, 0.0)
         self.assertGreater(rss, 0.0)
+        self.assertGreaterEqual(threads or 0, 1)         # tiến trình nào cũng có ít nhất một luồng
 
     def test_unknown_pid_is_none_not_an_error(self):
         self.assertIsNone(sample(999_999_999))
@@ -23,6 +24,7 @@ class SampleTests(unittest.TestCase):
         meter = UsageMeter()
         first = meter.read(os.getpid())
         self.assertGreater(first['rss_mb'], 0.0)
+        self.assertGreaterEqual(first['threads'] or 0, 1)
         self.assertEqual(first['cpu_pct'], 0.0)          # chưa có mốc để so sánh
 
     def test_missing_pid_is_none(self):

@@ -11,10 +11,25 @@ from zalo_analyzer.core.db.sqlite_reader import SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    conversation_id_from_filename, convert_rows, emit_messages, load_table, read_conversation_dbs,
-    recovered_messages, relative_source, resolve_receiver, safe_query, to_int, to_text, ts_to_ms,
+    conversation_id_from_filename, convert_rows, emit_messages, load_table, normalize_phone, read_conversation_dbs,
+    read_phones, recovered_messages, relative_source, resolve_receiver, safe_query, to_int, to_text, ts_to_ms,
 )
 
+
+# Khóa có thể chứa số điện thoại trong hai tệp .bin (JSON) của danh bạ máy; bản Zalo đặt tên khác nhau.
+_BIN_PHONE_KEYS = ("phoneNumber", "phoneNumbers", "phone", "phone_number", "phoneNum", "msisdn", "mobile")
+
+
+def _bin_phone(item: dict) -> str:
+    """Số điện thoại trong một mục của phonecontactlist.bin (giá trị có thể là chuỗi hoặc danh sách)."""
+    for key in _BIN_PHONE_KEYS:
+        value = item.get(key)
+        if isinstance(value, (list, tuple)):
+            value = next((v for v in value if normalize_phone(v)), None)
+        phone = normalize_phone(value)
+        if phone:
+            return phone
+    return ""
 
 class AndroidParser(ZaloParser):
     """Hai biến thể schema:
@@ -34,8 +49,9 @@ class AndroidParser(ZaloParser):
         bin_files = [p for name in ANDROID_CONTACT_BIN_FILES
                      for p in self.index.files_named(name, under=self.base_dir)]
         with rp.stage("Đọc danh bạ Zalo", 0, 10):
-            result.contacts, result.group_ids = self._load_contacts(main_db, bin_files)
+            result.contacts, result.group_ids, result.phones = self._load_contacts(main_db, bin_files)
         rp.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)"
+               + (f", {len(result.phones):,} số điện thoại" if result.phones else "")
                + (f", {len(bin_files)} tệp .bin" if bin_files else ""))
 
         account_dirs = self._find_account_dirs()
@@ -109,9 +125,10 @@ class AndroidParser(ZaloParser):
         return out
 
     # -- danh bạ -------------------------------------------------------------
-    def _load_contacts(self, main_db: Path, bin_files: list[Path]) -> tuple[dict[int, str], set[int]]:
+    def _load_contacts(self, main_db: Path, bin_files: list[Path]) -> tuple[dict[int, str], set[int], dict[int, str]]:
         contacts: dict[int, str] = {}
         groups: set[int] = set()
+        phones: dict[int, str] = {}
 
         def add(uid, name) -> None:
             uid = to_int(uid)
@@ -121,6 +138,11 @@ class AndroidParser(ZaloParser):
             if uid not in contacts or (not contacts[uid] and name):
                 contacts[uid] = name
 
+        def add_phone(uid, phone) -> None:
+            uid, phone = to_int(uid), normalize_phone(phone)
+            if uid and phone and not phones.get(uid):      # giữ số đầu tiên gặp được
+                phones[uid] = phone
+
         # 1) hai file .bin (JSON)
         for path in bin_files:
             try:
@@ -128,6 +150,7 @@ class AndroidParser(ZaloParser):
                 for item in data if isinstance(data, list) else [data]:
                     if isinstance(item, dict):
                         add(item.get("zaloUid"), item.get("displayName"))
+                        add_phone(item.get("zaloUid"), _bin_phone(item))
             except (OSError, ValueError) as exc:
                 self.reporter.log(f"Không đọc được {path.name}: {exc}")
 
@@ -142,11 +165,15 @@ class AndroidParser(ZaloParser):
             for label, sql in sources:
                 for uid, name in safe_query(db, sql, self.reporter, label):
                     add(uid, name)
+            # 3) số điện thoại: bảng danh bạ của Zalo đặt tên cột khác nhau theo bản -> dò theo từ khóa
+            for table in ("contact_profile_5", "contact_profile_zalo", "friend_list", "chat_content"):
+                for uid, phone in read_phones(db, table, self.reporter, f"điện thoại ({table})"):
+                    add_phone(uid, phone)
             for (gid,) in safe_query(db, "SELECT id FROM group_info_v6", self.reporter, "nhóm"):
                 gid = to_int(gid)
                 if gid:
                     groups.add(gid)
-        return contacts, groups
+        return contacts, groups, phones
 
     # -- biến thể 1: mỗi hội thoại một DB ----------------------------------
     def _parse_per_conversation(self, result: ParseResult, account_dirs: list[Path],

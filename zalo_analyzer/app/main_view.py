@@ -31,7 +31,7 @@ except ImportError:  # pragma: no cover
 ARCHIVE_TYPES = [("Ảnh nén", "*.zip *.tar *.gz *.tgz"), ("Tất cả", "*.*")]
 OVERVIEW_CHUNK = 400        # số hội thoại chèn mỗi lượt: hàng chục nghìn dòng cũng không chặn giao diện
 LOW_RAM_MB = 1200           # dưới mức này thì hỏi lại trước khi phân tích ảnh lớn
-CONTACT_COLUMNS = ("Tên", "Zalo ID", "Tin nhắn", "Đã gửi", "Tin cuối", "Nguồn")
+CONTACT_COLUMNS = ("Tên", "Zalo ID", "Điện thoại", "Tin nhắn", "Đã gửi", "Tin cuối", "Nguồn")
 CONTACT_LIMIT = 5000        # hiển thị tối đa ngần này liên hệ; gõ ô tìm kiếm để lọc tiếp
 CONTACT_SEARCH_DELAY = 250 # ms: gõ liên tục thì chỉ truy vấn một lần
 
@@ -235,8 +235,8 @@ class MainView(ttk.Frame):
         tree_wrap.columnconfigure(0, weight=1)
         tree_wrap.rowconfigure(0, weight=1)
         self.contact_tree = ttk.Treeview(tree_wrap, columns=CONTACT_COLUMNS, show="headings", selectmode="browse")
-        for col, width, anchor in zip(CONTACT_COLUMNS, (300, 130, 100, 100, 170, 110),
-                                      ("w", "e", "e", "e", "w", "w")):
+        for col, width, anchor in zip(CONTACT_COLUMNS, (260, 120, 140, 90, 90, 160, 100),
+                                      ("w", "e", "w", "e", "e", "w", "w")):
             self.contact_tree.heading(col, text=col)
             self.contact_tree.column(col, width=width, anchor=anchor, stretch=col == "Tên")
         csb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.contact_tree.yview)
@@ -671,8 +671,9 @@ class MainView(ttk.Frame):
             self.contact_count_var.set("Chưa có dữ liệu")
             return
         rows = store.contacts(self.controller.tz_hours, self.contact_var.get(), CONTACT_LIMIT)
-        for uid, name, msgs, sent, last, source in rows:
-            tree.insert("", "end", values=[name or "(chưa có tên)", uid, msgs, sent, last or "—", source])
+        for uid, name, phone, msgs, sent, last, source in rows:
+            tree.insert("", "end", values=[name or "(chưa có tên)", uid, phone or "—", msgs, sent,
+                                           last or "—", source])
         total = store.contact_count()
         if len(rows) < total:
             self.contact_count_var.set(f"{len(rows):,}/{total:,} liên hệ (gõ ô tìm để lọc)")

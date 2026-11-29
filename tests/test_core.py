@@ -164,6 +164,21 @@ class IOSTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_phone_numbers_from_profile_entities(self):
+        (self.app / "Documents/profile.sqlite").unlink()
+        make_db(self.app / "Documents/profile.sqlite", [
+            "CREATE TABLE BuddyEntity (zaloid INTEGER, displayname TEXT, phoneNumber TEXT)",
+            "CREATE TABLE ExtFriendRequestEntity (zaloid INTEGER, displayname TEXT)",
+            "CREATE TABLE ProfileEntity (userid INTEGER, displayname TEXT, phone TEXT)",
+        ], [("INSERT INTO BuddyEntity VALUES (222, 'Bạn A', '+84912223344')", ()),
+            ("INSERT INTO ProfileEntity VALUES (111, 'Chủ máy', '0901111222')", ())])
+        make_db(self.app / "Documents/chat_dbs/222.db", [
+            "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
+            [("INSERT INTO ChatContent VALUES (222, ?, 'iOS', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.phones, {222: "+84912223344", 111: "0901111222"})
+
     def test_loose_conversation_db_in_chat_dbs(self):
         # Bản sao lưu mất thư mục tài khoản: DB hội thoại nằm ngay trong Documents/chat_dbs
         make_db(self.app / "Documents/chat_dbs/222.db", [
@@ -282,6 +297,25 @@ class AndroidSourcesTests(unittest.TestCase):
         self._conv(self.dbs / "111" / "222.db", [])                       # DB hội thoại rỗng (đã xóa hết)
         result = AnalysisService().run(self.root)
         self.assertEqual([m.content for m in result.messages], ["từ DB chính"])
+
+    def test_phone_numbers_from_contacts_bin_and_profile_table(self):
+        make_db(self.dbs / "zalo", [
+            "CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT, phone TEXT)",
+            "CREATE TABLE group_info_v6 (id TEXT, name TEXT)",
+        ], [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy','0901111222')", ()),
+            ("INSERT INTO contact_profile_5 VALUES ('222','Bạn A','')", ()),
+            ("INSERT INTO contact_profile_5 VALUES ('333','Bạn C','0913333444')", ())])
+        (self.dbs / "phonecontactlist.bin").write_text(json.dumps([
+            {"zaloUid": 222, "displayName": "Bạn A", "phoneNumber": "+84912223344"},
+            {"zaloUid": 444, "displayName": "Bạn D", "phoneNumbers": ["+84955556666"]},
+        ]), encoding="utf-8")
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', NULL)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.phones[222], "+84912223344")      # .bin đọc trước nên thắng bảng hồ sơ
+        self.assertEqual(result.phones[333], "0913333444")
+        self.assertEqual(result.phones[444], "+84955556666")      # giá trị dạng danh sách
 
     def test_main_db_can_be_named_zalo_db(self):
         self._main_db(name="zalo.db")

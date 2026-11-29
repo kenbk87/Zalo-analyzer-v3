@@ -47,8 +47,8 @@ CREATE TABLE messages (
   local_path TEXT, binnet TEXT, binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT,
   sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, messages INTEGER, sent INTEGER, last_ts INTEGER,
-                       source TEXT);
+CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, phone TEXT, messages INTEGER, sent INTEGER,
+                       last_ts INTEGER, source TEXT);
 CREATE INDEX idx_contact_name ON contacts(name);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
@@ -77,20 +77,20 @@ class Query:
         return (self.text.strip(), self.column, self.exact, self.status)
 
 
-def _contact_rows(people: dict[int, list[int]], contacts: dict[int, str], groups: set[int],
-                  owners: set[int]) -> list[tuple]:
+def _contact_rows(people: dict[int, list[int]], contacts: dict[int, str], phones: dict[int, str],
+                  groups: set[int], owners: set[int]) -> list[tuple]:
     """Dòng bảng contacts: liên hệ có tin nhắn (và người chỉ có trong danh bạ), bỏ nhóm và tài khoản máy."""
     rows = []
     for uid, (msgs, sent, last) in people.items():
         if uid in owners:
             continue
-        rows.append((uid, contacts.get(uid, ""), msgs, sent, last or None,
+        rows.append((uid, contacts.get(uid, ""), phones.get(uid, ""), msgs, sent, last or None,
                      "Danh bạ" if uid in contacts else "Tin nhắn"))
     for uid, nm in contacts.items():          # người có trong danh bạ nhưng chưa có tin nhắn nào
         if uid in groups or uid in owners or uid in people:
             continue
-        rows.append((uid, nm, 0, 0, None, "Danh bạ"))
-    rows.sort(key=lambda r: (-r[2], -r[3], r[0]))
+        rows.append((uid, nm, phones.get(uid, ""), 0, 0, None, "Danh bạ"))
+    rows.sort(key=lambda r: (-r[3], -r[4], r[0]))
     return rows
 
 
@@ -136,7 +136,7 @@ class CaseWriter:
     def finish(self, result: ParseResult, extra_meta: dict | None = None) -> dict:
         """Sắp xếp theo thời gian, ghi bảng `messages`, tạo chỉ mục rồi ghi metadata."""
         con, reporter = self.con, self.reporter
-        contacts = result.contacts
+        contacts, phones = result.contacts, result.phones
         groups, owners = result.group_ids, {a.id for a in result.accounts}
         people: dict[int, list[int]] = {}    # uid -> [số tin trong hội thoại 1-1, số tin đã gửi, ts cuối]
 
@@ -227,9 +227,9 @@ class CaseWriter:
         cur.close()
         con.execute("DROP TABLE _stage")        # bảng tạm chỉ dùng để sắp xếp theo thời gian
 
-        contact_rows = _contact_rows(people, contacts, groups, owners)
+        contact_rows = _contact_rows(people, contacts, phones, groups, owners)
         if contact_rows:
-            con.executemany("INSERT OR REPLACE INTO contacts VALUES (?,?,?,?,?,?)", contact_rows)
+            con.executemany("INSERT OR REPLACE INTO contacts VALUES (?,?,?,?,?,?,?)", contact_rows)
         people.clear()
         reporter.emit(82)
 
@@ -385,17 +385,24 @@ class CaseStore:
         return out
 
     # -- danh bạ ---------------------------------------------------------------------
-    def contacts(self, tz_hours: float = 0.0, text: str = "", limit: int = 20000) -> list[tuple[str, ...]]:
-        """[(uid, tên, số tin trong hội thoại 1-1, số tin đã gửi, tin cuối, nguồn)] - nhiều tin trước.
+    def _contact_columns(self) -> set[str]:
+        try:
+            return {r[1].lower() for r in self.con.execute("PRAGMA table_info(contacts)")}
+        except sqlite3.Error:
+            return set()
 
-        Case DB tạo bằng bản cũ (chưa có bảng contacts) trả về danh sách rỗng thay vì lỗi.
+    def contacts(self, tz_hours: float = 0.0, text: str = "", limit: int = 20000) -> list[tuple[str, ...]]:
+        """[(uid, tên, điện thoại, số tin 1-1, số tin đã gửi, tin cuối, nguồn)] - nhiều tin trước.
+
+        Case DB tạo bằng bản cũ (chưa có bảng contacts hoặc chưa có cột phone) vẫn đọc được: cột thiếu trả về "".
         """
-        sql = "SELECT uid, name, messages, sent, last_ts, source FROM contacts"
+        phone = "phone" if "phone" in self._contact_columns() else "NULL"
+        sql = f"SELECT uid, name, {phone}, messages, sent, last_ts, source FROM contacts"
         params: list = []
         needle = text.strip().lower()
         if needle:
-            sql += " WHERE lower(name) LIKE ? OR CAST(uid AS TEXT) LIKE ?"
-            params += [f"%{needle}%", f"%{needle}%"]
+            sql += " WHERE lower(name) LIKE ? OR CAST(uid AS TEXT) LIKE ? OR lower(COALESCE(" + phone + ", '')) LIKE ?"
+            params += [f"%{needle}%", f"%{needle}%", f"%{needle}%"]
         sql += " ORDER BY messages DESC, sent DESC, uid LIMIT ?"
         params.append(int(limit))
         try:
@@ -404,8 +411,9 @@ class CaseStore:
             return []
         if not rows:
             return []
-        times = format_times(np.array([np.nan if r[4] is None else r[4] for r in rows], dtype="float64"), tz_hours)
-        return [(str(r[0]), r[1] or "", f"{r[2]:,}", f"{r[3]:,}", t, r[5] or "") for r, t in zip(rows, times)]
+        times = format_times(np.array([np.nan if r[5] is None else r[5] for r in rows], dtype="float64"), tz_hours)
+        return [(str(r[0]), r[1] or "", r[2] or "", f"{r[3]:,}", f"{r[4]:,}", t, r[6] or "")
+                for r, t in zip(rows, times)]
 
     def contact_count(self) -> int:
         try:

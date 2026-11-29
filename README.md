@@ -62,10 +62,12 @@ Vì vậy:
   (ảnh `.tar.gz` vẫn phải đọc xuôi cả file nên trang đầu tiên có thể chậm). Cần thư viện **Pillow**; không có Pillow thì ô này ẩn.
 * Khung *Nguồn dữ liệu* **tự thu gọn** sau khi phân tích (bấm "▸ Nguồn dữ liệu" để mở lại) nhường chỗ cho bảng.
 * **Thanh hội thoại** bên trái tab Tin nhắn: bấm để lọc theo hội thoại, có ô tìm nhanh theo tên/ID, đồng bộ hai chiều với bộ lọc của bảng.
-* Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; khung **Nội dung đầy đủ** bên dưới hiển thị toàn văn dòng đang chọn;
+* Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; bảng chiếm trọn chiều cao tab (khung "Nội dung đầy đủ của dòng đang
+  chọn" đã bỏ, toàn văn vẫn xem trong hộp thoại chi tiết);
   cột **Chiều** (Gửi/Nhận, so với chủ thiết bị) và dòng gửi đi được tô xanh nhạt; tin phục hồi tô đỏ/vàng; tìm kiếm theo cột, sắp xếp,
   phân trang; nhấp đúp để xem chi tiết (kèm tham số BinNet, cấu trúc TLV/hex, nút **Mở file đính kèm**); Ctrl+C sao chép dòng đã chọn.
-* Tab **Danh bạ**: mọi liên hệ đọc được (tên, Zalo ID, số tin trong hội thoại 1-1, số tin người đó đã gửi, tin cuối, nguồn),
+* Tab **Danh bạ**: mọi liên hệ đọc được (tên, Zalo ID, **số điện thoại** lấy từ danh bạ máy và các bảng hồ sơ Zalo, số tin trong
+  hội thoại 1-1, số tin người đó đã gửi, tin cuối, nguồn),
   lọc tức thì bằng ô tìm kiếm (gõ liên tục chỉ truy vấn một lần), nhấp đúp để lọc tab Tin nhắn theo đúng người đó.
   Dữ liệu nằm trong bảng `contacts` của case DB nên mở lại kết quả cũ vẫn xem được, không phải đọc lại ảnh.
 * Tab **Tổng quan**: các **thẻ chỉ số**, thông tin phân tích, SHA-256, thống kê theo hội thoại (nhấp đúp để lọc).
@@ -74,7 +76,7 @@ Vì vậy:
   ở thanh trạng thái, nên khi thanh đã 100 % mà còn lập chỉ mục thì vẫn thấy "Đang tạo chỉ mục tra cứu cho N tin nhắn";
   thanh tiến độ không bao giờ chạm 100 % rồi quay lại.
 * Bảng **tiến trình nền**: tiến trình con đang chạy, thời gian, **% CPU của cả máy** (cùng cách tính với Task Manager:
-  1 lõi chạy hết mức trên máy 8 lõi ≈ 12 %, nên không bao giờ vượt 100 %) và RAM.
+  1 lõi chạy hết mức trên máy 8 lõi ≈ 12 %, nên không bao giờ vượt 100 %), RAM và **số luồng** đang chạy của tiến trình đó.
 * Menu, phím tắt (Ctrl+O mở ảnh, Ctrl+E xuất, Ctrl+F tìm kiếm), theme sáng/tối, nhớ cài đặt tại `~/.zalo_analyzer/settings.json`.
 
 ## Cột "File đính kèm"

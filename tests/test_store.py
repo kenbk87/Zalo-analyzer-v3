@@ -24,7 +24,8 @@ def sample_result(n=60) -> ParseResult:
             origin="WAL khung #3" if i in (5, 9, 11) else "", source_file="x/y.db"))
     return ParseResult("android", Path("/img"), [Account(1, "Chủ máy")],
                        {1: "Chủ máy", 2: "Nguyễn Văn Á", 3: "Bạn C", 100: "Nhóm A", 101: "Nhóm B"}, msgs, 4,
-                       [AttachmentSource("Pictures/Zalo", archive=Path("/i.zip"), archive_prefix="a/b")])
+                       [AttachmentSource("Pictures/Zalo", archive=Path("/i.zip"), archive_prefix="a/b")],
+                       phones={2: "0912 345 678"})
 
 
 class CaseStoreTests(unittest.TestCase):
@@ -58,12 +59,15 @@ class CaseStoreTests(unittest.TestCase):
         self.assertEqual(set(ids), {"2", "3", "100", "101", "102", "103"})
         by_id = {r[0]: r for r in rows}
         self.assertEqual(by_id["2"][1], "Nguyễn Văn Á")
-        self.assertEqual((by_id["2"][2], by_id["2"][5]), ("0", "Danh bạ"))   # có tên nhưng chưa chat 1-1
-        self.assertEqual((by_id["102"][2], by_id["102"][5]), ("15", "Tin nhắn"))  # chỉ biết qua tin nhắn
-        self.assertEqual([r[2] for r in rows], sorted((r[2] for r in rows), key=int, reverse=True))
+        self.assertEqual(by_id["2"][2], "0912 345 678")                       # số điện thoại từ danh bạ máy
+        self.assertEqual((by_id["2"][3], by_id["2"][6]), ("0", "Danh bạ"))   # có tên nhưng chưa chat 1-1
+        self.assertEqual(by_id["102"][2], "")                                 # chỉ biết qua tin nhắn: chưa có số
+        self.assertEqual((by_id["102"][3], by_id["102"][6]), ("15", "Tin nhắn"))  # chỉ biết qua tin nhắn
+        self.assertEqual([r[3] for r in rows], sorted((r[3] for r in rows), key=int, reverse=True))
         self.assertEqual(self.store.contact_count(), len(rows))
         self.assertEqual(self.store.contacts(7, text="nguyễn")[0][0], "2")   # không phân biệt hoa/thường
         self.assertEqual(self.store.contacts(7, text="bạn c")[0][1], "Bạn C")
+        self.assertEqual(self.store.contacts(7, text="0912")[0][0], "2")      # tìm được theo số điện thoại
         self.assertEqual(self.store.contacts(7, text="không có ai"), [])
 
     def test_group_is_not_listed_as_a_contact(self):

@@ -37,6 +37,40 @@ def to_text(value) -> str:
     return str(value)
 
 
+PHONE_COLUMN_HINTS = ('phone', 'mobile', 'msisdn', 'dienthoai', 'dien_thoai', 'sdt', 'phonenumber')
+# Tên cột có thể chứa số điện thoại: mỗi bản Zalo đặt tên khác nhau nên dò theo từ khóa thay vì cố định.
+PHONE_UID_COLUMNS = ('uid', 'userid', 'zaloid', 'id')
+
+
+def normalize_phone(value) -> str:
+    '''Số điện thoại đã cắt khoảng trắng; bỏ giá trị rỗng/không phải số (schema một số bản ghi 'null').'''
+    text = to_text(value).strip()
+    return '' if text.lower() in ('', 'null', 'none', '-', '0') else text
+
+
+def phone_column(db: SQLiteSource, table: str) -> tuple[str, str] | None:
+    '''(cột uid, cột số điện thoại) của bảng; None nếu bảng không có cột số điện thoại.'''
+    try:
+        cols = db.columns(table)
+    except (SQLiteReadError, ValueError):
+        return None
+    lower = {c.lower(): c for c in cols}
+    phone = next((c for low, c in lower.items() if any(hint in low for hint in PHONE_COLUMN_HINTS)), None)
+    uid = next((lower[c] for c in PHONE_UID_COLUMNS if c in lower), None)
+    return (uid, phone) if uid and phone else None
+
+
+def read_phones(db: SQLiteSource, table: str, reporter: Reporter, label: str) -> list[tuple]:
+    '''[(uid, số điện thoại)] đọc từ bảng nếu bảng có cột số điện thoại (bản Zalo khác nhau đặt tên khác).'''
+    found = phone_column(db, table)
+    if found is None:
+        return []
+    uid_col, phone_col = found
+    sql = (f'SELECT "{uid_col}", "{phone_col}" FROM "{table}" '
+           f'WHERE "{phone_col}" IS NOT NULL AND trim(CAST("{phone_col}" AS TEXT)) <> \'\'')
+    return [(uid, normalize_phone(phone)) for uid, phone in safe_query(db, sql, reporter, label)]
+
+
 def ts_to_ms(value) -> int | None:
     """Timestamp mili-giây (Zalo). Giá trị hỏng hoặc ngoài khoảng hợp lý (trước năm 3000) -> None."""
     try:

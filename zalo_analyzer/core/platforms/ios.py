@@ -13,8 +13,8 @@ from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    conversation_id_from_filename, convert_rows, emit_messages, load_table, read_conversation_dbs,
-    recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
+    conversation_id_from_filename, convert_rows, emit_messages, load_table, normalize_phone,
+    read_conversation_dbs, read_phones, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
 )
 
 _PROFILE_CONTACT_SQL = (
@@ -39,8 +39,9 @@ class IOSParser(ZaloParser):
         self.reporter.log(f"Thư mục ứng dụng Zalo: {app_dir}")
         result = ParseResult(platform=self.platform, source_dir=app_dir)
         with self.reporter.stage("Đọc danh bạ Zalo", 0, 10):
-            result.contacts, result.group_ids = self._load_contacts(app_dir)
-        self.reporter.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)")
+            result.contacts, result.group_ids, result.phones = self._load_contacts(app_dir)
+        self.reporter.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)"
+                         + (f", {len(result.phones):,} số điện thoại" if result.phones else ""))
 
         account_dirs = self._find_account_dirs(app_dir)
         loose = self._loose_conversation_dbs(app_dir)
@@ -144,15 +145,21 @@ class IOSParser(ZaloParser):
         return max(counts, key=lambda d: (counts[d], -len(str(d))))
 
     # -- danh bạ -------------------------------------------------------------
-    def _load_contacts(self, app_dir: Path) -> tuple[dict[int, str], set[int]]:
+    def _load_contacts(self, app_dir: Path) -> tuple[dict[int, str], set[int], dict[int, str]]:
         contacts: dict[int, str] = {}
         groups: set[int] = set()
+        phones: dict[int, str] = {}
 
         def add(uid, name) -> None:
             uid = to_int(uid)
             name = to_text(name).strip()
             if uid and (uid not in contacts or (not contacts[uid] and name)):
                 contacts[uid] = name
+
+        def add_phone(uid, phone) -> None:
+            uid, phone = to_int(uid), normalize_phone(phone)
+            if uid and phone and not phones.get(uid):
+                phones[uid] = phone
 
         profiles = self.index.files_named(IOS_PROFILE_DB, under=app_dir)
         if not profiles:
@@ -161,6 +168,10 @@ class IOSParser(ZaloParser):
             with SQLiteSource(path) as db:
                 for uid, name in safe_query(db, _PROFILE_CONTACT_SQL, self.reporter, "danh bạ iOS"):
                     add(uid, name)
+                # Số điện thoại: bảng hồ sơ/bạn bè của iOS đặt tên cột khác nhau theo bản Zalo
+                for table in ("ProfileEntity", "BuddyEntity", "ExtFriendRequestEntity"):
+                    for uid, phone in read_phones(db, table, self.reporter, f"điện thoại ({table})"):
+                        add_phone(uid, phone)
 
         for path in self.index.files_named(IOS_CHATGROUP_DB, under=app_dir):
             with SQLiteSource(path) as db:
@@ -172,7 +183,7 @@ class IOSParser(ZaloParser):
                         groups.add(gid)
                 if rows:
                     break
-        return contacts, groups
+        return contacts, groups, phones
 
     # -- biến thể 1 -----------------------------------------------------------
     def _find_account_dirs(self, app_dir: Path) -> list[Path]:

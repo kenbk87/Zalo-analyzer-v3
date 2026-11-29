@@ -65,6 +65,7 @@ class ParseResult:
     referenced_names: set[str] = field(default_factory=set)
     group_ids: set[int] = field(default_factory=set)      # ID nhóm: có tên trong danh bạ nhưng không phải liên hệ
     message_count: int = 0                                # đếm ngay khi phát ra (có sink thì result.messages rỗng)
+    phones: dict[int, str] = field(default_factory=dict)   # uid -> số điện thoại lấy từ danh bạ máy
 
     def name_of(self, uid: int | None) -> str:
         return "" if uid is None else self.contacts.get(uid, "")

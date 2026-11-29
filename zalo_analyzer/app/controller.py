@@ -96,14 +96,15 @@ class AppController:
 
     # ================================================================ theo dõi tiến trình
     def process_rows(self) -> list[dict]:
-        """Mỗi tác vụ đang chạy -> một dòng cho bảng theo dõi: nhãn, PID, giây đã chạy, % CPU, RAM."""
+        """Mỗi tác vụ đang chạy -> một dòng cho bảng theo dõi: nhãn, PID, giây đã chạy, % CPU, RAM, số luồng."""
         now = time.monotonic()
         rows = []
         for task in self.runner.running():
             usage = self.meter.read(task.pid)
             rows.append({"label": task.label, "pid": task.pid or 0, "seconds": now - task.started,
                          "cpu_pct": usage["cpu_pct"] if usage else None,
-                         "ram_mb": usage["rss_mb"] if usage else None})
+                         "ram_mb": usage["rss_mb"] if usage else None,
+                         "threads": usage.get("threads") if usage else None})
         return rows
 
     def _refresh_monitor(self) -> None:
