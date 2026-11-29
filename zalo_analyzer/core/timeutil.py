@@ -42,3 +42,22 @@ def format_ms(ts_ms: int | float | None, hours: float, fmt: str = "%Y-%m-%d %H:%
     if ts_ms is None:
         return ""
     return datetime.fromtimestamp(ts_ms / 1000, tz=timezone(timedelta(hours=hours))).strftime(fmt)
+
+
+def parse_day_ms(text: str, hours: float = 0.0, end: bool = False) -> int | None:
+    """'YYYY-MM-DD' theo múi giờ -> mili-giây UTC; rỗng -> None. end=True lấy hết ngày (23:59:59.999).
+
+    Dùng cho bộ lọc khoảng ngày; chuỗi sai ném ValueError để giao diện báo cho người dùng.
+    """
+    value = (text or "").strip()
+    if not value:
+        return None
+    try:
+        day = datetime.strptime(value, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError("Ngày phải có dạng YYYY-MM-DD") from exc
+    if end:
+        day += timedelta(days=1)
+    day = day.replace(tzinfo=timezone(timedelta(hours=hours)))
+    ms = int(day.timestamp() * 1000)
+    return ms - 1 if end else ms

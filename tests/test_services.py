@@ -166,6 +166,7 @@ class XlsxExportTests(unittest.TestCase):
         write_case(case, result)
         cases = {
             "contacts": ("Zalo contacts.csv", ["Zalo ID", "Tên"]),
+            "profile": ("Zalo profile 2.csv", ["Thời gian", "Loại"]),
             "calls": ("Zalo calls.csv", ["Thời gian", "Hướng"]),
             "conversations": ("Zalo conversations.csv", ["Zalo ID", "Hội thoại"]),
             "logs": ("Zalo audit_log.csv", ["STT", "Nội dung nhật ký"]),
@@ -174,7 +175,8 @@ class XlsxExportTests(unittest.TestCase):
             dest = self.root / dataset
             out = jobs.export_job(NULL_REPORTER, {
                 "case_path": str(case), "fmt": "csv", "dest": str(dest), "with_attachments": True,
-                "tz": 7.0, "audit": [], "dataset": dataset, "log_text": "dòng một\ndòng hai\n"})
+                "tz": 7.0, "audit": [], "dataset": dataset, "log_text": "dòng một\ndòng hai\n",
+                "profile_uid": "2"})
             self.assertEqual(Path(out["file"]).name, filename)
             with open(out["file"], encoding="utf-8-sig", newline="") as f:
                 rows = list(csv.reader(f))

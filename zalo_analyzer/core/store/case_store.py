@@ -30,6 +30,7 @@ from zalo_analyzer.core.services.calls import (
 )
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.services.dataframe import format_times, time_label
+from zalo_analyzer.core.timeutil import format_ms
 
 KEYS = list(COLUMN_LABELS)                       # thứ tự hiển thị
 TEXT_KEYS = [k for k in KEYS if k != "time"]
@@ -451,6 +452,154 @@ class CaseStore:
             return int(self.con.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
         except sqlite3.Error:
             return 0
+
+    def _call_rows_for(self, uid: str | int) -> list[tuple]:
+        """[(msg_id, ts, direction, loại, thời lượng, kết quả, trạng thái, nguồn)] của MỘT liên hệ."""
+        uid_s = str(uid)
+        if self._has_calls():
+            try:
+                return self.con.execute(
+                    "SELECT msg_id, ts, direction, call_type, duration, outcome, status, origin"
+                    " FROM calls WHERE CAST(peer_id AS TEXT) = ? OR CAST(conversation_id AS TEXT) = ?"
+                    " ORDER BY ts IS NULL, ts DESC, msg_id DESC", (uid_s, uid_s)).fetchall()
+            except sqlite3.Error:
+                return []
+        try:
+            rows = self.con.execute(
+                "SELECT id, ts, sender_id, conversation_id, binnet_detail, status, origin FROM messages"
+                " WHERE binnet_detail LIKE '%recommened.calltime%'"
+                " OR binnet_detail LIKE '%recommened.misscall%'"
+                " OR binnet_detail LIKE '%recommened.groupcall%'").fetchall()
+        except sqlite3.Error:
+            return []
+        accounts = {str(a.get("id")) for a in self.meta().get("accounts", []) if isinstance(a, dict)}
+        out = []
+        for msg_id, ts, sender_id, conversation_id, detail, status, origin in rows:
+            call = parse_call(detail)
+            if call is None:
+                continue
+            peer_id = conversation_id if conversation_id is not None else sender_id
+            if str(peer_id) != uid_s:
+                continue
+            outgoing = str(sender_id) in accounts
+            out.append((msg_id, ts, "out" if outgoing else "in", call_type_label(call), call.duration,
+                        outcome_label(call), status, origin))
+        return out
+
+    def contact_profile(self, uid: str | int, tz_hours: float = 0.0) -> dict | None:
+        """Thông tin 360° của một liên hệ: định danh + đếm tin/cuộc gọi + mốc đầu/cuối.
+
+        Tin nhắn và cuộc gọi là hai loại sự kiện tách biệt: bản ghi cuộc gọi (BinNet) không bị đếm hai lần.
+        Case DB cũ chưa có bảng calls vẫn lấy được cuộc gọi từ BinNet của messages.
+        """
+        uid_s = str(uid)
+        phone = "phone" if "phone" in self._contact_columns() else "NULL"
+        try:
+            row = self.con.execute(
+                f"SELECT uid, name, {phone}, messages, sent, last_ts, source FROM contacts"
+                " WHERE CAST(uid AS TEXT) = ?", (uid_s,)).fetchone()
+        except sqlite3.Error:
+            return None
+        if row is None:
+            return None
+        call_filter = (" AND COALESCE(binnet_detail, '') NOT LIKE '%recommened.calltime%'"
+                       " AND COALESCE(binnet_detail, '') NOT LIKE '%recommened.misscall%'"
+                       " AND COALESCE(binnet_detail, '') NOT LIKE '%recommened.groupcall%'")
+        try:
+            stats = self.con.execute(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN direction = 'Gửi' THEN 1 ELSE 0 END), 0),"
+                " COALESCE(SUM(CASE WHEN COALESCE(attachment, '') != '' THEN 1 ELSE 0 END), 0),"
+                " MIN(ts), MAX(ts) FROM messages"
+                " WHERE CAST(conversation_id AS TEXT) = ?" + call_filter, (uid_s,)).fetchone()
+        except sqlite3.Error:
+            stats = (0, 0, 0, None, None)
+        calls = self._call_rows_for(uid_s)
+        call_ts = [r[1] for r in calls if r[1] is not None]
+        stamps = [t for t in (stats[3], stats[4], min(call_ts) if call_ts else None,
+                              max(call_ts) if call_ts else None) if t is not None]
+        first_ts = min(stamps) if stamps else None
+        last_ts = max(stamps) if stamps else None
+        messages, sent = int(stats[0] or 0), int(stats[1] or 0)
+        return {
+            "uid": uid_s, "name": row[1] or "", "phone": row[2] or "", "source": row[6] or "",
+            "messages": messages, "sent": sent, "received": max(0, messages - sent),
+            "attachments": int(stats[2] or 0), "calls": len(calls),
+            "calls_out": sum(1 for r in calls if r[2] == "out"),
+            "calls_missed": sum(1 for r in calls if r[5] == "Nhỡ"),
+            "duration": sum(int(r[4] or 0) for r in calls),
+            "first_ts": first_ts, "last_ts": last_ts,
+            "first": format_ms(first_ts, tz_hours), "last": format_ms(last_ts, tz_hours),
+        }
+
+    def contact_timeline(self, uid: str | int, tz_hours: float = 0.0, kind: str = "all",
+                         from_ts: int | None = None, to_ts: int | None = None,
+                         limit: int | None = 5000) -> list[dict]:
+        """Dòng thời gian hợp nhất của một liên hệ, mới nhất trước.
+
+        kind: all | message | attachment | call. Mỗi sự kiện có đủ trường hiển thị và `id` để mở chi tiết.
+        """
+        if kind not in ("all", "message", "attachment", "call"):
+            raise ValueError(f"Loại sự kiện không hợp lệ: {kind}")
+        uid_s = str(uid)
+        events: list[dict] = []
+        call_filter = (" AND COALESCE(binnet_detail, '') NOT LIKE '%recommened.calltime%'"
+                       " AND COALESCE(binnet_detail, '') NOT LIKE '%recommened.misscall%'"
+                       " AND COALESCE(binnet_detail, '') NOT LIKE '%recommened.groupcall%'")
+        if kind in ("all", "message", "attachment"):
+            sql = ("SELECT id, ts, direction, content, attachment, status, origin FROM messages"
+                   " WHERE CAST(conversation_id AS TEXT) = ?" + call_filter)
+            params: list = [uid_s]
+            if kind == "attachment":
+                sql += " AND COALESCE(attachment, '') != ''"
+            if from_ts is not None:
+                sql += " AND ts >= ?"
+                params.append(int(from_ts))
+            if to_ts is not None:
+                sql += " AND ts <= ?"
+                params.append(int(to_ts))
+            sql += " ORDER BY ts IS NULL, ts DESC, id DESC"
+            if limit is not None:
+                sql += " LIMIT ?"
+                params.append(int(limit))
+            try:
+                rows = self.con.execute(sql, params).fetchall()
+            except sqlite3.Error:
+                rows = []
+            for msg_id, ts, direction, content, attachment, status, origin in rows:
+                title = (content or "").strip()
+                if not title:
+                    title = "(tệp đính kèm)" if attachment else "(tin nhắn trống)"
+                detail = []
+                if attachment:
+                    detail.append(f"Tệp: {attachment}")
+                if status:
+                    detail.append(f"Trạng thái: {status}")
+                label = ("Tệp đính kèm" if (kind == "attachment" or
+                                           (attachment and not (content or "").strip())) else "Tin nhắn")
+                events.append({
+                    "ts": ts, "time": format_ms(ts, tz_hours), "kind": "message", "kind_label": label,
+                    "direction": direction or "", "title": title, "detail": " • ".join(detail),
+                    "source": origin or "", "id": msg_id, "attachment": attachment or "",
+                })
+        if kind in ("all", "call"):
+            for msg_id, ts, direction, call_type, duration, outcome, status, origin in self._call_rows_for(uid_s):
+                if (from_ts is not None or to_ts is not None) and ts is None:
+                    continue
+                if from_ts is not None and ts < from_ts:
+                    continue
+                if to_ts is not None and ts > to_ts:
+                    continue
+                detail = f"Thời lượng: {format_duration(duration)}"
+                if status:
+                    detail += f" • Trạng thái: {status}"
+                events.append({
+                    "ts": ts, "time": format_ms(ts, tz_hours), "kind": "call", "kind_label": "Cuộc gọi",
+                    "direction": "Gọi đi" if direction == "out" else "Gọi đến",
+                    "title": f"{call_type or 'Không rõ'} • {outcome or 'Không rõ'}",
+                    "detail": detail, "source": origin or "", "id": msg_id,
+                })
+        events.sort(key=lambda e: (e["ts"] is not None, e["ts"] or 0, e["id"] or 0), reverse=True)
+        return events if limit is None else events[:limit]
 
     # -- lịch sử cuộc gọi -------------------------------------------------------------
     def _has_calls(self) -> bool:

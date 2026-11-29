@@ -23,7 +23,7 @@ from zalo_analyzer.core.timeutil import format_ms, format_tz
 
 
 SMALL_EXPORT = 200_000     # tới ngưỡng này thì xuất qua DataFrame (giữ định dạng đầy đủ), trên nữa thì ghi theo lô
-DATASETS = ("messages", "contacts", "calls", "conversations", "logs")
+DATASETS = ("messages", "contacts", "profile", "calls", "conversations", "logs")
 
 
 def rows_in_pages(store: CaseStore, tz: float, size: int = 5000):
@@ -145,6 +145,24 @@ def export_job(rp: Reporter, p: dict) -> dict:
             headers = ["Thời gian", "Hướng", "Liên hệ", "Zalo ID", "Loại", "Thời lượng", "Kết quả", "Nguồn"]
             info = {**common, "Số cuộc gọi": len(rows)}
             out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo calls")
+        elif dataset == "profile":
+            uid = str(p.get("profile_uid") or "")
+            profile = store.contact_profile(uid, tz)
+            if profile is None:
+                raise ValueError("Không tìm thấy liên hệ cần xuất hồ sơ")
+            events = store.contact_timeline(uid, tz, limit=None)
+            headers = ["Thời gian", "Loại", "Chiều", "Nội dung", "Chi tiết", "Nguồn"]
+            rows = [(e.get("time", ""), e.get("kind_label", ""), e.get("direction", ""),
+                     e.get("title", ""), e.get("detail", ""), e.get("source", "")) for e in events]
+            info = {**common, "Liên hệ": profile.get("name") or "(chưa có tên)", "Zalo ID": uid,
+                    "Điện thoại": profile.get("phone") or "—", "Tin nhắn": profile.get("messages", 0),
+                    "Đã gửi": profile.get("sent", 0), "Đã nhận": profile.get("received", 0),
+                    "Cuộc gọi": profile.get("calls", 0), "Gọi nhỡ": profile.get("calls_missed", 0),
+                    "Tệp đính kèm": profile.get("attachments", 0),
+                    "Từ": profile.get("first") or "—", "Đến": profile.get("last") or "—"}
+            safe_uid = re.sub(r"[^\w.-]+", "_", uid).strip("_") or "contact"
+            stem = f"Zalo profile {safe_uid}"
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem=stem)
         elif dataset == "conversations":
             summary = meta.get("summary") or []
             rows = [(str(cid), name or "", count, format_ms(first, tz), format_ms(last, tz))

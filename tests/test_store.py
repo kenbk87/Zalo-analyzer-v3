@@ -182,5 +182,79 @@ class CaseStoreTests(unittest.TestCase):
         s.close()
 
 
+class ContactProfileTests(unittest.TestCase):
+    """Hồ sơ 360°: đếm đúng tin/cuộc gọi, không lặp bản ghi cuộc gọi, lọc được theo loại và ngày."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "profile.sqlite"
+        msgs = [
+            Message(sender_id=1, conversation_id=2, receiver_id=2, timestamp_ms=TS + 1_000,
+                    content="xin chào", local_path="/a/b.jpg", account_id=1),
+            Message(sender_id=2, conversation_id=2, receiver_id=1, timestamp_ms=TS + 2_000,
+                    content="trả lời", account_id=1),
+            Message(sender_id=1, conversation_id=2, receiver_id=2, timestamp_ms=TS + 3_000,
+                    content="", binnet_detail="[recommened.calltime] calltype=0; duration=90",
+                    account_id=1),
+        ]
+        result = ParseResult("android", Path("/img"), [Account(1, "Chủ máy")],
+                             {2: "Bạn A", 3: "Chỉ trong danh bạ"}, msgs, 1,
+                             phones={2: "0912 345 678", 3: "0999 000 111"})
+        write_case(self.path, result)
+        self.store = CaseStore(self.path)
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_profile_counts_and_first_last(self):
+        p = self.store.contact_profile("2", 7)
+        self.assertIsNotNone(p)
+        self.assertEqual((p["name"], p["phone"]), ("Bạn A", "0912 345 678"))
+        self.assertEqual((p["messages"], p["sent"], p["received"]), (2, 1, 1))
+        self.assertEqual((p["attachments"], p["calls"], p["calls_out"], p["calls_missed"]), (1, 1, 1, 0))
+        self.assertEqual((p["first_ts"], p["last_ts"]), (TS + 1_000, TS + 3_000))
+        self.assertIsNone(self.store.contact_profile("không có", 7))
+
+    def test_address_book_contact_without_messages_degrades_gracefully(self):
+        p = self.store.contact_profile("3", 7)
+        self.assertIsNotNone(p)
+        self.assertEqual((p["name"], p["phone"]), ("Chỉ trong danh bạ", "0999 000 111"))
+        self.assertEqual((p["messages"], p["calls"], p["attachments"]), (0, 0, 0))
+        self.assertEqual((p["first_ts"], p["last_ts"], p["first"], p["last"]), (None, None, "", ""))
+        self.assertEqual(self.store.contact_timeline("3", 7, limit=None), [])
+
+    def test_timeline_merges_messages_and_calls_once(self):
+        events = self.store.contact_timeline("2", 7, limit=None)
+        self.assertEqual(len(events), 3)
+        self.assertEqual([e["kind"] for e in events].count("call"), 1)
+        self.assertEqual([e["kind"] for e in events].count("message"), 2)
+        self.assertEqual(events[0]["kind"], "call")                  # mới nhất trước
+        self.assertEqual(events[0]["title"], "Thoại • Đã kết nối")
+        self.assertEqual(len(self.store.contact_timeline("2", 7, "message", limit=None)), 2)
+        self.assertEqual(len(self.store.contact_timeline("2", 7, "attachment", limit=None)), 1)
+        self.assertEqual(len(self.store.contact_timeline("2", 7, "call", limit=None)), 1)
+        with self.assertRaises(ValueError):
+            self.store.contact_timeline("2", 7, "không hợp lệ")
+
+    def test_timeline_date_filter_and_limit(self):
+        events = self.store.contact_timeline("2", 7, from_ts=TS + 1_500, to_ts=TS + 2_500, limit=None)
+        self.assertEqual([e["title"] for e in events], ["trả lời"])
+        self.assertEqual(len(self.store.contact_timeline("2", 7, limit=1)), 1)
+        self.assertEqual(self.store.contact_timeline("2", 7, limit=1)[0]["kind"], "call")
+
+    def test_old_case_without_calls_table_falls_back_to_binnet(self):
+        self.store.close()
+        con = sqlite3.connect(self.path)
+        con.execute("DROP TABLE calls")
+        con.commit()
+        con.close()
+        self.store = CaseStore(self.path)
+        p = self.store.contact_profile("2", 7)
+        self.assertEqual(p["calls"], 1)
+        events = self.store.contact_timeline("2", 7, limit=None)
+        self.assertEqual([e["kind"] for e in events].count("call"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -68,9 +68,14 @@ Vì vậy:
   phân trang; nhấp đúp để xem chi tiết (kèm tham số BinNet, cấu trúc TLV/hex, nút **Mở file đính kèm**); Ctrl+C sao chép dòng đã chọn.
 * Tab **Danh bạ**: mọi liên hệ đọc được (tên, Zalo ID, **số điện thoại** lấy từ danh bạ máy và các bảng hồ sơ Zalo, số tin trong
   hội thoại 1-1, số tin người đó đã gửi, tin cuối, nguồn),
-  lọc tức thì bằng ô tìm kiếm (gõ liên tục chỉ truy vấn một lần), nhấp đúp để lọc tab Tin nhắn theo đúng người đó.
+  lọc tức thì bằng ô tìm kiếm (gõ liên tục chỉ truy vấn một lần), nhấp đúp để mở **hồ sơ 360°** của người đó.
   Dữ liệu nằm trong bảng `contacts` của case DB nên mở lại kết quả cũ vẫn xem được, không phải đọc lại ảnh.
-* Tab **Lịch sử cuộc gọi** (cạnh Danh bạ): đọc các bản ghi `recommened.calltime` / `recommened.misscall` /
+* Tab **Hồ sơ liên hệ 360°** (ngay sau Danh bạ): định danh (tên, Zalo ID, điện thoại, nguồn), các chỉ số
+  (tin nhắn/gửi/nhận, cuộc gọi/gọi nhỡ, tệp đính kèm, mốc đầu–cuối) và **dòng thời gian hợp nhất** tin nhắn + cuộc gọi,
+  mới nhất trước. Lọc theo loại (tất cả/tin nhắn/cuộc gọi/tệp đính kèm) và khoảng ngày `YYYY-MM-DD`; nhấp đúp một sự kiện
+  để xem chi tiết hoặc mở tệp đính kèm; nút **Mở trong Tin nhắn** và **Xuất hồ sơ**. Bản ghi cuộc gọi không bị tính
+  hai lần; case DB cũ vẫn lấy cuộc gọi từ BinNet. Giao diện hiển thị tối đa 5.000 sự kiện mới nhất, bản xuất lấy đủ.
+* Tab **Lịch sử cuộc gọi** (sau Hồ sơ liên hệ): đọc các bản ghi `recommened.calltime` / `recommened.misscall` /
   `recommened.groupcall` trong BinNet — thời gian, gọi đi/đến, người liên hệ, Zalo ID, thoại/video, thời lượng,
   đã kết nối/nhỡ, nguồn phục hồi. Lọc theo tên/ID/loại/kết quả, nhấp đúp để mở tab Tin nhắn của hội thoại đó.
   Case DB mới lưu sẵn bảng `calls`; case DB cũ vẫn đọc trực tiếp từ BinNet, không cần phân tích lại.
@@ -106,10 +111,10 @@ Cột `LocalPath` của tin nhắn là đường dẫn trên thiết bị. Công
 * Hộp thoại chi tiết có nút **Mở file đính kèm**: thư mục thật mở thẳng; ảnh nén thì trích xuất đúng tệp đó vào `~/.zalo_analyzer/cache` rồi mở.
   Chỉ ảnh/video/âm thanh/PDF/văn bản được mở trực tiếp; tệp loại khác (exe, bat, js, html, apk, lnk...) **không bao giờ được mở**, chỉ hiện thư mục chứa tệp
   (tệp lấy từ thiết bị không tin cậy).
-* **Xuất dữ liệu theo tab đang xem**: tab Tin nhắn xuất bảng tin nhắn; Danh bạ xuất liên hệ; Lịch sử cuộc gọi xuất
-  cuộc gọi; Tổng quan xuất danh sách hội thoại; Nhật ký xuất đúng các dòng đang hiển thị. Tên tệp tương ứng là
-  `Zalo messages`, `Zalo contacts`, `Zalo calls`, `Zalo conversations`, `Zalo audit_log`. Chỉ tab Tin nhắn mới có tùy chọn
-  kèm tệp đính kèm.
+* **Xuất dữ liệu theo tab đang xem**: tab Tin nhắn xuất bảng tin nhắn; Danh bạ xuất liên hệ; Hồ sơ liên hệ xuất
+  dòng thời gian của liên hệ đang mở; Lịch sử cuộc gọi xuất cuộc gọi; Tổng quan xuất danh sách hội thoại; Nhật ký xuất
+  đúng các dòng đang hiển thị. Tên tệp tương ứng là `Zalo messages`, `Zalo contacts`, `Zalo profile <Zalo ID>`,
+  `Zalo calls`, `Zalo conversations`, `Zalo audit_log`. Chỉ tab Tin nhắn mới có tùy chọn kèm tệp đính kèm.
 * Xuất Excel kèm đính kèm: ô *File đính kèm* là **liên kết tương đối** tới `Attachments/<nhãn>/<tệp>` trong thư mục xuất.
 * Tham số kỹ thuật của BinNet không còn là cột của bảng; xem trong hộp thoại chi tiết.
 
