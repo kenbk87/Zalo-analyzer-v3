@@ -34,6 +34,9 @@ LOW_RAM_MB = 1200           # dưới mức này thì hỏi lại trước khi p
 CONTACT_COLUMNS = ("Tên", "Zalo ID", "Điện thoại", "Tin nhắn", "Đã gửi", "Tin cuối", "Nguồn")
 CONTACT_LIMIT = 5000        # hiển thị tối đa ngần này liên hệ; gõ ô tìm kiếm để lọc tiếp
 CONTACT_SEARCH_DELAY = 250 # ms: gõ liên tục thì chỉ truy vấn một lần
+CALL_COLUMNS = ("Thời gian", "Hướng", "Liên hệ", "Zalo ID", "Loại", "Thời lượng", "Kết quả", "Nguồn")
+CALL_LIMIT = 5000           # hiển thị tối đa ngần này cuộc gọi; gõ ô tìm kiếm để lọc tiếp
+CALL_SEARCH_DELAY = 250     # ms
 
 
 class MainView(ttk.Frame):
@@ -49,6 +52,7 @@ class MainView(ttk.Frame):
         self._overview_pos, self._overview_tz = 0, 7.0
         self._overview_after: str | None = None
         self._contact_after: str | None = None      # hẹn giờ lọc danh bạ (gõ liên tục không truy vấn liên tục)
+        self._call_after: str | None = None         # hẹn giờ lọc lịch sử cuộc gọi
         # Style 'Switch' chỉ có trong theme Forest; thiếu theme thì dùng Checkbutton thường
         self._switch = {"style": "Switch"} if "forest-dark" in self.style.theme_names() else {}
 
@@ -245,6 +249,37 @@ class MainView(ttk.Frame):
         csb.grid(row=0, column=1, sticky="ns")
         self.contact_tree.bind("<Double-1>", self._on_contact_pick)
         self.notebook.add(contacts_tab, text="  Danh bạ  ")
+
+        # -- Lịch sử cuộc gọi: đọc bảng calls (hoặc quét BinNet của case DB cũ)
+        calls_tab = ttk.Frame(self.notebook, padding=8)
+        calls_tab.columnconfigure(0, weight=1)
+        calls_tab.rowconfigure(1, weight=1)
+        call_bar = ttk.Frame(calls_tab)
+        call_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(call_bar, text="Tìm cuộc gọi:", style="Muted.TLabel").pack(side="left")
+        self.call_var = tk.StringVar(value="")
+        call_entry = ttk.Entry(call_bar, textvariable=self.call_var, width=32)
+        call_entry.pack(side="left", padx=(6, 8))
+        call_entry.bind("<Return>", lambda _e: self._load_calls())
+        self.call_var.trace_add("write", self._on_call_search)
+        ttk.Button(call_bar, text="Xóa lọc", width=8, command=lambda: self.call_var.set("")).pack(side="left")
+        self.call_count_var = tk.StringVar(value="")
+        ttk.Label(call_bar, textvariable=self.call_count_var, style="Muted.TLabel").pack(side="right")
+        call_wrap = ttk.Frame(calls_tab)
+        call_wrap.grid(row=1, column=0, sticky="nsew")
+        call_wrap.columnconfigure(0, weight=1)
+        call_wrap.rowconfigure(0, weight=1)
+        self.call_tree = ttk.Treeview(call_wrap, columns=CALL_COLUMNS, show="headings", selectmode="browse")
+        for col, width, anchor in zip(CALL_COLUMNS, (165, 90, 240, 120, 105, 95, 105, 180),
+                                      ("w", "w", "w", "e", "w", "e", "w", "w")):
+            self.call_tree.heading(col, text=col)
+            self.call_tree.column(col, width=width, anchor=anchor, stretch=col == "Liên hệ")
+        call_sb = ttk.Scrollbar(call_wrap, orient="vertical", command=self.call_tree.yview)
+        self.call_tree.configure(yscrollcommand=call_sb.set)
+        self.call_tree.grid(row=0, column=0, sticky="nsew")
+        call_sb.grid(row=0, column=1, sticky="ns")
+        self.call_tree.bind("<Double-1>", self._on_call_pick)
+        self.notebook.add(calls_tab, text="  Lịch sử cuộc gọi  ")
 
         # -- Tổng quan
         ov = ttk.Frame(self.notebook, padding=10)
@@ -575,6 +610,8 @@ class MainView(ttk.Frame):
         self.sidebar.load(meta.get("summary", []), meta.get("message_count", 0))
         self.contact_var.set("")            # mở vụ việc mới: bỏ từ khóa lọc danh bạ của vụ trước
         self._load_contacts()
+        self.call_var.set("")
+        self._load_calls()
         v = self.info_vars
         v["Nền tảng"].set(meta.get("platform", "—"))
         v["ID chủ tài khoản"].set(", ".join(str(a["id"]) for a in meta.get("accounts", [])) or "—")
@@ -636,6 +673,8 @@ class MainView(ttk.Frame):
         self._render_overview_times()
         if getattr(self, "contact_tree", None) is not None and self._last_meta:
             self._load_contacts()            # định dạng lại "Tin cuối" theo múi giờ mới
+        if getattr(self, "call_tree", None) is not None and self._last_meta:
+            self._load_calls()               # định dạng lại thời gian cuộc gọi
         self._update_stat()
 
     def _update_stat(self) -> None:
@@ -691,6 +730,43 @@ class MainView(ttk.Frame):
         self.table.apply_filter(str(values[1]), "conversation_id", exact=True)
         self.notebook.select(0)
 
+    # ---- lịch sử cuộc gọi (bảng calls hoặc BinNet của case DB cũ)
+    def _on_call_search(self, *_args) -> None:
+        if self._call_after is not None:
+            self.after_cancel(self._call_after)
+        self._call_after = self.after(CALL_SEARCH_DELAY, self._load_calls)
+
+    def _load_calls(self) -> None:
+        if self._call_after is not None:
+            self.after_cancel(self._call_after)
+            self._call_after = None
+        tree = self.call_tree
+        tree.delete(*tree.get_children())
+        store = getattr(self.table, "store", None)
+        if store is None:
+            self.call_count_var.set("Chưa có dữ liệu")
+            return
+        rows = store.calls(self.controller.tz_hours, self.call_var.get(), CALL_LIMIT)
+        for row in rows:
+            tree.insert("", "end", iid=row[0], values=row[1:])
+        total = store.call_count()
+        if total == 0:
+            self.call_count_var.set("Chưa có cuộc gọi")
+        elif len(rows) < total:
+            self.call_count_var.set(f"{len(rows):,}/{total:,} cuộc gọi (gõ ô tìm để lọc)")
+        else:
+            self.call_count_var.set(f"{len(rows):,} cuộc gọi")
+
+    def _on_call_pick(self, _event=None) -> None:
+        """Nhấp đúp một cuộc gọi: mở tab Tin nhắn, lọc đúng hội thoại của cuộc gọi đó."""
+        sel = self.call_tree.selection()
+        if not sel:
+            return
+        values = self.call_tree.item(sel[0], "values")
+        if len(values) < 4 or not values[3]:
+            return
+        self.table.apply_filter(str(values[3]), "conversation_id", exact=True)
+        self.notebook.select(0)
     # ---- chi tiết dòng và mở tệp đính kèm
     def _show_detail(self, row: dict, row_id: int) -> None:
         has_file = self.table.store is not None and self.table.store.attachment_ref(row_id) is not None

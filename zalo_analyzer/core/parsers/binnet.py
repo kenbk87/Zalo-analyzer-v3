@@ -29,7 +29,8 @@ _TEXT_RUN = re.compile(rb"(?:[\x20-\x7e]|[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80
 _BAD_CATEGORIES = {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
 
 # Nhãn tiếng Việt cho các loại bản ghi đã biết (bổ sung dần khi gặp mẫu mới)
-KNOWN_TYPES = {"recommened.calltime": "Cuộc gọi"}
+KNOWN_TYPES = {"recommened.calltime": "Cuộc gọi", "recommened.misscall": "Cuộc gọi nhỡ",
+               "recommened.groupcall": "Cuộc gọi nhóm"}
 
 
 class BinNetError(ValueError):

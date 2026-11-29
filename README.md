@@ -70,6 +70,10 @@ Vì vậy:
   hội thoại 1-1, số tin người đó đã gửi, tin cuối, nguồn),
   lọc tức thì bằng ô tìm kiếm (gõ liên tục chỉ truy vấn một lần), nhấp đúp để lọc tab Tin nhắn theo đúng người đó.
   Dữ liệu nằm trong bảng `contacts` của case DB nên mở lại kết quả cũ vẫn xem được, không phải đọc lại ảnh.
+* Tab **Lịch sử cuộc gọi** (cạnh Danh bạ): đọc các bản ghi `recommened.calltime` / `recommened.misscall` /
+  `recommened.groupcall` trong BinNet — thời gian, gọi đi/đến, người liên hệ, Zalo ID, thoại/video, thời lượng,
+  đã kết nối/nhỡ, nguồn phục hồi. Lọc theo tên/ID/loại/kết quả, nhấp đúp để mở tab Tin nhắn của hội thoại đó.
+  Case DB mới lưu sẵn bảng `calls`; case DB cũ vẫn đọc trực tiếp từ BinNet, không cần phân tích lại.
   Số điện thoại được dò **theo schema thực tế** thay vì vài bảng cố định: cột có tên `phone/mobile/msisdn/sdt/dienthoai/tel/cellphone...`,
   giá trị trông như số điện thoại trong bảng danh bạ (`contact/friend/buddy/profile/user/phone...`), số lồng trong JSON của cột
   metadata, tệp `.bin` danh bạ (kể cả tệp bọc `{"data": [...]}` và số nằm trong dict con), và **CSDL danh bạ phụ** như

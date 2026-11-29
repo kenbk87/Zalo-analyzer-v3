@@ -25,6 +25,9 @@ from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
 from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
 from zalo_analyzer.core.services.attachments import direction_ids, resolve_attachment
+from zalo_analyzer.core.services.calls import (
+    call_type_label, format_duration, outcome_label, parse_call,
+)
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.services.dataframe import format_times, time_label
 
@@ -49,7 +52,11 @@ CREATE TABLE messages (
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, phone TEXT, messages INTEGER, sent INTEGER,
                        last_ts INTEGER, source TEXT);
+CREATE TABLE calls (msg_id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, peer_id TEXT, peer_name TEXT,
+                    call_type TEXT, duration INTEGER, outcome TEXT, reason INTEGER, status TEXT, origin TEXT,
+                    conversation_id TEXT, peer_name_l TEXT, call_type_l TEXT, outcome_l TEXT);
 CREATE INDEX idx_contact_name ON contacts(name);
+CREATE INDEX idx_calls_ts ON calls(ts);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
 # Bảng tạm trên đĩa: nhận tin nhắn ngay khi phân tích, chưa cần tên hiển thị/đính kèm (chỉ biết sau khi xong).
@@ -152,6 +159,7 @@ class CaseWriter:
         att_total = att_found = 0
         first_ts = last_ts = None
         by_status: dict[str, int] = {}
+        call_total = call_out = call_missed = 0
         conv: dict[tuple, list] = {}         # (conversation_id, tên) -> [số tin, ts đầu, ts cuối]
         cur = con.execute("SELECT ts, account_id, status, note, sender_id, receiver_id, conversation_id, content,"
                           " local_path, binnet, binnet_detail, binnet_raw, metadata, origin, source"
@@ -163,7 +171,7 @@ class CaseWriter:
             chunk = cur.fetchmany(BATCH)
             if not chunk:
                 break
-            batch = []
+            batch, call_batch = [], []
             for (ts, account_id, status, note, sender_id, receiver_id, conversation_id, content, local_path,
                  binnet, binnet_detail, binnet_raw, metadata, origin, source) in chunk:
                 written += 1
@@ -175,6 +183,20 @@ class CaseWriter:
                     if value and not flags[key]:
                         flags[key] = True
                 direction = direction_ids(sender_id, account_id)
+                call = parse_call(binnet_detail, binnet_raw)
+                if call is not None:
+                    outgoing = account_id is not None and sender_id == account_id
+                    peer_id = conversation_id
+                    if peer_id is None:
+                        peer_id = receiver_id if outgoing else sender_id
+                    call_total += 1
+                    call_out += outgoing
+                    call_missed += call.kind == "missed"
+                    peer_name = cn or sn or rn
+                    kind_label, result_label = call_type_label(call), outcome_label(call)
+                    call_batch.append((written, ts, "out" if outgoing else "in", sid(peer_id), peer_name,
+                                       kind_label, call.duration, result_label, call.reason, status, origin,
+                                       sid(conversation_id), peer_name.lower(), kind_label.lower(), result_label.lower()))
                 attachment, ref = resolve_attachment(local_path, files, have_sources)
                 if direction:
                     flags["direction"] = True
@@ -218,6 +240,8 @@ class CaseWriter:
                               binnet_raw, metadata, origin, source,
                               sn.lower(), rn.lower(), cn.lower(), content.lower()))
             con.executemany(_INSERT, batch)
+            if call_batch:
+                con.executemany("INSERT OR REPLACE INTO calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", call_batch)
             # 80 % cho phần ghi/sắp xếp, 20 % còn lại dành cho bước tạo chỉ mục (nặng nhưng có mốc rõ ràng)
             reporter.emit(round(min(written, total) / max(total, 1) * 80, 2))
             now = time.monotonic()
@@ -250,6 +274,7 @@ class CaseWriter:
             "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
             "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
             "contacts_total": len(contact_rows),
+            "call_total": call_total, "call_outgoing": call_out, "call_missed": call_missed,
             "message_count": total, "recovered_total": sum(by_status.values()),
             "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
             "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
@@ -301,6 +326,7 @@ class CaseStore:
         self.path = Path(path)
         self.con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
         self._meta: dict | None = None
+        self._has_calls_table: bool | None = None
 
     def close(self) -> None:
         self.con.close()
@@ -420,6 +446,89 @@ class CaseStore:
             return int(self.con.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
         except sqlite3.Error:
             return 0
+
+    # -- lịch sử cuộc gọi -------------------------------------------------------------
+    def _has_calls(self) -> bool:
+        if self._has_calls_table is None:
+            try:
+                self._has_calls_table = self.con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calls'").fetchone() is not None
+            except sqlite3.Error:
+                self._has_calls_table = False
+        return self._has_calls_table
+
+    def call_count(self) -> int:
+        """Số cuộc gọi. Case DB cũ chưa có bảng calls vẫn đếm được từ cột BinNet - tham số."""
+        if self._has_calls():
+            try:
+                return int(self.con.execute("SELECT COUNT(*) FROM calls").fetchone()[0])
+            except sqlite3.Error:
+                return 0
+        try:
+            return int(self.con.execute(
+                "SELECT COUNT(*) FROM messages WHERE binnet_detail LIKE '%recommened.calltime%'"
+                " OR binnet_detail LIKE '%recommened.misscall%'"
+                " OR binnet_detail LIKE '%recommened.groupcall%'").fetchone()[0])
+        except sqlite3.Error:
+            return 0
+
+    def calls(self, tz_hours: float = 0.0, text: str = "", limit: int = 5000) -> list[tuple[str, ...]]:
+        """[(msg_id, thời gian, hướng, tên, Zalo ID, loại, thời lượng, kết quả, nguồn)] - mới nhất trước.
+
+        Case DB cũ (chưa có bảng calls) được đọc trực tiếp từ messages để không phải phân tích lại ảnh.
+        """
+        needle = text.strip().lower()
+        if self._has_calls():
+            sql = ("SELECT msg_id, ts, direction, peer_name, peer_id, call_type, duration, outcome, status, origin"
+                   " FROM calls")
+            params: list = []
+            if needle:
+                sql += (" WHERE COALESCE(peer_name_l, '') LIKE ? OR COALESCE(peer_id, '') LIKE ?"
+                        " OR COALESCE(call_type_l, '') LIKE ? OR COALESCE(outcome_l, '') LIKE ?")
+                params += [f"%{needle}%"] * 4
+            sql += " ORDER BY ts IS NULL, ts DESC, msg_id DESC LIMIT ?"
+            params.append(int(limit))
+            try:
+                rows = self.con.execute(sql, params).fetchall()
+            except sqlite3.Error:
+                return []
+            raw = [(r[0], r[1], "Gọi đi" if r[2] == "out" else "Gọi đến", r[3] or "", r[4] or "",
+                    r[5] or "", r[6], r[7] or "", r[9] or ("Phục hồi: " + r[8] if r[8] else "DB"))
+                   for r in rows]
+        else:
+            raw = self._calls_from_messages(needle, int(limit))
+        if not raw:
+            return []
+        times = format_times(np.array([np.nan if r[1] is None else r[1] for r in raw], dtype="float64"), tz_hours)
+        return [(str(r[0]), t, r[2], r[3], r[4], r[5], format_duration(r[6]), r[7], r[8])
+                for r, t in zip(raw, times)]
+
+    def _calls_from_messages(self, needle: str, limit: int) -> list[tuple]:
+        """Dự phòng cho case DB tạo trước khi có bảng calls: đọc thẳng binnet_detail của messages."""
+        try:
+            rows = self.con.execute(
+                "SELECT id, ts, sender_id, conversation_id, sender_name, conversation_name, binnet_detail, status, origin"
+                " FROM messages WHERE binnet_detail LIKE '%recommened.calltime%'"
+                " OR binnet_detail LIKE '%recommened.misscall%'"
+                " OR binnet_detail LIKE '%recommened.groupcall%'"
+                " ORDER BY ts IS NULL, ts DESC, id DESC").fetchall()
+        except sqlite3.Error:
+            return []
+        accounts = {str(a.get("id")) for a in self.meta().get("accounts", []) if isinstance(a, dict)}
+        out = []
+        for msg_id, ts, sender_id, conversation_id, sender_name, conversation_name, detail, status, origin in rows:
+            call = parse_call(detail)
+            if call is None:
+                continue
+            outgoing = str(sender_id) in accounts
+            peer_id = conversation_id if conversation_id is not None else sender_id
+            row = (str(msg_id), ts, "Gọi đi" if outgoing else "Gọi đến", conversation_name or sender_name or "",
+                   "" if peer_id is None else str(peer_id), call_type_label(call), call.duration, outcome_label(call),
+                   origin or ("Phục hồi: " + status if status else "DB"))
+            if needle and not any(needle in str(value).lower() for value in row[2:9]):
+                continue
+            out.append(row)
+        return out[:limit]
 
     def page(self, q: Query, offset: int, limit: int, tz_hours: float) -> list[tuple[int, tuple[str, ...]]]:
         where, params = self._where(q, tz_hours)
