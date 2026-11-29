@@ -102,7 +102,7 @@ def _extract_zip(archive: Path, target: str, rp: Reporter) -> None:
     with zipfile.ZipFile(archive) as zf:
         names = zf.namelist()
         for i, name in enumerate(names, 1):
-            rp.progress(round(i / max(len(names), 1) * 100, 2))
+            rp.emit(round(i / max(len(names), 1) * 100, 2))
             try:
                 zf.extract(name, target)  # zipfile tự loại '..' và đường dẫn tuyệt đối
             except Exception as exc:
@@ -116,7 +116,7 @@ def _extract_tar(archive: Path, target: str, rp: Reporter) -> None:
     with tarfile.open(archive) as tf:
         members = tf.getmembers()
         for i, m in enumerate(members, 1):
-            rp.progress(round(i / max(len(members), 1) * 100, 2))
+            rp.emit(round(i / max(len(members), 1) * 100, 2))
             try:
                 name = m.name.lstrip("/")
                 if os.name == "nt":

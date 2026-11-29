@@ -92,8 +92,10 @@ class ArchiveReader:
                     self._write(opener, dest, rel[strip:])
             pct = int(frac * 100)
             if pct != last:
-                reporter.progress(pct)
+                reporter.emit(pct)
                 last = pct
+            if stats.entries % 20_000 == 0:      # ảnh lớn: cập nhật trạng thái để biết vẫn đang quét
+                reporter.status(f"Đang quét ảnh: {stats.entries:,} mục")
         return stats
 
     @staticmethod

@@ -69,17 +69,22 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
     try:
         svc = AnalysisService(rp, audit)
         if source.is_dir():
-            result = svc.run(source, recover, sink=writer.add)
+            with rp.stage("Đọc dữ liệu Zalo", 0, 72):
+                result = svc.run(source, recover, sink=writer.add)
         elif p.get("full_extract"):
-            folder = extract_archive(source, p["work_dir"], rp)
+            with rp.stage("Giải nén ảnh", 0, 35):
+                folder = extract_archive(source, p["work_dir"], rp)
             extracted = str(folder)
             audit.add("extract", {"archive": str(source), "to": extracted})
-            result = svc.run(folder, recover, sink=writer.add)
+            with rp.stage("Đọc dữ liệu Zalo", 35, 72):
+                result = svc.run(folder, recover, sink=writer.add)
         else:
-            result, folder = svc.run_archive(source, p["work_dir"], recover, sink=writer.add)
+            with rp.stage("Đọc dữ liệu Zalo trong ảnh", 0, 72):
+                result, folder = svc.run_archive(source, p["work_dir"], recover, sink=writer.add)
             extracted = str(folder)
         rp.log("Đang sắp xếp tin nhắn theo thời gian và tạo chỉ mục tra cứu...")
-        writer.finish(result)
+        with rp.stage("Sắp xếp tin nhắn và tạo chỉ mục tra cứu", 72, 100):
+            writer.finish(result)
     finally:
         if hasher:
             hasher.join()
@@ -91,6 +96,7 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
         audit.add("evidence_hash", {"file": str(source), "sha256": sha})
         rp.log(f"SHA-256 file ảnh: {sha}")
     audit.add("case_db", str(case))
+    rp.status("Lưu thông tin vụ việc")
     update_meta(case, {"sha256": sha, "audit": audit.entries, "extracted_dir": extracted})
     return {"case_path": str(case)}
 

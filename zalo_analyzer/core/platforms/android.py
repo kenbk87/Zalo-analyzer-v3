@@ -5,14 +5,14 @@ import json
 from pathlib import Path
 
 from zalo_analyzer.config.constants import (
-    ANDROID_CONTACT_BIN_FILES, ANDROID_DATABASES_DIR, ANDROID_MAIN_DB_NAME, ANDROID_MEDIA_SUFFIX,
+    ANDROID_CONTACT_BIN_FILES, ANDROID_DATABASES_DIR, ANDROID_MAIN_DB_NAME, ANDROID_MEDIA_ROOTS, SQLITE_SUFFIXES,
 )
-from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
+from zalo_analyzer.core.db.sqlite_reader import SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    convert_rows, emit_messages, load_table, read_conversation_dbs, recovered_messages, relative_source, resolve_receiver,
-    safe_query, to_int, to_text, ts_to_ms,
+    conversation_id_from_filename, convert_rows, emit_messages, load_table, read_conversation_dbs,
+    recovered_messages, relative_source, resolve_receiver, safe_query, to_int, to_text, ts_to_ms,
 )
 
 
@@ -20,6 +20,9 @@ class AndroidParser(ZaloParser):
     """Hai biến thể schema:
     * per_conversation_db: databases/<owner_id>/*.db, mỗi hội thoại một DB (ChatContent)
     * single_db: tin nhắn nằm trong bảng chat_content của DB 'zalo' (bản Zalo cũ)
+
+    Ảnh có thể có cả hai (một số bản Zalo ghi chat_content vào DB chính trong lúc vẫn tạo DB hội thoại),
+    nên chỉ khi DB hội thoại không cho tin nhắn nào mới đọc tiếp DB chính - tránh nhân đôi dữ liệu.
     """
     platform = "android"
 
@@ -30,25 +33,35 @@ class AndroidParser(ZaloParser):
         main_db = self._find_main_db()
         bin_files = [p for name in ANDROID_CONTACT_BIN_FILES
                      for p in self.index.files_named(name, under=self.base_dir)]
-        result.contacts = self._load_contacts(main_db, bin_files)
-        rp.log(f"Danh bạ: {len(result.contacts)} mục")
+        with rp.stage("Đọc danh bạ Zalo", 0, 10):
+            result.contacts, result.group_ids = self._load_contacts(main_db, bin_files)
+        rp.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)"
+               + (f", {len(bin_files)} tệp .bin" if bin_files else ""))
 
         account_dirs = self._find_account_dirs()
-        rp.log(f"Có {len(account_dirs)} tài khoản Zalo (thư mục databases/<id>)")
-        if account_dirs:
-            self._parse_per_conversation(result, account_dirs)
-        else:
-            rp.log("Không có thư mục tài khoản, đọc tin nhắn từ bảng chat_content của DB 'zalo'")
-            self._parse_single_db(result, main_db)
+        loose = self._loose_conversation_dbs(main_db)     # DB rời vẫn đọc dù có hay không thư mục tài khoản
+        with rp.stage("Đọc tin nhắn Zalo", 10, 92):
+            if account_dirs:
+                rp.log(f"Có {len(account_dirs)} tài khoản Zalo (thư mục databases/<id>)")
+            if loose:
+                rp.log(f"Đọc thêm {len(loose)} DB hội thoại rời trong thư mục databases")
+            self._parse_per_conversation(result, account_dirs, loose)
+            if result.message_count == 0:
+                rp.log("Đọc tin nhắn từ bảng chat_content của DB 'zalo'")
+                if not self._parse_single_db(result, main_db) and not (account_dirs or loose):
+                    raise ParserError("DB 'zalo' không có bảng chat_content và cũng không có DB hội thoại")
 
-        media = self.index.dirs_ending(ANDROID_MEDIA_SUFFIX, contains="media")
-        if media:
-            result.attachments.append(AttachmentSource("Pictures/Zalo", media[0]))
+        with rp.stage("Tìm thư mục tệp đính kèm", 92, 100):
+            for label, path in self._media_dirs():
+                result.attachments.append(AttachmentSource(label, path))
+                rp.log(f"Thư mục tệp đính kèm: {label} -> {path}")
         return result
 
     # -- tìm file ------------------------------------------------------------
     def _find_main_db(self) -> Path:
-        candidates = [p for p in self.index.files_named(ANDROID_MAIN_DB_NAME, under=self.base_dir)
+        # Một số bản ROM/bản sao lưu đổi tên thành zalo.db hoặc zalo.sqlite
+        names = [ANDROID_MAIN_DB_NAME] + [ANDROID_MAIN_DB_NAME + s for s in SQLITE_SUFFIXES]
+        candidates = [p for name in names for p in self.index.files_named(name, under=self.base_dir)
                       if is_sqlite_file(p)]
         candidates.sort(key=lambda p: p.parent.name != ANDROID_DATABASES_DIR)  # ưu tiên thư mục databases
         if not candidates:
@@ -61,9 +74,44 @@ class AndroidParser(ZaloParser):
             dirs.extend(d for d in self.index.child_dirs(databases) if d.name.isdigit())
         return sorted(set(dirs))
 
+    def _loose_conversation_dbs(self, main_db: Path) -> list[tuple[int | None, Path]]:
+        """DB hội thoại nằm NGAY trong thư mục databases (không theo thư mục tài khoản).
+
+        Chỉ nhận tệp có tên là số hội thoại (123.db, group_123.db) để không thử đọc mọi DB hệ thống.
+        """
+        out: list[tuple[int | None, Path]] = []
+        for databases in self.index.dirs_ending(f"com.zing.zalo/{ANDROID_DATABASES_DIR}", under=self.base_dir):
+            for suffix in SQLITE_SUFFIXES:
+                for path in self.index.files_ending(suffix, under=databases):
+                    if path.parent != databases or path == main_db:
+                        continue
+                    if conversation_id_from_filename(path) is None or not is_sqlite_file(path):
+                        continue
+                    out.append((None, path))
+        return sorted(set(out), key=lambda job: str(job[1]).lower())
+
+    def _media_dirs(self) -> list[tuple[str, Path]]:
+        """Mọi thư mục ảnh/tệp đính kèm của Zalo trong ảnh (Pictures/Zalo, Zalo/Pictures, files...)."""
+        out: list[tuple[str, Path]] = []
+        seen: set[str] = set()
+        labels: set[str] = set()
+        for label, suffix in ANDROID_MEDIA_ROOTS:
+            for path in self.index.dirs_ending(suffix):
+                key = str(path).lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                name, n = label, 2
+                while name.lower() in labels:
+                    name, n = f"{label} ({n})", n + 1
+                labels.add(name.lower())
+                out.append((name, path))
+        return out
+
     # -- danh bạ -------------------------------------------------------------
-    def _load_contacts(self, main_db: Path, bin_files: list[Path]) -> dict[int, str]:
+    def _load_contacts(self, main_db: Path, bin_files: list[Path]) -> tuple[dict[int, str], set[int]]:
         contacts: dict[int, str] = {}
+        groups: set[int] = set()
 
         def add(uid, name) -> None:
             uid = to_int(uid)
@@ -94,32 +142,39 @@ class AndroidParser(ZaloParser):
             for label, sql in sources:
                 for uid, name in safe_query(db, sql, self.reporter, label):
                     add(uid, name)
-        return contacts
+            for (gid,) in safe_query(db, "SELECT id FROM group_info_v6", self.reporter, "nhóm"):
+                gid = to_int(gid)
+                if gid:
+                    groups.add(gid)
+        return contacts, groups
 
     # -- biến thể 1: mỗi hội thoại một DB ----------------------------------
-    def _parse_per_conversation(self, result: ParseResult, account_dirs: list[Path]) -> None:
-        jobs: list[tuple[int, Path]] = []
+    def _parse_per_conversation(self, result: ParseResult, account_dirs: list[Path],
+                                extra_jobs: list[tuple[int | None, Path]] | None = None) -> None:
+        jobs: list[tuple[int | None, Path]] = list(extra_jobs or [])
         for acct_dir in account_dirs:
             owner = int(acct_dir.name)
             result.accounts.append(Account(owner, result.name_of(owner), acct_dir))
-            jobs += [(owner, p) for p in self.index.files_ending(".db", under=acct_dir) if is_sqlite_file(p)]
-
+            for suffix in SQLITE_SUFFIXES:
+                jobs += [(owner, p) for p in self.index.files_ending(suffix, under=acct_dir) if is_sqlite_file(p)]
+        if not jobs:
+            return
         msgs, result.conversation_count = read_conversation_dbs(jobs, self.base_dir, self.reporter, self.recover,
                                                                sink=self.sink)
         emit_messages(result, msgs, self.sink)
 
     # -- biến thể 2: một DB duy nhất ---------------------------------------
-    def _parse_single_db(self, result: ParseResult, main_db: Path) -> None:
+    def _parse_single_db(self, result: ParseResult, main_db: Path) -> bool:
         rp = self.reporter
         with SQLiteSource(main_db) as db:
             if not db.has_table("chat_content"):
-                raise ParserError("DB 'zalo' không có bảng chat_content và cũng không có DB hội thoại")
+                return False
             owner_rows = db.query("SELECT currentUserUid FROM chat_content WHERE currentUserUid IS NOT NULL LIMIT 1")
             owner = to_int(owner_rows[0][0]) if owner_rows else None
             cols = ["senderUid", "message", "ownerId", "timestamp", "localpath"]
             table = load_table(db, "chat_content", cols)
 
-        if owner is not None:
+        if owner is not None and all(a.id != owner for a in result.accounts):
             result.accounts.append(Account(owner, result.name_of(owner), main_db.parent))
         src = relative_source(main_db, self.base_dir)
 
@@ -141,4 +196,5 @@ class AndroidParser(ZaloParser):
         msgs.extend(recovered)
         emit_messages(result, msgs, self.sink)
         result.conversation_count = len({m.conversation_id for m in msgs})
-        rp.progress(100)
+        rp.emit(100)
+        return True

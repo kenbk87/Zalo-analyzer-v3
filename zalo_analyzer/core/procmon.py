@@ -89,10 +89,16 @@ def sample(pid: int) -> tuple[float, float] | None:
     return None
 
 
-class UsageMeter:
-    '''Đổi số đo luỹ kế thành % CPU trong khoảng giữa hai lần đọc (100 % = một nhân bận hết).'''
+# Số nhân logic của máy: 100 % nghĩa là dùng HẾT toàn bộ CPU của máy (giống Task Manager), nên một
+# tiến trình chạy một nhân trên máy 8 nhân chỉ hiện ~12,5 % và chỉ số không bao giờ vượt 100 %.
+LOGICAL_CPUS = max(1, os.cpu_count() or 1)
 
-    def __init__(self) -> None:
+
+class UsageMeter:
+    '''Đổi số đo luỹ kế thành % CPU trong khoảng giữa hai lần đọc (100 % = toàn bộ máy).'''
+
+    def __init__(self, cpus: int | None = None) -> None:
+        self.cpus = max(1, int(cpus or LOGICAL_CPUS))
         self._last: dict[int, tuple[float, float]] = {}    # pid -> (lúc đọc, giây CPU)
 
     def read(self, pid: int | None) -> dict | None:
@@ -110,7 +116,9 @@ class UsageMeter:
         self._last[int(pid)] = (now, raw[0])
         pct = 0.0
         if prev is not None and now - prev[0] > 0.05:
-            pct = max(0.0, (raw[0] - prev[1]) / (now - prev[0]) * 100.0)
+            # giây CPU / giây thực tế = số nhân đang bận; chia cho số nhân của máy -> % toàn máy
+            busy = (raw[0] - prev[1]) / (now - prev[0])
+            pct = min(100.0, max(0.0, busy * 100.0 / self.cpus))
         return {'cpu_pct': pct, 'rss_mb': raw[1] / (1024 * 1024)}
 
 

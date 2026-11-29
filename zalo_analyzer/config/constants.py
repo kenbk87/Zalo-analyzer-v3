@@ -23,8 +23,27 @@ THEME_DIRS = (PROJECT_ROOT / "themes", PROJECT_ROOT)
 # --------------------------------------------------------------------------- #
 ANDROID_ZALO_SUFFIXES = ("data/data/com.zing.zalo", "data/user/0/com.zing.zalo")
 ANDROID_DATABASES_DIR = "databases"
-ANDROID_MEDIA_SUFFIX = "pictures/zalo"
 ANDROID_MAIN_DB_NAME = "zalo"
+# Mọi thư mục có thể chứa ảnh/tệp đính kèm của Zalo: (nhãn trong thư mục xuất, đuôi đường dẫn chữ thường).
+# KHÔNG chỉ có Pictures/Zalo: bản Zalo cũ để ảnh ở /sdcard/Pictures/Zalo, bản mới ở
+# /sdcard/Android/media/com.zing.zalo/Pictures/Zalo, một số bản dùng /sdcard/Zalo/Pictures, còn ảnh trong
+# chat thì nằm trong thư mục files của ứng dụng. Thứ tự quan trọng: cụ thể trước, tổng quát sau - khi hai
+# thư mục có tệp cùng tên thì vị trí đầu tiên được dùng (và chỉ thư mục có tệp được nhắc tới mới được xuất).
+ANDROID_MEDIA_ROOTS = (
+    ("Pictures/Zalo", "pictures/zalo"),
+    ("Movies/Zalo", "movies/zalo"),
+    ("DCIM/Zalo", "dcim/zalo"),
+    ("Zalo/Pictures", "zalo/pictures"),
+    ("Zalo/Movies", "zalo/movies"),
+    ("Zalo/Voice", "zalo/voice"),
+    ("Zalo/Files", "zalo/files"),
+    ("Downloads/Zalo", "download/zalo"),
+    ("Android/data/files", "android/data/com.zing.zalo/files"),
+    ("Android/media", "android/media/com.zing.zalo"),
+    ("Files", "com.zing.zalo/files"),
+)
+# Database của Zalo có thể có đuôi khác .db tùy bản ROM/bản sao lưu
+SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 ANDROID_CONTACT_BIN_FILES = ("phone_contact_list_server_version.bin", "phonecontactlist.bin")
 
 IOS_FRONTBOARD_SUFFIX = "private/var/mobile/Library/FrontBoard"

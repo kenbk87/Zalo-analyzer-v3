@@ -25,6 +25,16 @@ def basename_of(local_path: str) -> str:
     return _SPLIT.split(p)[-1].strip() if p else ""
 
 
+def referenced_basenames(messages: Iterable[Message]) -> set[str]:
+    """Tên tệp (chữ thường) mà các tin nhắn nhắc tới qua LocalPath."""
+    out: set[str] = set()
+    for m in messages:
+        base = basename_of(m.local_path)
+        if base:
+            out.add(base.lower())
+    return out
+
+
 def resolve_attachment(local_path: str, files: AttachmentIndex, have_sources: bool) -> tuple[str, str | None]:
     """-> (văn bản hiển thị, tham chiếu 'chỉ_số<TAB>đường_dẫn' nếu tìm thấy trong ảnh).
 
@@ -77,3 +87,27 @@ def build_directory_index(sources: list[AttachmentSource]) -> AttachmentIndex:
         if src.path is not None and src.path.is_dir():
             index_directory(src.path, idx, out)
     return out
+
+
+def keep_used_sources(sources: list[AttachmentSource], files: AttachmentIndex,
+                      used_names: Iterable[str]) -> tuple[list[AttachmentSource], AttachmentIndex]:
+    """Chỉ giữ những nguồn đính kèm có tệp được tin nhắn nhắc tới, rồi đánh số lại tham chiếu.
+
+    Ảnh điện thoại thường có nhiều thư mục media (Pictures/Zalo, Zalo/Pictures, files của ứng dụng...).
+    Xuất tất cả sẽ kéo theo hàng loạt tệp không liên quan tới vụ việc, nên chỉ thư mục nào có ít nhất một
+    tệp được LocalPath của tin nhắn nhắc tới mới được giữ lại. Khi không tin nhắn nào nhắc tới tệp nào (ảnh
+    không có cột LocalPath) thì giữ nguyên mọi nguồn để không làm mất dữ liệu.
+    """
+    used = {n for n in used_names if n}
+    if not used or not sources:
+        return sources, files
+    hit = [0] * len(sources)
+    for base, (idx, _rel) in files.items():
+        if base in used:
+            hit[idx] += 1
+    keep = [i for i, n in enumerate(hit) if n]
+    if not keep:                       # có nhắc tới tệp nhưng không nguồn nào có tệp đó: giữ nguyên để còn báo thiếu
+        return sources, files
+    remap = {old: new for new, old in enumerate(keep)}
+    return ([sources[i] for i in keep],
+            {base: (remap[idx], rel) for base, (idx, rel) in files.items() if idx in remap})

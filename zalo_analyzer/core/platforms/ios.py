@@ -5,6 +5,7 @@ from pathlib import Path
 
 from zalo_analyzer.config.constants import (
     IOS_APP_STATE_DB, IOS_CHAT_DB, IOS_CHATGROUP_DB, IOS_CHAT_DBS_DIR, IOS_PROFILE_DB, IOS_ZALO_BUNDLE_ID,
+    SQLITE_SUFFIXES,
 )
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
@@ -12,8 +13,8 @@ from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    convert_rows, emit_messages, load_table, read_conversation_dbs, recovered_messages, relative_source, safe_query, to_int,
-    to_text, ts_to_ms,
+    conversation_id_from_filename, convert_rows, emit_messages, load_table, read_conversation_dbs,
+    recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
 )
 
 _PROFILE_CONTACT_SQL = (
@@ -37,20 +38,30 @@ class IOSParser(ZaloParser):
         app_dir = self._locate_app_dir()
         self.reporter.log(f"Thư mục ứng dụng Zalo: {app_dir}")
         result = ParseResult(platform=self.platform, source_dir=app_dir)
-        result.contacts = self._load_contacts(app_dir)
-        self.reporter.log(f"Danh bạ: {len(result.contacts)} mục")
+        with self.reporter.stage("Đọc danh bạ Zalo", 0, 10):
+            result.contacts, result.group_ids = self._load_contacts(app_dir)
+        self.reporter.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)")
 
         account_dirs = self._find_account_dirs(app_dir)
-        if account_dirs:
-            self._parse_per_conversation(result, app_dir, account_dirs)
-        else:
-            self.reporter.log("Không có DB hội thoại riêng, đọc từ chat.sqlite / chatgroup.sqlite")
-            self._parse_single_db(result, app_dir)
+        loose = self._loose_conversation_dbs(app_dir)
+        with self.reporter.stage("Đọc tin nhắn Zalo", 10, 92):
+            if account_dirs or loose:
+                self._parse_per_conversation(result, app_dir, account_dirs, loose)
+            # Có ảnh vừa có chat_dbs vừa có chat.sqlite: chỉ đọc tiếp bản một-file khi bản kia không cho tin nhắn
+            if result.message_count == 0 and (not account_dirs or self._has_single_db(app_dir)):
+                self.reporter.log("Đọc từ chat.sqlite / chatgroup.sqlite")
+                self._parse_single_db(result, app_dir)
 
-        for acct in result.accounts:
-            for d in self.index.dirs_ending(f"documents/{acct.id}", under=app_dir):
-                result.attachments.append(AttachmentSource(f"Documents/{acct.id}", d))
+        with self.reporter.stage("Tìm thư mục tệp đính kèm", 92, 100):
+            for acct in result.accounts:
+                for d in self.index.dirs_ending(f"documents/{acct.id}", under=app_dir):
+                    result.attachments.append(AttachmentSource(f"Documents/{acct.id}", d))
+                    self.reporter.log(f"Thư mục tệp đính kèm: Documents/{acct.id} -> {d}")
         return result
+
+    def _has_single_db(self, app_dir: Path) -> bool:
+        return bool(self.index.files_ending(f"documents/{IOS_CHAT_DB}", under=app_dir)
+                    or self.index.files_ending(f"documents/{IOS_CHATGROUP_DB}", under=app_dir))
 
     # -- định vị thư mục ứng dụng qua applicationState.db -------------------
     def _locate_app_dir(self) -> Path:
@@ -133,8 +144,9 @@ class IOSParser(ZaloParser):
         return max(counts, key=lambda d: (counts[d], -len(str(d))))
 
     # -- danh bạ -------------------------------------------------------------
-    def _load_contacts(self, app_dir: Path) -> dict[int, str]:
+    def _load_contacts(self, app_dir: Path) -> tuple[dict[int, str], set[int]]:
         contacts: dict[int, str] = {}
+        groups: set[int] = set()
 
         def add(uid, name) -> None:
             uid = to_int(uid)
@@ -155,9 +167,12 @@ class IOSParser(ZaloParser):
                 rows = safe_query(db, "SELECT groupid, name FROM GroupEntity", self.reporter, "danh sách nhóm")
                 for gid, name in rows:
                     add(gid, name)
+                    gid = to_int(gid)
+                    if gid:
+                        groups.add(gid)
                 if rows:
                     break
-        return contacts
+        return contacts, groups
 
     # -- biến thể 1 -----------------------------------------------------------
     def _find_account_dirs(self, app_dir: Path) -> list[Path]:
@@ -168,12 +183,27 @@ class IOSParser(ZaloParser):
                     dirs.append(child)
         return sorted(set(dirs))
 
-    def _parse_per_conversation(self, result: ParseResult, app_dir: Path, account_dirs: list[Path]) -> None:
-        jobs = []
+    def _loose_conversation_dbs(self, app_dir: Path) -> list[tuple[int | None, Path]]:
+        """DB hội thoại nằm NGAY trong Documents/chat_dbs (bản sao lưu không giữ thư mục tài khoản)."""
+        out: list[tuple[int | None, Path]] = []
+        for chat_dbs in self.index.dirs_ending(IOS_CHAT_DBS_DIR, under=app_dir):
+            for suffix in SQLITE_SUFFIXES:
+                for path in self.index.files_ending(suffix, under=chat_dbs):
+                    if path.parent != chat_dbs or not is_sqlite_file(path):
+                        continue
+                    if conversation_id_from_filename(path) is None:
+                        continue
+                    out.append((None, path))
+        return sorted(set(out), key=lambda job: str(job[1]).lower())
+
+    def _parse_per_conversation(self, result: ParseResult, app_dir: Path, account_dirs: list[Path],
+                                loose: list[tuple[int | None, Path]]) -> None:
+        jobs = list(loose)
         for acct_dir in account_dirs:
             owner = to_int(acct_dir.name)
             result.accounts.append(Account(owner or 0, result.name_of(owner), acct_dir))
-            jobs += [(owner, p) for p in self.index.files_ending(".db", under=acct_dir) if is_sqlite_file(p)]
+            for suffix in SQLITE_SUFFIXES:
+                jobs += [(owner, p) for p in self.index.files_ending(suffix, under=acct_dir) if is_sqlite_file(p)]
         msgs, result.conversation_count = read_conversation_dbs(jobs, app_dir, self.reporter, self.recover,
                                                                sink=self.sink)
         emit_messages(result, msgs, self.sink)
@@ -190,7 +220,7 @@ class IOSParser(ZaloParser):
             with SQLiteSource(chat) as db:
                 rows = safe_query(db, "SELECT userid FROM ChatEntity LIMIT 1", self.reporter, "chủ tài khoản")
                 owner = to_int(rows[0][0]) if rows else None
-        if owner is not None:
+        if owner is not None and all(a.id != owner for a in result.accounts):
             result.accounts.append(Account(owner, result.name_of(owner), app_dir))
 
         convs: set[int | None] = set()
@@ -223,5 +253,5 @@ class IOSParser(ZaloParser):
             msgs.extend(recovered)
             emit_messages(result, msgs, self.sink)
             convs.update(m.conversation_id for m in msgs)
-        result.conversation_count = len(convs)
-        self.reporter.progress(100)
+        result.conversation_count += len(convs)
+        self.reporter.emit(100)

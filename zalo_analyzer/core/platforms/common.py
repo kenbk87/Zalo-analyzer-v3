@@ -151,6 +151,7 @@ def recovered_messages(path: Path, table: TableData, ts_column: str, reporter: R
 
 def emit_messages(result, msgs: list[Message], sink) -> None:
     """Đưa tin nhắn của một DB ra ngoài ngay khi có sink (ghi case DB), ngược lại giữ trong ParseResult."""
+    result.message_count += len(msgs)
     if sink is None:
         result.messages.extend(msgs)
     else:
@@ -272,7 +273,9 @@ def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path, repor
             fut.result()
             with lock:
                 done += 1
-                reporter.progress(round(done / len(jobs) * 100, 2))
+                reporter.emit(round(done / len(jobs) * 100, 2))
+                if done == 1 or done % 25 == 0 or done == len(jobs):
+                    reporter.status(f"Đọc hội thoại: {done:,}/{len(jobs):,}")
 
     messages: list[Message] = []
     for r in results:

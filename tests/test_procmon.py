@@ -37,8 +37,20 @@ class SampleTests(unittest.TestCase):
         while time.monotonic() < end:                    # bận hết một nhân
             pass
         usage = meter.read(os.getpid())
-        self.assertGreater(usage['cpu_pct'], 50.0)
-        self.assertLessEqual(usage['cpu_pct'], 100.0 * (os.cpu_count() or 1) + 1)
+        # 100 % = toàn bộ máy: bận một nhân trên máy N nhân ~ 100/N %. Ngưỡng dưới rất rộng để không
+        # phụ thuộc lúc máy đang tải, nhưng phải thấy rõ đây là phần trăm của cả máy.
+        self.assertGreater(usage['cpu_pct'], 50.0 / (os.cpu_count() or 1))
+        self.assertLessEqual(usage['cpu_pct'], 100.0)
+
+    def test_one_full_core_never_exceeds_one_hundred(self):
+        meter = UsageMeter(cpus=4)                       # giả lập máy 4 nhân để số đo ổn định
+        meter.read(os.getpid())
+        end = time.monotonic() + 0.25
+        while time.monotonic() < end:
+            pass
+        usage = meter.read(os.getpid())
+        self.assertGreater(usage['cpu_pct'], 5.0)        # bận 1 nhân / 4 nhân ~ 25 %
+        self.assertLessEqual(usage['cpu_pct'], 100.0)
 
 
 class ControllerRowTests(unittest.TestCase):

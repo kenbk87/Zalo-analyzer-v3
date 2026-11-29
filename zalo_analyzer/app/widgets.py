@@ -55,7 +55,8 @@ class ProcessPanel(ttk.Frame):
     def __init__(self, master):
         super().__init__(master)
         self.columnconfigure(0, weight=1)
-        for col, (text, width) in enumerate([("Tiến trình nền", 0), ("Thời gian", 9), ("CPU", 6), ("RAM", 9)]):
+        # 'CPU máy': 100 % là toàn bộ CPU của máy (giống Task Manager), không phải một nhân.
+        for col, (text, width) in enumerate([("Tiến trình nền", 0), ("Thời gian", 9), ("CPU máy", 8), ("RAM", 9)]):
             ttk.Label(self, text=text, style="Muted.TLabel", font=(FONT, 9), width=width or None,
                       anchor="w" if col == 0 else "e").grid(
                 row=0, column=col, sticky="w" if col == 0 else "e", padx=(0 if col == 0 else 12, 0))
@@ -66,7 +67,7 @@ class ProcessPanel(ttk.Frame):
         cells = [tk.StringVar() for _ in range(4)]
         widgets = [ttk.Label(self, textvariable=cells[0], anchor="w")]
         widgets[0].grid(row=row, column=0, sticky="w")
-        for col, width in ((1, 9), (2, 6), (3, 9)):
+        for col, width in ((1, 9), (2, 8), (3, 9)):
             widgets.append(ttk.Label(self, textvariable=cells[col], style="Muted.TLabel", width=width,
                                      anchor="e"))
             widgets[-1].grid(row=row, column=col, sticky="e", padx=(12, 0))

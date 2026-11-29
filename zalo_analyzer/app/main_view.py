@@ -31,6 +31,9 @@ except ImportError:  # pragma: no cover
 ARCHIVE_TYPES = [("Ảnh nén", "*.zip *.tar *.gz *.tgz"), ("Tất cả", "*.*")]
 OVERVIEW_CHUNK = 400        # số hội thoại chèn mỗi lượt: hàng chục nghìn dòng cũng không chặn giao diện
 LOW_RAM_MB = 1200           # dưới mức này thì hỏi lại trước khi phân tích ảnh lớn
+CONTACT_COLUMNS = ("Tên", "Zalo ID", "Tin nhắn", "Đã gửi", "Tin cuối", "Nguồn")
+CONTACT_LIMIT = 5000        # hiển thị tối đa ngần này liên hệ; gõ ô tìm kiếm để lọc tiếp
+CONTACT_SEARCH_DELAY = 250 # ms: gõ liên tục thì chỉ truy vấn một lần
 
 
 class MainView(ttk.Frame):
@@ -45,6 +48,7 @@ class MainView(ttk.Frame):
         self._overview_rows: list = []       # danh sách hội thoại chèn dần (xem _render_overview_step)
         self._overview_pos, self._overview_tz = 0, 7.0
         self._overview_after: str | None = None
+        self._contact_after: str | None = None      # hẹn giờ lọc danh bạ (gõ liên tục không truy vấn liên tục)
         # Style 'Switch' chỉ có trong theme Forest; thiếu theme thì dùng Checkbutton thường
         self._switch = {"style": "Switch"} if "forest-dark" in self.style.theme_names() else {}
 
@@ -211,6 +215,37 @@ class MainView(ttk.Frame):
         ttk.Label(inner, textvariable=self.welcome_status, style="Muted.TLabel").grid(row=3, column=0, columnspan=3, pady=(20, 0))
         self.notebook.add(msg_tab, text="  Tin nhắn  ")
 
+        # -- Danh bạ: liên hệ đã ghi xuống case DB khi phân tích (không cần đọc lại ảnh)
+        contacts_tab = ttk.Frame(self.notebook, padding=8)
+        contacts_tab.columnconfigure(0, weight=1)
+        contacts_tab.rowconfigure(1, weight=1)
+        bar = ttk.Frame(contacts_tab)
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(bar, text="Tìm liên hệ:", style="Muted.TLabel").pack(side="left")
+        self.contact_var = tk.StringVar(value="")
+        entry = ttk.Entry(bar, textvariable=self.contact_var, width=32)
+        entry.pack(side="left", padx=(6, 8))
+        entry.bind("<Return>", lambda _e: self._load_contacts())
+        self.contact_var.trace_add("write", self._on_contact_search)
+        ttk.Button(bar, text="Xóa lọc", width=8, command=lambda: self.contact_var.set("")).pack(side="left")
+        self.contact_count_var = tk.StringVar(value="")
+        ttk.Label(bar, textvariable=self.contact_count_var, style="Muted.TLabel").pack(side="right")
+        tree_wrap = ttk.Frame(contacts_tab)
+        tree_wrap.grid(row=1, column=0, sticky="nsew")
+        tree_wrap.columnconfigure(0, weight=1)
+        tree_wrap.rowconfigure(0, weight=1)
+        self.contact_tree = ttk.Treeview(tree_wrap, columns=CONTACT_COLUMNS, show="headings", selectmode="browse")
+        for col, width, anchor in zip(CONTACT_COLUMNS, (300, 130, 100, 100, 170, 110),
+                                      ("w", "e", "e", "e", "w", "w")):
+            self.contact_tree.heading(col, text=col)
+            self.contact_tree.column(col, width=width, anchor=anchor, stretch=col == "Tên")
+        csb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.contact_tree.yview)
+        self.contact_tree.configure(yscrollcommand=csb.set)
+        self.contact_tree.grid(row=0, column=0, sticky="nsew")
+        csb.grid(row=0, column=1, sticky="ns")
+        self.contact_tree.bind("<Double-1>", self._on_contact_pick)
+        self.notebook.add(contacts_tab, text="  Danh bạ  ")
+
         # -- Tổng quan
         ov = ttk.Frame(self.notebook, padding=10)
         ov.columnconfigure(1, weight=1)
@@ -295,6 +330,8 @@ class MainView(ttk.Frame):
         self.proc_panel.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 6))
         self.proc_panel.grid_remove()
         self.status_var = tk.StringVar(value="Sẵn sàng")
+        self._task_labels: list[str] = []
+        self._stage_text = ""
         ttk.Label(bar, textvariable=self.status_var).grid(row=1, column=0, sticky="w")
         self.stat_var = tk.StringVar(value="")
         ttk.Label(bar, textvariable=self.stat_var, style="Muted.TLabel").grid(row=1, column=1, sticky="e", padx=(0, 16))
@@ -497,12 +534,32 @@ class MainView(ttk.Frame):
         self.btn_report.config(state="disabled" if "report" in kinds else "normal")
         self.btn_cancel.config(state="normal" if labels else "disabled")
         self.welcome_status.set("Đang phân tích, vui lòng đợi…" if "analyze" in kinds else "")
-        if labels:
-            self.progress.start()
-            self.status_var.set(("Đang chạy: " + "; ".join(labels)) if len(labels) < 3 else f"Đang chạy {len(labels)} tác vụ")
-        else:
+        self._task_labels = list(labels)
+        if not labels:
+            self._stage_text = ""
             self.progress.stop()
+        else:
+            self.progress.start()
+        self._render_status()
+
+    def set_stage(self, text: str) -> None:
+        """Bước đang chạy do tiến trình nền báo về ('Đọc dữ liệu Zalo…'): hiện ngay sau tên tác vụ.
+
+        Nhờ vậy khi thanh tiến độ đã 100 % mà việc lập chỉ mục vẫn tiếp tục, người dùng vẫn thấy máy đang
+        làm gì thay vì một giao diện đứng im.
+        """
+        self._stage_text = text or ""
+        self._render_status()
+
+    def _render_status(self) -> None:
+        if not self._task_labels:
             self.status_var.set("Sẵn sàng")
+            return
+        text = ("Đang chạy: " + "; ".join(self._task_labels) if len(self._task_labels) < 3
+                else f"Đang chạy {len(self._task_labels)} tác vụ")
+        if self._stage_text and len(self._task_labels) == 1:
+            text += f"  •  {self._stage_text}"
+        self.status_var.set(text)
 
     def refresh_thumbs(self) -> None:
         self.table.refresh_thumbs()
@@ -516,6 +573,8 @@ class MainView(ttk.Frame):
         self.split.grid()
         self.table.load(case_path, self.controller.tz_hours)
         self.sidebar.load(meta.get("summary", []), meta.get("message_count", 0))
+        self.contact_var.set("")            # mở vụ việc mới: bỏ từ khóa lọc danh bạ của vụ trước
+        self._load_contacts()
         v = self.info_vars
         v["Nền tảng"].set(meta.get("platform", "—"))
         v["ID chủ tài khoản"].set(", ".join(str(a["id"]) for a in meta.get("accounts", [])) or "—")
@@ -528,14 +587,14 @@ class MainView(ttk.Frame):
             f"đã gửi {meta.get('recovered_sent', 0):,}; đã xem {meta.get('recovered_seen', 0):,}; "
             f"đổi thuộc tính {meta.get('recovered_attr', 0):,}"
             if total else ("0" if self.recover_var.get() else "(chưa bật phục hồi)"))
-        v["Số liên hệ"].set(f"{meta.get('contacts_count', 0):,}")
+        v["Số liên hệ"].set(f"{meta.get('contacts_total', meta.get('contacts_count', 0)):,}")
         self.set_sha256(meta.get("sha256", ""))
         seconds, self.controller.last_analyze_seconds = self.controller.last_analyze_seconds, None
         v["Thời gian phân tích"].set(hhmmss(seconds) if seconds is not None else "—")
         att_total, att_found = meta.get("attachment_total", 0), meta.get("attachment_found", 0)
         self.kpi_vars["Tin nhắn"].set(f"{meta.get('message_count', 0):,}")
         self.kpi_vars["Hội thoại"].set(f"{meta.get('conversation_count', 0):,}")
-        self.kpi_vars["Liên hệ"].set(f"{meta.get('contacts_count', 0):,}")
+        self.kpi_vars["Liên hệ"].set(f"{meta.get('contacts_total', meta.get('contacts_count', 0)):,}")
         self.kpi_vars["Tin phục hồi"].set(f"{total:,}")
         self.kpi_vars["Có đính kèm"].set(f"{att_total:,}" + (f"  ({att_found:,} có trong ảnh)" if att_total else ""))
         self._set_source_collapsed(True, f"{Path(self.source_var.get() or case_path).name}  •  {meta.get('platform', '')}"
@@ -575,6 +634,8 @@ class MainView(ttk.Frame):
         """Tức thì: chỉ định dạng lại trang đang xem và bảng tổng quan."""
         self.table.set_tz(hours)
         self._render_overview_times()
+        if getattr(self, "contact_tree", None) is not None and self._last_meta:
+            self._load_contacts()            # định dạng lại "Tin cuối" theo múi giờ mới
         self._update_stat()
 
     def _update_stat(self) -> None:
@@ -591,6 +652,43 @@ class MainView(ttk.Frame):
     def _sync_sidebar(self, q: Query) -> None:
         conv = q.text if (q.column == "conversation_id" and q.exact) else None
         self.sidebar.select(conv)
+
+    # ---- danh bạ (đã ghi sẵn trong case DB khi phân tích)
+    def _on_contact_search(self, *_args) -> None:
+        """Gõ tới đâu lọc tới đó, nhưng gộp các lần gõ liên tiếp thành một truy vấn."""
+        if self._contact_after is not None:
+            self.after_cancel(self._contact_after)
+        self._contact_after = self.after(CONTACT_SEARCH_DELAY, self._load_contacts)
+
+    def _load_contacts(self) -> None:
+        if self._contact_after is not None:      # huỷ lần hẹn đang chờ (nếu có) để không nạp hai lần
+            self.after_cancel(self._contact_after)
+            self._contact_after = None
+        tree = self.contact_tree
+        tree.delete(*tree.get_children())
+        store = getattr(self.table, "store", None)
+        if store is None:
+            self.contact_count_var.set("Chưa có dữ liệu")
+            return
+        rows = store.contacts(self.controller.tz_hours, self.contact_var.get(), CONTACT_LIMIT)
+        for uid, name, msgs, sent, last, source in rows:
+            tree.insert("", "end", values=[name or "(chưa có tên)", uid, msgs, sent, last or "—", source])
+        total = store.contact_count()
+        if len(rows) < total:
+            self.contact_count_var.set(f"{len(rows):,}/{total:,} liên hệ (gõ ô tìm để lọc)")
+        else:
+            self.contact_count_var.set(f"{len(rows):,} liên hệ")
+
+    def _on_contact_pick(self, _event=None) -> None:
+        """Nhấp đúp một liên hệ: lọc tab Tin nhắn theo đúng hội thoại 1-1 của người đó."""
+        sel = self.contact_tree.selection()
+        if not sel:
+            return
+        values = self.contact_tree.item(sel[0], "values")
+        if len(values) < 2:
+            return
+        self.table.apply_filter(str(values[1]), "conversation_id", exact=True)
+        self.notebook.select(0)
 
     # ---- chi tiết dòng và mở tệp đính kèm
     def _show_detail(self, row: dict, row_id: int) -> None:

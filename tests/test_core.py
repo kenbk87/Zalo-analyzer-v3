@@ -164,6 +164,15 @@ class IOSTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_loose_conversation_db_in_chat_dbs(self):
+        # Bản sao lưu mất thư mục tài khoản: DB hội thoại nằm ngay trong Documents/chat_dbs
+        make_db(self.app / "Documents/chat_dbs/222.db", [
+            "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
+            [("INSERT INTO ChatContent VALUES (222, ?, 'iOS rời', '', NULL)", (TS,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.platform, "ios")
+        self.assertEqual([m.content for m in result.messages], ["iOS rời"])
+
     def test_chat_dbs_variant(self):
         make_db(self.app / "Documents/chat_dbs/111/222.db", [
             "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
@@ -204,6 +213,82 @@ class IOSTests(unittest.TestCase):
         self.assertEqual(result.conversation_count, 2)
         df = build_dataframe(result, 0)
         self.assertEqual(df.iloc[2]["Tên hội thoại"], "Nhóm X")
+
+
+class AndroidSourcesTests(unittest.TestCase):
+    """Ảnh có nhiều nơi chứa dữ liệu: phải đọc hết tin nhắn và chỉ xuất thư mục đính kèm thật sự dùng tới."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.zalo = self.root / "data/data/com.zing.zalo"
+        self.dbs = self.zalo / "databases"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _main_db(self, name="zalo", with_chat_content=False):
+        ddl = ["CREATE TABLE contact_profile_5 (uid TEXT, dpn TEXT)",
+               "CREATE TABLE group_info_v6 (id TEXT, name TEXT)"]
+        rows = [("INSERT INTO contact_profile_5 VALUES ('111','Chủ máy')", ()),
+                ("INSERT INTO contact_profile_5 VALUES ('222','Bạn A')", ()),
+                ("INSERT INTO group_info_v6 VALUES ('900','Nhóm X')", ())]
+        if with_chat_content:
+            ddl.append("CREATE TABLE chat_content (senderUid TEXT, senderName TEXT, message TEXT, ownerId TEXT,"
+                       " timestamp INTEGER, localpath TEXT, currentUserUid TEXT)")
+            rows.append(("INSERT INTO chat_content VALUES ('222','Bạn A','từ DB chính','222',?, NULL, '111')", (TS,)))
+        make_db(self.dbs / name, ddl, rows)
+
+    @staticmethod
+    def _conv(path: Path, rows: list[tuple[str, tuple]]) -> None:
+        make_db(path, ["CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT,"
+                       " BinNet BLOB)"], rows)
+
+    def test_reads_every_message_source_and_keeps_only_used_media(self):
+        self._main_db(with_chat_content=True)
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'ảnh', '/sdcard/Pictures/Zalo/IMG1.JPG', NULL)", (TS + 1,)),
+            ("INSERT INTO ChatContent VALUES (111, ?, 'trả lời', '', NULL)", (TS + 2,))])
+        # Dữ liệu nằm rời ngay trong thư mục databases (không có thư mục tài khoản cho nó)
+        self._conv(self.dbs / "333.db", [
+            ("INSERT INTO ChatContent VALUES (333, ?, 'tin rời', '', NULL)", (TS + 3,))])
+        (self.root / "sdcard/media/Pictures/Zalo").mkdir(parents=True)
+        (self.root / "sdcard/media/Pictures/Zalo/IMG1.JPG").write_bytes(b"a")
+        (self.root / "sdcard/Zalo/Pictures").mkdir(parents=True)
+        (self.root / "sdcard/Zalo/Pictures/OTHER.JPG").write_bytes(b"b")
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(sorted(m.content for m in result.messages), ["tin rời", "trả lời", "ảnh"])
+        self.assertNotIn("từ DB chính", [m.content for m in result.messages])   # không nhân đôi dữ liệu
+        self.assertEqual(result.group_ids, {900})
+        self.assertEqual(result.referenced_names, {"img1.jpg"})
+        self.assertEqual([a.label for a in result.attachments], ["Pictures/Zalo"])
+        self.assertEqual(result.attachment_files, {"img1.jpg": (0, "IMG1.JPG")})
+
+    def test_keeps_all_media_when_no_message_points_at_a_file(self):
+        self._main_db()
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'không đính kèm', '', NULL)", (TS,))])
+        (self.root / "sdcard/media/Pictures/Zalo").mkdir(parents=True)
+        (self.root / "sdcard/media/Pictures/Zalo/IMG1.JPG").write_bytes(b"a")
+        (self.root / "sdcard/Zalo/Pictures").mkdir(parents=True)
+        (self.root / "sdcard/Zalo/Pictures/OTHER.JPG").write_bytes(b"b")
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(sorted(a.label for a in result.attachments), ["Pictures/Zalo", "Zalo/Pictures"])
+
+    def test_falls_back_to_single_db_when_conversation_dbs_have_no_messages(self):
+        self._main_db(with_chat_content=True)
+        self._conv(self.dbs / "111" / "222.db", [])                       # DB hội thoại rỗng (đã xóa hết)
+        result = AnalysisService().run(self.root)
+        self.assertEqual([m.content for m in result.messages], ["từ DB chính"])
+
+    def test_main_db_can_be_named_zalo_db(self):
+        self._main_db(name="zalo.db")
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', NULL)", (TS,))])
+        result = AnalysisService().run(self.root)
+        self.assertEqual([m.content for m in result.messages], ["hi"])
 
 
 if __name__ == "__main__":

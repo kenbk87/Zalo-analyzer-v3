@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +47,9 @@ CREATE TABLE messages (
   local_path TEXT, binnet TEXT, binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT,
   sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, messages INTEGER, sent INTEGER, last_ts INTEGER,
+                       source TEXT);
+CREATE INDEX idx_contact_name ON contacts(name);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
 # Bảng tạm trên đĩa: nhận tin nhắn ngay khi phân tích, chưa cần tên hiển thị/đính kèm (chỉ biết sau khi xong).
@@ -71,6 +75,23 @@ class Query:
 
     def filter_key(self) -> tuple:
         return (self.text.strip(), self.column, self.exact, self.status)
+
+
+def _contact_rows(people: dict[int, list[int]], contacts: dict[int, str], groups: set[int],
+                  owners: set[int]) -> list[tuple]:
+    """Dòng bảng contacts: liên hệ có tin nhắn (và người chỉ có trong danh bạ), bỏ nhóm và tài khoản máy."""
+    rows = []
+    for uid, (msgs, sent, last) in people.items():
+        if uid in owners:
+            continue
+        rows.append((uid, contacts.get(uid, ""), msgs, sent, last or None,
+                     "Danh bạ" if uid in contacts else "Tin nhắn"))
+    for uid, nm in contacts.items():          # người có trong danh bạ nhưng chưa có tin nhắn nào
+        if uid in groups or uid in owners or uid in people:
+            continue
+        rows.append((uid, nm, 0, 0, None, "Danh bạ"))
+    rows.sort(key=lambda r: (-r[2], -r[3], r[0]))
+    return rows
 
 
 # ===================================================================== ghi
@@ -116,6 +137,8 @@ class CaseWriter:
         """Sắp xếp theo thời gian, ghi bảng `messages`, tạo chỉ mục rồi ghi metadata."""
         con, reporter = self.con, self.reporter
         contacts = result.contacts
+        groups, owners = result.group_ids, {a.id for a in result.accounts}
+        people: dict[int, list[int]] = {}    # uid -> [số tin trong hội thoại 1-1, số tin đã gửi, ts cuối]
 
         def name(i):
             return contacts.get(i, "") if i is not None else ""
@@ -134,6 +157,8 @@ class CaseWriter:
                           " local_path, binnet, binnet_detail, binnet_raw, metadata, origin, source"
                           " FROM _stage ORDER BY (ts IS NULL), ts, seq")
         written = 0
+        last_note = [0.0]
+        reporter.log(f"Đang sắp xếp {total:,} tin nhắn theo thời gian...")
         while True:
             chunk = cur.fetchmany(BATCH)
             if not chunk:
@@ -171,15 +196,42 @@ class CaseWriter:
                     if ts is not None:
                         row[1] = ts if row[1] is None else min(row[1], ts)
                         row[2] = ts if row[2] is None else max(row[2], ts)
+                # Thống kê danh bạ (nhóm không phải liên hệ nên bỏ qua; tên nhóm vẫn nằm trong `contacts`)
+                if conversation_id is not None and conversation_id not in groups:
+                    st = people.get(conversation_id)
+                    if st is None:
+                        people[conversation_id] = [1, 0, ts or 0]
+                    else:
+                        st[0] += 1
+                        if ts is not None and ts > st[2]:
+                            st[2] = ts
+                if sender_id is not None and sender_id not in groups:
+                    st = people.get(sender_id)
+                    if st is None:
+                        people[sender_id] = [0, 1, ts or 0]
+                    else:
+                        st[1] += 1
+                        if ts is not None and ts > st[2]:
+                            st[2] = ts
                 batch.append((written, ts, direction, status, note, sn, rn, content, attachment, ref, cn,
                               sid(sender_id), sid(conversation_id), local_path, binnet, binnet_detail,
                               binnet_raw, metadata, origin, source,
                               sn.lower(), rn.lower(), cn.lower(), content.lower()))
             con.executemany(_INSERT, batch)
-            # giữ 100% cho bước cuối (tạo chỉ mục): thanh tiến độ không báo xong khi vẫn còn việc nặng
-            reporter.progress(round(min(written, total) / max(total, 1) * 99, 2))
+            # 80 % cho phần ghi/sắp xếp, 20 % còn lại dành cho bước tạo chỉ mục (nặng nhưng có mốc rõ ràng)
+            reporter.emit(round(min(written, total) / max(total, 1) * 80, 2))
+            now = time.monotonic()
+            if now - last_note[0] >= 0.5:
+                last_note[0] = now
+                reporter.status(f"Đang ghi {written:,}/{total:,} tin nhắn")
         cur.close()
         con.execute("DROP TABLE _stage")        # bảng tạm chỉ dùng để sắp xếp theo thời gian
+
+        contact_rows = _contact_rows(people, contacts, groups, owners)
+        if contact_rows:
+            con.executemany("INSERT OR REPLACE INTO contacts VALUES (?,?,?,?,?,?)", contact_rows)
+        people.clear()
+        reporter.emit(82)
 
         summary = [[cid, cname, row[0], row[1], row[2]]
                    for (cid, cname), row in sorted(conv.items(), key=lambda kv: -kv[1][0])[:SUMMARY_LIMIT]]
@@ -187,7 +239,9 @@ class CaseWriter:
         conv.clear()
 
         reporter.log("Đang tạo chỉ mục tra cứu (bước cuối, có thể mất vài phút với dữ liệu lớn)...")
+        reporter.status(f"Đang tạo chỉ mục tra cứu cho {total:,} tin nhắn")
         con.execute("CREATE INDEX idx_conv ON messages(conversation_id)")
+        reporter.emit(95)
 
         meta = {
             "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
@@ -195,6 +249,7 @@ class CaseWriter:
             "platform": result.platform, "source_dir": str(result.source_dir),
             "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
             "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
+            "contacts_total": len(contact_rows),
             "message_count": total, "recovered_total": sum(by_status.values()),
             "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
             "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
@@ -210,7 +265,7 @@ class CaseWriter:
         con.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in meta.items()])
         con.commit()
         con.close()
-        reporter.progress(100)          # chỉ báo 100% khi mọi bước (kể cả tạo chỉ mục) đã xong
+        reporter.emit(100)              # chỉ báo 100% khi mọi bước (kể cả tạo chỉ mục) đã xong
         return meta
 
 
@@ -328,6 +383,35 @@ class CaseStore:
             vals = iter(r[2:])
             out.append((r[0], (str(r[0]), *[t if k == "time" else _s(next(vals)) for k in keys])))
         return out
+
+    # -- danh bạ ---------------------------------------------------------------------
+    def contacts(self, tz_hours: float = 0.0, text: str = "", limit: int = 20000) -> list[tuple[str, ...]]:
+        """[(uid, tên, số tin trong hội thoại 1-1, số tin đã gửi, tin cuối, nguồn)] - nhiều tin trước.
+
+        Case DB tạo bằng bản cũ (chưa có bảng contacts) trả về danh sách rỗng thay vì lỗi.
+        """
+        sql = "SELECT uid, name, messages, sent, last_ts, source FROM contacts"
+        params: list = []
+        needle = text.strip().lower()
+        if needle:
+            sql += " WHERE lower(name) LIKE ? OR CAST(uid AS TEXT) LIKE ?"
+            params += [f"%{needle}%", f"%{needle}%"]
+        sql += " ORDER BY messages DESC, sent DESC, uid LIMIT ?"
+        params.append(int(limit))
+        try:
+            rows = self.con.execute(sql, params).fetchall()
+        except sqlite3.Error:
+            return []
+        if not rows:
+            return []
+        times = format_times(np.array([np.nan if r[4] is None else r[4] for r in rows], dtype="float64"), tz_hours)
+        return [(str(r[0]), r[1] or "", f"{r[2]:,}", f"{r[3]:,}", t, r[5] or "") for r, t in zip(rows, times)]
+
+    def contact_count(self) -> int:
+        try:
+            return int(self.con.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
+        except sqlite3.Error:
+            return 0
 
     def page(self, q: Query, offset: int, limit: int, tz_hours: float) -> list[tuple[int, tuple[str, ...]]]:
         where, params = self._where(q, tz_hours)

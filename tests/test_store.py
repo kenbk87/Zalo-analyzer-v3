@@ -51,6 +51,33 @@ class CaseStoreTests(unittest.TestCase):
         att = attachments_from_meta(m)[0]
         self.assertEqual((att.archive, att.archive_prefix), (Path("/i.zip"), "a/b"))
 
+    def test_contacts_are_persisted(self):
+        rows = self.store.contacts(7)
+        ids = [r[0] for r in rows]
+        self.assertNotIn("1", ids)                            # chủ máy không phải liên hệ
+        self.assertEqual(set(ids), {"2", "3", "100", "101", "102", "103"})
+        by_id = {r[0]: r for r in rows}
+        self.assertEqual(by_id["2"][1], "Nguyễn Văn Á")
+        self.assertEqual((by_id["2"][2], by_id["2"][5]), ("0", "Danh bạ"))   # có tên nhưng chưa chat 1-1
+        self.assertEqual((by_id["102"][2], by_id["102"][5]), ("15", "Tin nhắn"))  # chỉ biết qua tin nhắn
+        self.assertEqual([r[2] for r in rows], sorted((r[2] for r in rows), key=int, reverse=True))
+        self.assertEqual(self.store.contact_count(), len(rows))
+        self.assertEqual(self.store.contacts(7, text="nguyễn")[0][0], "2")   # không phân biệt hoa/thường
+        self.assertEqual(self.store.contacts(7, text="bạn c")[0][1], "Bạn C")
+        self.assertEqual(self.store.contacts(7, text="không có ai"), [])
+
+    def test_group_is_not_listed_as_a_contact(self):
+        result = sample_result(4)
+        result.group_ids.add(100)
+        path = Path(self.tmp.name) / "g.sqlite"
+        meta = write_case(path, result)
+        store = CaseStore(path)
+        try:
+            self.assertNotIn("100", [r[0] for r in store.contacts(7)])
+            self.assertEqual(meta["contacts_total"], len(store.contacts(7)))
+        finally:
+            store.close()
+
     def test_page_matches_dataframe_builder(self):
         """case DB phải cho kết quả giống hệt build_dataframe (so sánh toàn bộ)."""
         for tz in (0, 7, 5.5):

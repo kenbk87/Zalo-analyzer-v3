@@ -55,6 +55,8 @@ class AppController:
         self._monitor_at = 0.0
         self._monitor_shown = False
         self.last_analyze_seconds: float | None = None   # thời gian chạy của lần phân tích vừa xong
+        self._stage = ""                                 # bước đang chạy (do tiến trình nền báo về)
+        self._stage_shown = ""
 
     # ================================================================ vòng lặp UI
     def pump(self) -> None:
@@ -67,6 +69,11 @@ class AppController:
         if self._progress is not None:
             pct, self._progress = self._progress, None
             self.view.set_progress(pct)
+        if self._stage != self._stage_shown:
+            self._stage_shown = self._stage
+            setter = getattr(self.view, "set_stage", None)     # giao diện giả lập trong test không có hàm này
+            if setter is not None:
+                setter(self._stage)
         now = time.monotonic()
         if now - self._monitor_at >= MONITOR_EVERY_S:
             self._monitor_at = now
@@ -120,6 +127,7 @@ class AppController:
                 self.last_analyze_seconds = seconds
             self._monitor_at = 0.0                  # vẽ lại bảng theo dõi ngay ở chu kỳ kế tiếp
             self._monitor_shown = True
+            self._stage = ""                        # hết việc: bỏ dòng "bước đang chạy"
             self._refresh_tasks()
             done_in = hhmmss(seconds)
             if status == "done":
@@ -139,7 +147,8 @@ class AppController:
         task = self.runner.start(kind, label, JOBS_MODULE, func, params,
                                  on_log=self._logs.append,
                                  on_progress=lambda p: setattr(self, "_progress", p),
-                                 on_finish=finished)
+                                 on_finish=finished,
+                                 on_status=lambda text: setattr(self, "_stage", text))
         if not quiet:
             self.view.append_logs([f"Bắt đầu: {label}"])
         self._monitor_at = 0.0                  # hiện bảng theo dõi ngay, không đợi nhịp 1 giây

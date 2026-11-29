@@ -7,7 +7,7 @@ from pathlib import Path
 from tests.test_core import SAMPLE, TS, make_db
 from zalo_analyzer.core.evidence.archive import ArchiveReader, safe_relative
 from zalo_analyzer.core.evidence.integrity import AuditLog
-from zalo_analyzer.core.evidence.selection import is_zalo_relevant
+from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
 from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
 from zalo_analyzer.core.services.dataframe import build_dataframe
 from zalo_analyzer.core.services.export_service import ExportService
@@ -112,6 +112,36 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(is_zalo_relevant(k), k)
         for k in no:
             self.assertFalse(is_zalo_relevant(k), k)
+
+    def test_collects_several_media_roots(self):
+        c = AttachmentCollector()
+        for rel in ("sdcard/Zalo/Pictures/a.jpg",
+                    "sdcard/Android/media/com.zing.zalo/Pictures/Zalo/b.jpg",
+                    "sdcard/Android/data/com.zing.zalo/files/zalo/voice/c.m4a",
+                    "sdcard/Movies/Zalo/d.mp4",
+                    "sdcard/DCIM/Camera/khong-phai-zalo.jpg"):
+            c.feed(rel)
+        self.assertEqual(c.media_roots(), [
+            ("Pictures/Zalo", "sdcard/Android/media/com.zing.zalo/Pictures/Zalo"),
+            ("Movies/Zalo", "sdcard/Movies/Zalo"),
+            ("Zalo/Pictures", "sdcard/Zalo/Pictures"),
+            ("Zalo/Voice", "sdcard/Android/data/com.zing.zalo/files/zalo/voice"),
+        ])
+        self.assertEqual(c.android_media, "sdcard/Android/media/com.zing.zalo/Pictures/Zalo")
+        self.assertIn("sdcard/Android/data/com.zing.zalo/files/zalo/voice/c.m4a", c.media_names)
+        self.assertFalse(any("DCIM/Camera" in n for n in c.media_names))   # thư mục không phải của Zalo
+
+    def test_same_root_twice_gets_distinct_label(self):
+        c = AttachmentCollector()
+        c.feed("a/Pictures/Zalo/1.jpg")
+        c.feed("b/Pictures/Zalo/2.jpg")
+        self.assertEqual([label for label, _ in c.media_roots()], ["Pictures/Zalo", "Pictures/Zalo (2)"])
+
+    def test_ios_documents_dir_is_an_attachment_source(self):
+        c = AttachmentCollector()
+        c.feed("private/var/mobile/Containers/Data/Application/U/Documents/111/IMG_1.JPG")
+        self.assertEqual(c.ios_documents, {111: "private/var/mobile/Containers/Data/Application/U/Documents/111"})
+        self.assertEqual(c.media_names, ["private/var/mobile/Containers/Data/Application/U/Documents/111/IMG_1.JPG"])
 
     def test_safe_relative(self):
         self.assertEqual(safe_relative("/a/./b\\c"), "a/b/c")
