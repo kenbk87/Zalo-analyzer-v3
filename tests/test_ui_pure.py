@@ -142,5 +142,91 @@ class PumpTests(unittest.TestCase):
         self.assertTrue(v.errors)
 
 
+class FilterLoopTests(unittest.TestCase):
+    """Thanh hội thoại và bảng lọc lẫn nhau: mỗi sự kiện chọn phải dừng lại, không được lặp vô hạn.
+
+    Lỗi cũ: select() của chương trình cũng làm Tk phát <<TreeviewSelect>>; xử lý như người dùng bấm thì
+    xóa lọc -> truy vấn -> đồng bộ lại -> chọn lại -> sự kiện... Giao diện chạy 100% CPU vĩnh viễn ngay khi
+    nạp xong kết quả phân tích (kết quả không bao giờ hiện lên bảng)."""
+
+    def setUp(self):
+        self.w = _import_widgets()
+
+    def _sidebar(self):
+        sb = self.w.ConversationSidebar.__new__(self.w.ConversationSidebar)
+        calls = []
+        sb.on_select = calls.append
+        sb._programmatic, sb._expect = False, "__all__"
+
+        class Tree:
+            sel: tuple = ()
+
+            def selection(self):
+                return self.sel
+
+        sb.tree = Tree()
+        return sb, calls
+
+    def test_event_from_programmatic_selection_is_ignored(self):
+        sb, calls = self._sidebar()
+        sb.tree.sel = ("__all__",)
+        sb._on_tree_select()                      # do select() của chương trình phát ra
+        self.assertEqual(calls, [])
+
+    def test_user_selection_is_applied(self):
+        sb, calls = self._sidebar()
+        sb.tree.sel = ("c7",)
+        sb._on_tree_select()
+        self.assertEqual(calls, ["7"])
+        self.assertIsNone(sb._expect)
+
+    def test_mouse_click_counts_even_on_the_same_item(self):
+        sb, calls = self._sidebar()
+        sb._on_click()                            # chuột chạy trước lớp ttk đổi lựa chọn
+        sb.tree.sel = ("__all__",)
+        sb._on_tree_select()
+        self.assertEqual(calls, [None])
+
+    def _table(self, query):
+        w = self.w
+        t = w.ResultTable.__new__(w.ResultTable)
+
+        class Var:
+            def __init__(self, value):
+                self.value = value
+
+            def get(self):
+                return self.value
+
+            def set(self, value):
+                self.value = value
+
+        t.query_var, t.column_var, t.status_var = Var(""), Var(w.ALL_COLUMNS), Var(w.ALL_MESSAGES)
+        t._suspend, t._after_id, t.page_index = False, None, 0
+        t._keys, t.tz, t.query = ["content", "conversation_id"], 7.0, query
+        t.store = types.SimpleNamespace(labels=lambda tz: ["Nội dung", "Mã hội thoại"])
+        t._label_to_key = lambda label: None
+        t._status_filter = lambda: None
+        requests = []
+        t._request = lambda: requests.append(1)
+        return t, requests
+
+    def test_clear_filter_when_already_clean_does_not_query(self):
+        t, requests = self._table(self.w.Query())
+        t.clear_filter()
+        self.assertEqual(requests, [])            # không truy vấn lại -> không có vòng lặp sự kiện
+
+    def test_clear_filter_drops_an_active_filter(self):
+        t, requests = self._table(self.w.Query("abc", "content"))
+        t.clear_filter()
+        self.assertEqual(requests, [1])
+        self.assertEqual(t.query.filter_key(), ("", None, False, None))
+
+    def test_apply_same_filter_again_does_not_query(self):
+        t, requests = self._table(self.w.Query("7", "conversation_id", True))
+        t.apply_filter("7", "conversation_id", exact=True)
+        self.assertEqual(requests, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -409,12 +409,19 @@ class ResultTable(ttk.Frame):
         self.query_var.set(text)
         self.column_var.set(label)
         self._suspend = False
-        self.query = Query(text, column_key, exact, self._status_filter(),
-                           self.query.sort_key, self.query.ascending)
+        query = Query(text, column_key, exact, self._status_filter(),
+                      self.query.sort_key, self.query.ascending)
+        if query.filter_key() == self.query.filter_key() and self.page_index == 0:
+            return                    # lọc y hệt đang xem: khỏi truy vấn lại (tránh vòng sự kiện với thanh hội thoại)
+        self.query = query
         self.page_index = 0
         self._request()
 
     def clear_filter(self) -> None:
+        # Đã sạch lọc rồi thì không gửi truy vấn mới: thanh hội thoại đồng bộ lại (select) phát sinh sự kiện
+        # chọn, sự kiện đó lại gọi clear_filter() - gửi truy vấn nữa sẽ thành vòng lặp vô hạn làm đơ giao diện.
+        if self.query.filter_key() == ("", None, False, None) and self.page_index == 0:
+            return
         self._suspend = True
         self.query_var.set("")
         self.column_var.set(ALL_COLUMNS)
@@ -639,6 +646,7 @@ class ConversationSidebar(ttk.Frame):
         self._rows: list = []
         self._total = 0
         self._programmatic = False
+        self._expect: str | None = None      # iid mà chính chương trình vừa chọn (bỏ qua sự kiện kèm theo)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
         ttk.Label(self, text="Hội thoại", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 4))
@@ -657,6 +665,7 @@ class ConversationSidebar(ttk.Frame):
         ttk.Label(self, textvariable=self.note_var, style="Muted.TLabel").grid(row=3, column=0, sticky="w", pady=(4, 0))
         self.search_var.trace_add("write", lambda *_: self.refresh())
         self.tree.bind("<<TreeviewSelect>>", self._on_tree_select)
+        self.tree.bind("<Button-1>", self._on_click, add="+")   # chạy trước lớp ttk đổi lựa chọn
 
     def load(self, rows: list, total_messages: int) -> None:
         self._rows, self._total = rows, total_messages
@@ -673,6 +682,7 @@ class ConversationSidebar(ttk.Frame):
         for conv_id, name, count, *_ in shown:
             self.tree.insert("", "end", iid=f"c{conv_id}", values=(name or f"ID {conv_id}", f"{count:,}"))
         if selected and self.tree.exists(selected[0]):
+            self._expect = selected[0]
             self.tree.selection_set(selected[0])
         self._programmatic = False
         self.note_var.set(f"Hiện {len(shown):,}/{matched:,} hội thoại" if matched > len(shown) else f"{matched:,} hội thoại")
@@ -682,15 +692,24 @@ class ConversationSidebar(ttk.Frame):
         iid = self.ALL_IID if conv_id is None else f"c{conv_id}"
         self._programmatic = True
         if self.tree.exists(iid):
-            self.tree.selection_set(iid)
+            self._expect = iid
+            if self.tree.selection() != (iid,):      # đặt lại lựa chọn cũ vẫn phát sinh sự kiện -> vòng lặp
+                self.tree.selection_set(iid)
             self.tree.see(iid)
         elif self.tree.selection():
             self.tree.selection_remove(*self.tree.selection())
         self._programmatic = False
 
+    def _on_click(self, _event=None) -> None:
+        """Người dùng thật sự bấm chuột: sự kiện chọn kèm theo là của người dùng, không phải do select() ở trên."""
+        self._expect = None
+
     def _on_tree_select(self, _event=None) -> None:
-        if self._programmatic:
-            return
         sel = self.tree.selection()
+        # Tk phát <<TreeviewSelect>> SAU khi lệnh selection_set trả về, nên cờ _programmatic đã tắt: so với lựa
+        # chọn mà chính select()/refresh() vừa đặt để không coi đó là người dùng bấm (coi nhầm sẽ lặp vô hạn).
+        if self._programmatic or (self._expect is not None and sel == (self._expect,)):
+            return
+        self._expect = None
         if sel:
             self.on_select(None if sel[0] == self.ALL_IID else sel[0][1:])
