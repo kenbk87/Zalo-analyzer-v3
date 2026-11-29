@@ -75,6 +75,14 @@ class BinNetFilterTests(unittest.TestCase):
         blob = struct.pack(">II", 1, 8 + len(payload)) + struct.pack(">II", 7, len(payload)) + payload
         self.assertEqual(describe_binnet(blob).params, {"a.b": "1", "a.c[0]": "true", "a.c[2]": "x"})
 
+    def test_non_byte_binnet_values_do_not_crash(self):
+        # Cột BinNet có thể bị ghi sai kiểu (INTEGER âm) trong một số bản DB: trước đây bytes(-1) ném
+        # "ValueError: negative count" làm hỏng cả quá trình phân tích.
+        self.assertEqual(binnet_views(-1), ("", "BinNet kiểu số: -1"))
+        self.assertEqual(binnet_views(123), ("", "BinNet kiểu số: 123"))
+        self.assertEqual(binnet_views(1.5), ("", "BinNet kiểu số: 1.5"))
+        self.assertEqual(binnet_views(memoryview(SAMPLE)), binnet_views(SAMPLE))
+
     def test_dump_shows_structure_and_hex(self):
         dump = dump_binnet(SAMPLE)
         self.assertIn("Cấu trúc TLV hợp lệ: 2 phần", dump)

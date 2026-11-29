@@ -357,6 +357,16 @@ class AndroidSourcesTests(unittest.TestCase):
         self.assertEqual(result.phones[777], "0907777666")         # danh sách dict con
         self.assertEqual(result.phones[999], "+84918889999")       # số nằm trong JSON của cột metadata
 
+    def test_negative_integer_binnet_does_not_break_analysis(self):
+        # Cột BinNet bị ghi sai kiểu (INTEGER -1) từng làm binnet_views gọi bytes(-1) -> "negative count".
+        self._main_db()
+        self._conv(self.dbs / "111" / "222.db", [
+            ("INSERT INTO ChatContent VALUES (222, ?, 'hi', '', -1)", (TS,))])
+
+        result = AnalysisService().run(self.root)
+        self.assertEqual(result.messages[0].binnet, "")
+        self.assertEqual(result.messages[0].binnet_detail, "BinNet kiểu số: -1")
+
     def test_phone_numbers_from_secondary_contact_db(self):
         self._main_db()
         make_db(self.dbs / "contact_backup.db", [

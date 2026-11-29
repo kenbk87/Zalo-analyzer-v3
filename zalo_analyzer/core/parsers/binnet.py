@@ -293,15 +293,26 @@ def _detail(info: BinNetInfo) -> str:
     return " ".join(parts)
 
 
-def binnet_views(raw: bytes | str | None) -> tuple[str, str]:
-    """-> (summary, detail). summary: chỉ dữ liệu chính; detail: tham số kỹ thuật."""
+def binnet_views(raw: bytes | bytearray | memoryview | int | float | str | None) -> tuple[str, str]:
+    """-> (summary, detail). summary: chỉ dữ liệu chính; detail: tham số kỹ thuật.
+
+    Cột BinNet khai báo BLOB nhưng SQLite có thể trả INTEGER/REAL nếu dữ liệu bị ghi sai kiểu; khi đó
+    không được gọi bytes(raw) (với số âm sẽ ném ValueError: negative count) mà hiển thị chính giá trị đó.
+    """
     if raw is None:
         return "", ""
     if isinstance(raw, str):
         return raw, ""
+    if isinstance(raw, (int, float)):
+        # Số nguyên/REAL không phải dữ liệu đọc được: để cột chính trống, chỉ ghi chú ở cột tham số.
+        return "", f"BinNet kiểu số: {raw}"
     if not raw:
         return "", ""
-    info = describe_binnet(bytes(raw))
+    try:
+        data = bytes(raw)
+    except (TypeError, ValueError):
+        return str(raw), ""
+    info = describe_binnet(data)
     return _summary(info), _detail(info)
 
 

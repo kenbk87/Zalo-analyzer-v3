@@ -413,7 +413,7 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
             sender_id=sid, conversation_id=conv_id, receiver_id=resolve_receiver(sid, conv_id, owner_id),
             timestamp_ms=ts_to_ms(ts), content=to_text(content), local_path=to_text(local_path),
             binnet=summary, binnet_detail=detail,
-            binnet_raw=bytes(binnet) if isinstance(binnet, (bytes, bytearray)) and binnet else None,
+            binnet_raw=(bytes(binnet) if isinstance(binnet, (bytes, bytearray, memoryview)) and binnet else None),
             source_file=src, account_id=owner_id, status=status, origin=origin, note=note,
         )
 
