@@ -45,7 +45,7 @@ class ExportService:
 
     # -- xuất theo lô (dữ liệu lớn) ------------------------------------------
     def export_by_batches(self, headers: list[str], batches, dest_dir: str | Path, fmt: str,
-                          info: dict | None = None, links=None) -> Path:
+                          info: dict | None = None, links=None, stem: str = "Zalo messages") -> Path:
         """Xuất khi KHÔNG dựng cả bảng trong RAM: `batches` sinh ra từng lô dòng (đúng thứ tự cột `headers`).
 
         CSV/HTML ghi nối tiếp; XLSX cũng ghi thẳng ra file nên bộ nhớ chỉ còn một lô.
@@ -54,11 +54,11 @@ class ExportService:
             raise ValueError(f"Định dạng không hỗ trợ: {fmt}")
         dest = Path(dest_dir)
         dest.mkdir(parents=True, exist_ok=True)
-        out = dest / f"Zalo messages.{fmt}"
+        out = dest / f"{stem}.{fmt}"
         if fmt == "csv":
             rows = self._csv_batches(headers, batches, out)
         elif fmt == "html":
-            rows = self._html_batches(headers, batches, out, info or {})
+            rows = self._html_batches(headers, batches, out, info or {}, title=stem)
         else:
             rows = self._xlsx_batches(headers, batches, out, info or {}, links)
         if not rows:
@@ -83,12 +83,12 @@ class ExportService:
         return rows
 
     @staticmethod
-    def _html_batches(headers: list[str], batches, out: Path, info: dict) -> int:
+    def _html_batches(headers: list[str], batches, out: Path, info: dict, title: str = "Zalo messages") -> int:
         meta = "".join(f"<li><b>{html.escape(str(k))}:</b> {html.escape(str(v))}</li>" for k, v in info.items())
         esc = html.escape
         rows = 0
         with open(out, "w", encoding="utf-8") as fd:
-            fd.write("<!DOCTYPE html><html><head><meta charset='utf-8'><title>Zalo messages</title>"
+            fd.write(f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title>"
                      "<style>body{font-family:Segoe UI,Arial,sans-serif;font-size:13px}"
                      "table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:3px 6px;vertical-align:top}"
                      "th{background:#eee}</style></head><body>"

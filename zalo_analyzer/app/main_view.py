@@ -18,10 +18,11 @@ from zalo_analyzer.app.widgets import (Card, ConversationSidebar, PercentBar, Pr
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, REPORT_TEMPLATE
 from zalo_analyzer.core.platforms.common import available_ram_mb
 from zalo_analyzer.core.procmon import hhmmss
-from zalo_analyzer.core.thumbnails import pillow_available
-from zalo_analyzer.core.timeutil import TZ_CHOICES, format_ms, parse_tz
+from zalo_analyzer.core.services.calls import format_duration
 from zalo_analyzer.core.services.summary import SUMMARY_COLUMNS
 from zalo_analyzer.core.store.case_store import Query
+from zalo_analyzer.core.thumbnails import pillow_available
+from zalo_analyzer.core.timeutil import TZ_CHOICES, format_ms, parse_day_ms, parse_tz
 
 try:  # tùy chọn: pip install tkinter-tooltip
     from tktooltip import ToolTip
@@ -37,6 +38,12 @@ CONTACT_SEARCH_DELAY = 250 # ms: gõ liên tục thì chỉ truy vấn một l�
 CALL_COLUMNS = ("Thời gian", "Hướng", "Liên hệ", "Zalo ID", "Loại", "Thời lượng", "Kết quả", "Nguồn")
 CALL_LIMIT = 5000           # hiển thị tối đa ngần này cuộc gọi; gõ ô tìm kiếm để lọc tiếp
 CALL_SEARCH_DELAY = 250     # ms
+PROFILE_COLUMNS = ("Thời gian", "Loại", "Chiều", "Nội dung", "Chi tiết", "Nguồn")
+PROFILE_KINDS = {"Tất cả": "all", "Tin nhắn": "message", "Cuộc gọi": "call", "Tệp đính kèm": "attachment"}
+PROFILE_LIMIT = 5000         # số sự kiện mới nhất nạp cho một hồ sơ; xuất hồ sơ vẫn lấy đủ
+PROFILE_CHUNK = 300          # chèn dần để hồ sơ lớn không chặn giao diện
+EXPORT_SCOPE_LABELS = {"messages": "Tin nhắn", "contacts": "Danh bạ", "profile": "Hồ sơ liên hệ",
+                       "calls": "Lịch sử cuộc gọi", "conversations": "Tổng quan", "logs": "Nhật ký"}
 
 
 class MainView(ttk.Frame):
@@ -53,6 +60,13 @@ class MainView(ttk.Frame):
         self._overview_after: str | None = None
         self._contact_after: str | None = None      # hẹn giờ lọc danh bạ (gõ liên tục không truy vấn liên tục)
         self._call_after: str | None = None         # hẹn giờ lọc lịch sử cuộc gọi
+        self._tab_kinds: dict[str, str] = {}         # tab nào xuất dữ liệu gì
+        self._export_kind = "messages"
+        self.profile_uid: str | None = None
+        self._profile_after: str | None = None
+        self._profile_rows: list[dict] = []
+        self._profile_pos = 0
+        self._profile_by_iid: dict[str, dict] = {}
         # Style 'Switch' chỉ có trong theme Forest; thiếu theme thì dùng Checkbutton thường
         self._switch = {"style": "Switch"} if "forest-dark" in self.style.theme_names() else {}
 
@@ -82,7 +96,7 @@ class MainView(ttk.Frame):
         file_menu.add_command(label="Mở thư mục ảnh đã giải nén...", command=self._pick_folder)
         file_menu.add_command(label="Mở kết quả đã lưu (.sqlite)...", command=self._pick_case)
         file_menu.add_separator()
-        file_menu.add_command(label="Xuất dữ liệu...", accelerator="Ctrl+E", command=self._on_export)
+        file_menu.add_command(label="Xuất dữ liệu tab đang xem...", accelerator="Ctrl+E", command=self._on_export)
         file_menu.add_command(label="Tạo báo cáo...", command=self._on_report)
         file_menu.add_separator()
         file_menu.add_command(label="Thoát", command=self._on_close)
@@ -217,7 +231,7 @@ class MainView(ttk.Frame):
             ttk.Button(inner, text=text, style=style, command=cmd).grid(row=2, column=i, padx=8, ipadx=6)
         self.welcome_status = tk.StringVar(value="")
         ttk.Label(inner, textvariable=self.welcome_status, style="Muted.TLabel").grid(row=3, column=0, columnspan=3, pady=(20, 0))
-        self.notebook.add(msg_tab, text="  Tin nhắn  ")
+        self._add_tab(msg_tab, "  Tin nhắn  ", "messages")
 
         # -- Danh bạ: liên hệ đã ghi xuống case DB khi phân tích (không cần đọc lại ảnh)
         contacts_tab = ttk.Frame(self.notebook, padding=8)
@@ -248,7 +262,8 @@ class MainView(ttk.Frame):
         self.contact_tree.grid(row=0, column=0, sticky="nsew")
         csb.grid(row=0, column=1, sticky="ns")
         self.contact_tree.bind("<Double-1>", self._on_contact_pick)
-        self.notebook.add(contacts_tab, text="  Danh bạ  ")
+        self._add_tab(contacts_tab, "  Danh bạ  ", "contacts")
+        self._build_profile_tab()
 
         # -- Lịch sử cuộc gọi: đọc bảng calls (hoặc quét BinNet của case DB cũ)
         calls_tab = ttk.Frame(self.notebook, padding=8)
@@ -279,7 +294,7 @@ class MainView(ttk.Frame):
         self.call_tree.grid(row=0, column=0, sticky="nsew")
         call_sb.grid(row=0, column=1, sticky="ns")
         self.call_tree.bind("<Double-1>", self._on_call_pick)
-        self.notebook.add(calls_tab, text="  Lịch sử cuộc gọi  ")
+        self._add_tab(calls_tab, "  Lịch sử cuộc gọi  ", "calls")
 
         # -- Tổng quan
         ov = ttk.Frame(self.notebook, padding=10)
@@ -324,7 +339,7 @@ class MainView(ttk.Frame):
         self.conv_tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
         self.conv_tree.bind("<Double-1>", self._on_conversation_pick)
-        self.notebook.add(ov, text="  Tổng quan  ")
+        self._add_tab(ov, "  Tổng quan  ", "conversations")
 
         # -- Nhật ký
         log = ttk.Frame(self.notebook, padding=8)
@@ -332,10 +347,93 @@ class MainView(ttk.Frame):
         log.rowconfigure(0, weight=1)
         self.log_box = scrolledtext.ScrolledText(log, state="disabled", wrap="word")
         self.log_box.grid(row=0, column=0, sticky="nsew")
-        self.notebook.add(log, text="  Nhật ký  ")
+        self._add_tab(log, "  Nhật ký  ", "logs")
+
+    def _build_profile_tab(self) -> None:
+        """Hồ sơ 360°: thông tin liên hệ, các con số tổng hợp và dòng thời gian tin nhắn/cuộc gọi."""
+        tab = ttk.Frame(self.notebook, padding=8)
+        self.profile_tab = tab
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(3, weight=1)
+
+        head = ttk.Frame(tab)
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        head.columnconfigure(0, weight=1)
+        self.profile_title_var = tk.StringVar(value="Hồ sơ liên hệ")
+        ttk.Label(head, textvariable=self.profile_title_var, style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        self.profile_sub_var = tk.StringVar(value="Chọn một liên hệ ở tab Danh bạ rồi nhấp đúp để xem hồ sơ.")
+        ttk.Label(head, textvariable=self.profile_sub_var, style="Muted.TLabel").grid(row=1, column=0, sticky="w")
+        actions = ttk.Frame(head)
+        actions.grid(row=0, column=1, rowspan=2, sticky="e")
+        self.btn_profile_msg = ttk.Button(actions, text="Mở trong Tin nhắn", command=self._profile_open_messages,
+                                          state="disabled")
+        self.btn_profile_msg.pack(side="left", padx=(0, 8))
+        self.btn_profile_export = ttk.Button(actions, text="Xuất hồ sơ", command=self._on_export,
+                                             state="disabled")
+        self.btn_profile_export.pack(side="left")
+
+        cards = ttk.Frame(tab)
+        cards.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.profile_stat_vars: dict[str, tk.StringVar] = {}
+        for i, caption in enumerate(("Tin nhắn", "Gửi", "Nhận", "Cuộc gọi", "Gọi nhỡ", "Tệp đính kèm")):
+            cards.columnconfigure(i, weight=1, uniform="profile")
+            card = Card(cards, caption, padding=(10, 6))
+            card.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            var = tk.StringVar(value="—")
+            self.profile_stat_vars[caption] = var
+            ttk.Label(card.body, textvariable=var, style="Kpi.TLabel").pack(anchor="w")
+
+        filters = ttk.Frame(tab)
+        filters.grid(row=2, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(filters, text="Loại:", style="Muted.TLabel").pack(side="left")
+        self.profile_kind_var = tk.StringVar(value="Tất cả")
+        kind = ttk.Combobox(filters, textvariable=self.profile_kind_var, values=tuple(PROFILE_KINDS),
+                            width=13, state="readonly")
+        kind.pack(side="left", padx=(4, 12))
+        kind.bind("<<ComboboxSelected>>", lambda _e: self._load_profile())
+        ttk.Label(filters, text="Từ ngày:", style="Muted.TLabel").pack(side="left")
+        self.profile_from_var = tk.StringVar(value="")
+        from_entry = ttk.Entry(filters, textvariable=self.profile_from_var, width=11)
+        from_entry.pack(side="left", padx=(4, 10))
+        ttk.Label(filters, text="Đến ngày:", style="Muted.TLabel").pack(side="left")
+        self.profile_to_var = tk.StringVar(value="")
+        to_entry = ttk.Entry(filters, textvariable=self.profile_to_var, width=11)
+        to_entry.pack(side="left", padx=(4, 4))
+        ttk.Label(filters, text="(YYYY-MM-DD)", style="Muted.TLabel").pack(side="left", padx=(0, 10))
+        ttk.Button(filters, text="Lọc", width=7, command=self._load_profile).pack(side="left", padx=(0, 6))
+        ttk.Button(filters, text="Xóa lọc", width=8, command=self._clear_profile_filter).pack(side="left")
+        self.profile_count_var = tk.StringVar(value="")
+        ttk.Label(filters, textvariable=self.profile_count_var, style="Muted.TLabel").pack(side="right")
+        for entry in (from_entry, to_entry):
+            entry.bind("<Return>", lambda _e: self._load_profile())
+
+        tree_wrap = ttk.Frame(tab)
+        tree_wrap.grid(row=3, column=0, sticky="nsew")
+        tree_wrap.columnconfigure(0, weight=1)
+        tree_wrap.rowconfigure(0, weight=1)
+        self.profile_tree = ttk.Treeview(tree_wrap, columns=PROFILE_COLUMNS, show="headings", selectmode="browse")
+        for col, width, anchor in zip(PROFILE_COLUMNS, (145, 100, 75, 310, 230, 180),
+                                      ("w", "w", "w", "w", "w", "w")):
+            self.profile_tree.heading(col, text=col)
+            self.profile_tree.column(col, width=width, anchor=anchor, stretch=col == "Nội dung")
+        psb = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.profile_tree.yview)
+        self.profile_tree.configure(yscrollcommand=psb.set)
+        self.profile_tree.grid(row=0, column=0, sticky="nsew")
+        psb.grid(row=0, column=1, sticky="ns")
+        self.profile_tree.bind("<Double-1>", self._on_profile_event_pick)
+        self.profile_empty_var = tk.StringVar(value="Hồ sơ sẽ hiện ở đây sau khi bạn chọn một liên hệ.")
+        self.profile_empty = ttk.Label(tree_wrap, textvariable=self.profile_empty_var, style="Muted.TLabel")
+        self.profile_empty.place(relx=0.5, rely=0.35, anchor="center")
+        self._add_tab(tab, "  Hồ sơ liên hệ  ", "profile")
+        self.notebook.tab(tab, state="disabled")       # chỉ mở sau khi chọn liên hệ
+
+    def _add_tab(self, widget, text: str, kind: str) -> None:
+        """Thêm tab và nhớ tab này xuất loại dữ liệu nào (xem _on_tab_changed)."""
+        self.notebook.add(widget, text=text)
+        self._tab_kinds[str(widget)] = kind
 
     def _build_actions(self) -> None:
-        card = Card(self, "Xuất dữ liệu", padding=(14, 8))
+        card = Card(self, "Xuất dữ liệu tab đang xem", padding=(14, 8))
         card.grid(row=3, column=0, sticky="ew", padx=12, pady=8)
         box = card.body
         self.fmt_var = tk.StringVar(value="xlsx")
@@ -343,18 +441,24 @@ class MainView(ttk.Frame):
             ttk.Radiobutton(box, text=text, variable=self.fmt_var, value=value).grid(row=0, column=i, padx=(0, 16))
         self.attach_var = tk.BooleanVar(value=True)
         self.delete_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(box, text="Kèm tệp đính kèm", variable=self.attach_var).grid(row=0, column=3, padx=(12, 16))
+        self.attach_check = ttk.Checkbutton(box, text="Kèm tệp đính kèm", variable=self.attach_var)
+        self.attach_check.grid(row=0, column=3, padx=(12, 16))
         ttk.Checkbutton(box, text="Xóa thư mục làm việc sau khi xuất",
                         variable=self.delete_var).grid(row=0, column=4, padx=(0, 16))
         box.columnconfigure(5, weight=1)
-        self.btn_export = ttk.Button(box, text="Xuất", style="Accent.TButton", command=self._on_export)
+        self.btn_export = ttk.Button(box, text="Xuất tab này", style="Accent.TButton", command=self._on_export)
         self.btn_export.grid(row=0, column=6, padx=(0, 12), ipadx=10)
         self.btn_open = ttk.Button(box, text="Mở thư mục xuất", command=self._on_open)
         self.btn_open.grid(row=0, column=7, padx=(0, 12))
         self.btn_report = ttk.Button(box, text="Tạo báo cáo", command=self._on_report)
         self.btn_report.grid(row=0, column=8)
+        self.export_scope_var = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.export_scope_var, style="Muted.TLabel").grid(
+            row=1, column=0, columnspan=9, sticky="w", pady=(6, 0))
         if ToolTip:
             ToolTip(self.btn_report, "Tạo báo cáo .docx từ template Report.docx")
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self._on_tab_changed()
 
     def _build_status(self) -> None:
         bar = ttk.Frame(self, padding=(12, 2, 12, 8))
@@ -503,10 +607,25 @@ class MainView(ttk.Frame):
         self.notebook.select(0)
         self.table.focus_search()
 
+    def _on_tab_changed(self, _event=None) -> None:
+        """Đổi tab: đổi luôn phạm vi xuất và bật/tắt ô đính kèm (chỉ tab Tin nhắn mới có tệp)."""
+        kind = self._tab_kinds.get(self.notebook.select(), "messages")
+        self._export_kind = kind
+        self.export_scope_var.set(f"Phạm vi xuất: dữ liệu tab {EXPORT_SCOPE_LABELS.get(kind, kind)}")
+        self.attach_check.state(["!disabled"] if kind == "messages" else ["disabled"])
+
     def _on_export(self) -> None:
+        kind = self._export_kind
+        if kind == "profile" and not self.profile_uid:
+            self.show_warning("Hãy chọn một liên hệ ở tab Danh bạ trước khi xuất hồ sơ.")
+            return
         dest = fd.askdirectory(title="Chọn thư mục xuất", initialdir=self.last_export_dir or None)
-        if dest:
-            self.controller.export(self.fmt_var.get(), dest, self.attach_var.get(), self.delete_var.get())
+        if not dest:
+            return
+        log_text = self.log_box.get("1.0", "end-1c") if kind == "logs" else ""
+        self.controller.export(self.fmt_var.get(), dest, self.attach_var.get(), self.delete_var.get(),
+                               dataset=kind, log_text=log_text,
+                               profile_uid=self.profile_uid if kind == "profile" else "")
 
     def _on_open(self) -> None:
         if self.last_export_dir and os.path.isdir(self.last_export_dir):
@@ -612,6 +731,7 @@ class MainView(ttk.Frame):
         self._load_contacts()
         self.call_var.set("")
         self._load_calls()
+        self._reset_profile()
         v = self.info_vars
         v["Nền tảng"].set(meta.get("platform", "—"))
         v["ID chủ tài khoản"].set(", ".join(str(a["id"]) for a in meta.get("accounts", [])) or "—")
@@ -675,6 +795,8 @@ class MainView(ttk.Frame):
             self._load_contacts()            # định dạng lại "Tin cuối" theo múi giờ mới
         if getattr(self, "call_tree", None) is not None and self._last_meta:
             self._load_calls()               # định dạng lại thời gian cuộc gọi
+        if self.profile_uid and self._last_meta:
+            self._load_profile()             # định dạng lại mốc thời gian và dòng thời gian hồ sơ
         self._update_stat()
 
     def _update_stat(self) -> None:
@@ -720,15 +842,176 @@ class MainView(ttk.Frame):
             self.contact_count_var.set(f"{len(rows):,} liên hệ")
 
     def _on_contact_pick(self, _event=None) -> None:
-        """Nhấp đúp một liên hệ: lọc tab Tin nhắn theo đúng hội thoại 1-1 của người đó."""
+        """Nhấp đúp một liên hệ: mở hồ sơ 360° (thay vì chỉ lọc tab Tin nhắn)."""
         sel = self.contact_tree.selection()
         if not sel:
             return
         values = self.contact_tree.item(sel[0], "values")
         if len(values) < 2:
             return
-        self.table.apply_filter(str(values[1]), "conversation_id", exact=True)
+        self._show_contact_profile(str(values[1]))
+
+    def _show_contact_profile(self, uid: str) -> None:
+        store = getattr(self.table, "store", None)
+        if store is None:
+            return
+        if str(uid) != self.profile_uid:
+            self.profile_kind_var.set("Tất cả")
+            self.profile_from_var.set("")
+            self.profile_to_var.set("")
+        self.profile_uid = str(uid)
+        self.notebook.tab(self.profile_tab, state="normal")
+        self.btn_profile_msg.config(state="normal")
+        self.btn_profile_export.config(state="normal")
+        self.notebook.select(self.profile_tab)
+        self._load_profile()
+
+    def _render_profile_header(self, profile: dict) -> None:
+        name = profile.get("name") or "(chưa có tên)"
+        self.profile_title_var.set(name)
+        parts = [f"Zalo ID: {profile.get('uid', '')}"]
+        if profile.get("phone"):
+            parts.append(profile["phone"])
+        if profile.get("source"):
+            parts.append(f"Nguồn: {profile['source']}")
+        if profile.get("first"):
+            parts.append(f"{profile['first']} → {profile.get('last', '—')}")
+        if profile.get("duration"):
+            parts.append(f"Tổng gọi: {format_duration(profile['duration'])}")
+        self.profile_sub_var.set("  •  ".join(parts))
+        for key, value in (("Tin nhắn", profile.get("messages", 0)), ("Gửi", profile.get("sent", 0)),
+                           ("Nhận", profile.get("received", 0)), ("Cuộc gọi", profile.get("calls", 0)),
+                           ("Gọi nhỡ", profile.get("calls_missed", 0)),
+                           ("Tệp đính kèm", profile.get("attachments", 0))):
+            self.profile_stat_vars[key].set(f"{int(value or 0):,}")
+
+    def _profile_bounds(self) -> tuple[int | None, int | None] | None:
+        try:
+            start = parse_day_ms(self.profile_from_var.get(), self.controller.tz_hours)
+            end = parse_day_ms(self.profile_to_var.get(), self.controller.tz_hours, end=True)
+        except ValueError as exc:
+            self.show_warning(str(exc))
+            return None
+        if start is not None and end is not None and start > end:
+            self.show_warning("Ngày bắt đầu phải trước hoặc bằng ngày kết thúc.")
+            return None
+        return start, end
+
+    def _load_profile(self) -> None:
+        if self._profile_after is not None:
+            self.after_cancel(self._profile_after)
+            self._profile_after = None
+        tree = self.profile_tree
+        tree.delete(*tree.get_children())
+        self._profile_rows, self._profile_pos = [], 0
+        self._profile_by_iid.clear()
+        store = getattr(self.table, "store", None)
+        if store is None or not self.profile_uid:
+            self.profile_count_var.set("")
+            self.profile_empty_var.set("Chọn một liên hệ ở tab Danh bạ rồi nhấp đúp để xem hồ sơ.")
+            self.profile_empty.place(relx=0.5, rely=0.35, anchor="center")
+            return
+        profile = store.contact_profile(self.profile_uid, self.controller.tz_hours)
+        if profile is None:
+            self.show_warning("Không tìm thấy liên hệ này trong case DB.")
+            self._reset_profile()
+            return
+        self._render_profile_header(profile)
+        bounds = self._profile_bounds()
+        if bounds is None:
+            self.profile_count_var.set("")
+            self.profile_empty_var.set("Ngày lọc không hợp lệ. Nhập theo dạng YYYY-MM-DD.")
+            self.profile_empty.place(relx=0.5, rely=0.35, anchor="center")
+            return
+        start, end = bounds
+        kind = PROFILE_KINDS.get(self.profile_kind_var.get(), "all")
+        try:
+            rows = store.contact_timeline(self.profile_uid, self.controller.tz_hours, kind, start, end,
+                                          PROFILE_LIMIT + 1)
+        except Exception as exc:                       # case DB lỗi/đang bị khóa
+            self.show_error(f"Không đọc được hồ sơ: {exc}")
+            return
+        truncated = len(rows) > PROFILE_LIMIT
+        if truncated:
+            rows = rows[:PROFILE_LIMIT]
+        if not rows:
+            self.profile_count_var.set("0 sự kiện")
+            self.profile_empty_var.set("Không có sự kiện nào khớp bộ lọc." if (start is not None or end is not None)
+                                       else "Liên hệ này chưa có tin nhắn hoặc cuộc gọi.")
+            self.profile_empty.place(relx=0.5, rely=0.35, anchor="center")
+            return
+        self.profile_empty.place_forget()
+        self.profile_count_var.set(f"{len(rows):,} sự kiện" + (" mới nhất" if truncated else ""))
+        self._profile_rows = rows
+        self._render_profile_step()
+
+    def _render_profile_step(self) -> None:
+        """Chèn dần dòng thời gian để hồ sơ lớn không làm treo giao diện."""
+        self._profile_after = None
+        end = min(self._profile_pos + PROFILE_CHUNK, len(self._profile_rows))
+        for event in self._profile_rows[self._profile_pos:end]:
+            iid = f"{event['kind'][0]}-{event.get('id', '')}"
+            self.profile_tree.insert("", "end", iid=iid, values=(
+                event.get("time") or "—", event.get("kind_label") or "—",
+                event.get("direction") or "—", event.get("title") or "—",
+                event.get("detail") or "—", event.get("source") or "—"))
+            self._profile_by_iid[iid] = event
+        self._profile_pos = end
+        if end < len(self._profile_rows):
+            self._profile_after = self.after(1, self._render_profile_step)
+
+    def _on_profile_event_pick(self, _event=None) -> None:
+        sel = self.profile_tree.selection()
+        event = self._profile_by_iid.get(sel[0]) if sel else None
+        if not event:
+            return
+        row_id = event.get("id")
+        if event.get("kind") == "message":
+            store = getattr(self.table, "store", None)
+            row = store.row(int(row_id), self.controller.tz_hours) if store is not None and row_id is not None else None
+            if row:
+                has_file = store.attachment_ref(int(row_id)) is not None
+                RowDetailDialog(self.master, row,
+                                (lambda: self.controller.open_attachment(int(row_id))) if has_file else None)
+            return
+        RowDetailDialog(self.master, {
+            "Thời gian": event.get("time") or "—", "Loại": event.get("title") or "—",
+            "Chiều": event.get("direction") or "—", "Chi tiết": event.get("detail") or "—",
+            "Nguồn": event.get("source") or "—", "Zalo ID": self.profile_uid or "—"})
+
+    def _profile_open_messages(self) -> None:
+        if not self.profile_uid:
+            return
+        self.table.apply_filter(self.profile_uid, "conversation_id", exact=True)
         self.notebook.select(0)
+
+    def _clear_profile_filter(self) -> None:
+        self.profile_kind_var.set("Tất cả")
+        self.profile_from_var.set("")
+        self.profile_to_var.set("")
+        self._load_profile()
+
+    def _reset_profile(self) -> None:
+        if self._profile_after is not None:
+            self.after_cancel(self._profile_after)
+            self._profile_after = None
+        self.profile_uid = None
+        self._profile_rows, self._profile_pos = [], 0
+        self._profile_by_iid.clear()
+        self.profile_tree.delete(*self.profile_tree.get_children())
+        self.profile_title_var.set("Hồ sơ liên hệ")
+        self.profile_sub_var.set("Chọn một liên hệ ở tab Danh bạ rồi nhấp đúp để xem hồ sơ.")
+        self.profile_kind_var.set("Tất cả")
+        self.profile_from_var.set("")
+        self.profile_to_var.set("")
+        self.profile_count_var.set("")
+        self.profile_empty_var.set("Hồ sơ sẽ hiện ở đây sau khi bạn chọn một liên hệ.")
+        self.profile_empty.place(relx=0.5, rely=0.35, anchor="center")
+        for var in self.profile_stat_vars.values():
+            var.set("—")
+        self.btn_profile_msg.config(state="disabled")
+        self.btn_profile_export.config(state="disabled")
+        self.notebook.tab(self.profile_tab, state="disabled")
 
     # ---- lịch sử cuộc gọi (bảng calls hoặc BinNet của case DB cũ)
     def _on_call_search(self, *_args) -> None:

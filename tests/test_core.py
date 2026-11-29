@@ -11,7 +11,7 @@ from zalo_analyzer.core.parsers.binnet import BinNetError, binnet_to_dict, parse
 from zalo_analyzer.core.recovery.journal import MAGIC, page_checksum
 from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
 from zalo_analyzer.core.services.dataframe import build_dataframe
-from zalo_analyzer.core.timeutil import format_tz, parse_tz
+from zalo_analyzer.core.timeutil import format_ms, format_tz, parse_day_ms, parse_tz
 
 # Mẫu BinNet thật từ bytedata.txt (đã sửa "" -> ")
 SAMPLE = (b'\x00\x00\x00\x06\x00\x00\x00\x93\x00\x00\x00,\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00-\x00\x00\x00\x13'
@@ -60,6 +60,16 @@ class TimeTests(unittest.TestCase):
             self.assertEqual(parse_tz(format_tz(h)), h)
         with self.assertRaises(ValueError):
             parse_tz("GMT+7")
+
+    def test_day_filter_bounds_follow_display_timezone(self):
+        self.assertIsNone(parse_day_ms("", 7))
+        start = parse_day_ms("2023-11-15", 7)
+        end = parse_day_ms("2023-11-15", 7, end=True)
+        self.assertEqual(format_ms(start, 7), "2023-11-15 00:00:00")
+        self.assertEqual(format_ms(end, 7), "2023-11-15 23:59:59")
+        self.assertEqual(end - start, 86_400_000 - 1)
+        with self.assertRaises(ValueError):
+            parse_day_ms("15/11/2023", 7)
 
 
 class AndroidTests(unittest.TestCase):

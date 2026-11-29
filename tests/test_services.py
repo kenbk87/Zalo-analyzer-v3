@@ -1,3 +1,4 @@
+import csv
 import html
 import io
 import re
@@ -148,6 +149,46 @@ class XlsxExportTests(unittest.TestCase):
         self.assertEqual(len(head), len(first))
         self.assertEqual(first[0], "1")
 
+
+    def test_export_uses_the_active_tab_dataset(self):
+        """Mỗi tab xuất đúng bảng của tab đó, không phải lúc nào cũng xuất tin nhắn."""
+        from zalo_analyzer.core.models import Account, Message, ParseResult
+        from zalo_analyzer.core.store.case_store import write_case
+        import zalo_analyzer.core.jobs as jobs
+        from zalo_analyzer.core.reporter import NULL_REPORTER
+        msgs = [
+            Message(1, 2, 2, 1_700_000_000_000, "xin chào", account_id=1),
+            Message(1, 2, 2, 1_700_000_001_000, "", account_id=1,
+                    binnet_detail="[recommened.calltime] calltype=0; duration=90"),
+        ]
+        result = ParseResult("android", self.root, [Account(1, "Chủ máy")], {2: "Bạn A"}, msgs, 1)
+        case = self.root / "tabs.sqlite"
+        write_case(case, result)
+        cases = {
+            "contacts": ("Zalo contacts.csv", ["Zalo ID", "Tên"]),
+            "profile": ("Zalo profile 2.csv", ["Thời gian", "Loại"]),
+            "calls": ("Zalo calls.csv", ["Thời gian", "Hướng"]),
+            "conversations": ("Zalo conversations.csv", ["Zalo ID", "Hội thoại"]),
+            "logs": ("Zalo audit_log.csv", ["STT", "Nội dung nhật ký"]),
+        }
+        for dataset, (filename, head) in cases.items():
+            dest = self.root / dataset
+            out = jobs.export_job(NULL_REPORTER, {
+                "case_path": str(case), "fmt": "csv", "dest": str(dest), "with_attachments": True,
+                "tz": 7.0, "audit": [], "dataset": dataset, "log_text": "dòng một\ndòng hai\n",
+                "profile_uid": "2"})
+            self.assertEqual(Path(out["file"]).name, filename)
+            with open(out["file"], encoding="utf-8-sig", newline="") as f:
+                rows = list(csv.reader(f))
+            self.assertEqual(rows[0][:len(head)], head)
+            self.assertTrue(rows[1:], dataset)
+            self.assertFalse((dest / "Attachments").exists(), dataset)   # chỉ tab Tin nhắn mới kèm tệp
+        dest = self.root / "calls_xlsx"
+        out = jobs.export_job(NULL_REPORTER, {
+            "case_path": str(case), "fmt": "xlsx", "dest": str(dest), "with_attachments": False,
+            "tz": 7.0, "audit": [], "dataset": "calls"})
+        self.assertEqual(self._sheet(out["file"], 1),
+                         ["Thời gian", "Hướng", "Liên hệ", "Zalo ID", "Loại", "Thời lượng", "Kết quả", "Nguồn"])
 
 if __name__ == "__main__":
     unittest.main()

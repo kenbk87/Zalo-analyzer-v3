@@ -19,10 +19,11 @@ from zalo_analyzer.core.services.export_service import ExportService
 from zalo_analyzer.core.services.report_service import ReportService
 from zalo_analyzer.core.thumbnails import make_thumbnail, source_identity, thumb_key, thumb_path
 from zalo_analyzer.core.store.case_store import CaseStore, CaseWriter, Query, attachments_from_meta, update_meta
-from zalo_analyzer.core.timeutil import format_tz
+from zalo_analyzer.core.timeutil import format_ms, format_tz
 
 
 SMALL_EXPORT = 200_000     # tới ngưỡng này thì xuất qua DataFrame (giữ định dạng đầy đủ), trên nữa thì ghi theo lô
+DATASETS = ("messages", "contacts", "profile", "calls", "conversations", "logs")
 
 
 def rows_in_pages(store: CaseStore, tz: float, size: int = 5000):
@@ -102,7 +103,13 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
 
 
 def export_job(rp: Reporter, p: dict) -> dict:
-    """p: case_path, fmt, dest, with_attachments, tz, audit (các mục hiện có)."""
+    """Xuất dữ liệu của TAB đang xem: messages / contacts / calls / conversations / logs.
+
+    p: case_path, fmt, dest, with_attachments, tz, audit (các mục hiện có), dataset, log_text (tab Nhật ký).
+    """
+    dataset = p.get("dataset") or "messages"
+    if dataset not in DATASETS:
+        raise ValueError(f"Loại dữ liệu không hỗ trợ: {dataset}")
     before = len(p["audit"])
     audit = AuditLog.from_entries(p["audit"])
     svc = ExportService(audit, rp)
@@ -110,27 +117,74 @@ def export_job(rp: Reporter, p: dict) -> dict:
     store = CaseStore(p["case_path"])
     try:
         meta = store.meta()
-        rp.log("Đang đếm bản ghi trong cơ sở dữ liệu kết quả...")
-        total = store.count(Query(), tz)
-        headers = ["STT", *store.labels(tz)]     # page() đã kèm số thứ tự ở đầu mỗi dòng
-        # Vụ việc lớn: ghi theo lô để RAM chỉ còn một trang; vụ việc nhỏ: dựng DataFrame để giữ định dạng đầy đủ.
-        df = store.to_dataframe(tz) if total <= SMALL_EXPORT else None
-        links = store.attachment_links() if p.get("with_attachments") else None
-        info = {
+        common = {
             "Công cụ": "Zalo Analyzer", "Nền tảng": meta.get("platform", ""), "Múi giờ hiển thị": format_tz(tz),
             "SHA-256 file ảnh": meta.get("sha256") or "(phân tích từ thư mục, không có hash)",
-            "Số tin nhắn": total, "Số hội thoại": meta.get("conversation_count", 0),
-            "Tin nhắn phục hồi": meta.get("recovered_total", 0),
+            "Số hội thoại": meta.get("conversation_count", 0),
         }
-        if df is not None:
-            out = svc.export_messages(df, p["dest"], p["fmt"], info, links=links)
-        else:
-            rp.log(f"{total} tin nhắn: xuất theo từng lô để không dùng hết bộ nhớ...")
-            out = svc.export_by_batches(headers, rows_in_pages(store, tz), p["dest"], p["fmt"], info, links=links)
+        if dataset == "messages":
+            rp.log("Đang đếm bản ghi trong cơ sở dữ liệu kết quả...")
+            total = store.count(Query(), tz)
+            headers = ["STT", *store.labels(tz)]     # page() đã kèm số thứ tự ở đầu mỗi dòng
+            # Vụ việc lớn: ghi theo lô để RAM chỉ còn một trang; nhỏ: dựng DataFrame để giữ định dạng đầy đủ.
+            df = store.to_dataframe(tz) if total <= SMALL_EXPORT else None
+            links = store.attachment_links() if p.get("with_attachments") else None
+            info = {**common, "Số tin nhắn": total, "Tin nhắn phục hồi": meta.get("recovered_total", 0)}
+            if df is not None:
+                out = svc.export_messages(df, p["dest"], p["fmt"], info, links=links)
+            else:
+                rp.log(f"{total} tin nhắn: xuất theo từng lô để không dùng hết bộ nhớ...")
+                out = svc.export_by_batches(headers, rows_in_pages(store, tz), p["dest"], p["fmt"], info, links=links)
+        elif dataset == "contacts":
+            rows = store.contacts(tz, limit=None, raw=True)
+            headers = ["Zalo ID", "Tên", "Điện thoại", "Tin nhắn", "Đã gửi", "Tin cuối", "Nguồn"]
+            info = {**common, "Số liên hệ": len(rows)}
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo contacts")
+        elif dataset == "calls":
+            rows = [row[1:] for row in store.calls(tz, limit=None)]     # bỏ msg_id nội bộ
+            headers = ["Thời gian", "Hướng", "Liên hệ", "Zalo ID", "Loại", "Thời lượng", "Kết quả", "Nguồn"]
+            info = {**common, "Số cuộc gọi": len(rows)}
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo calls")
+        elif dataset == "profile":
+            uid = str(p.get("profile_uid") or "")
+            profile = store.contact_profile(uid, tz)
+            if profile is None:
+                raise ValueError("Không tìm thấy liên hệ cần xuất hồ sơ")
+            events = store.contact_timeline(uid, tz, limit=None)
+            headers = ["Thời gian", "Loại", "Chiều", "Nội dung", "Chi tiết", "Nguồn"]
+            rows = [(e.get("time", ""), e.get("kind_label", ""), e.get("direction", ""),
+                     e.get("title", ""), e.get("detail", ""), e.get("source", "")) for e in events]
+            info = {**common, "Liên hệ": profile.get("name") or "(chưa có tên)", "Zalo ID": uid,
+                    "Điện thoại": profile.get("phone") or "—", "Tin nhắn": profile.get("messages", 0),
+                    "Đã gửi": profile.get("sent", 0), "Đã nhận": profile.get("received", 0),
+                    "Cuộc gọi": profile.get("calls", 0), "Gọi nhỡ": profile.get("calls_missed", 0),
+                    "Tệp đính kèm": profile.get("attachments", 0),
+                    "Từ": profile.get("first") or "—", "Đến": profile.get("last") or "—"}
+            safe_uid = re.sub(r"[^\w.-]+", "_", uid).strip("_") or "contact"
+            stem = f"Zalo profile {safe_uid}"
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem=stem)
+        elif dataset == "conversations":
+            summary = meta.get("summary") or []
+            rows = [(str(cid), name or "", count, format_ms(first, tz), format_ms(last, tz))
+                    for cid, name, count, first, last in summary]
+            headers = ["Zalo ID", "Hội thoại", "Số tin nhắn", "Bắt đầu", "Kết thúc"]
+            info = {**common, "Số hội thoại": len(rows)}
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo conversations")
+        else:  # logs: xuất đúng những dòng đang thấy ở tab Nhật ký
+            lines = (p.get("log_text") or "").splitlines()
+            while lines and not lines[-1].strip():
+                lines.pop()
+            if not lines:       # gọi trực tiếp không có log_text: dựng từ audit đã lưu
+                lines = [f"{e.get('time_utc', '')} {e.get('action', '')}: {e.get('detail', '')}"
+                         for e in (p.get("audit") or [])]
+            rows = [(i, line) for i, line in enumerate(lines, 1)]
+            headers = ["STT", "Nội dung nhật ký"]
+            info = {**common, "Số dòng nhật ký": len(rows)}
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo audit_log")
     finally:
         store.close()
     attachments = attachments_from_meta(meta)
-    if p.get("with_attachments") and attachments:
+    if dataset == "messages" and p.get("with_attachments") and attachments:
         n = svc.copy_attachments(attachments, p["dest"])
         rp.log(f"Đã sao chép {n} tệp đính kèm")
     audit.write(Path(p["dest"]) / "audit_log.json")

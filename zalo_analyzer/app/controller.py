@@ -29,6 +29,8 @@ from zalo_analyzer.core.tasks import Task, TaskRunner
 from zalo_analyzer.core.thumbnails import THUMB_SIZE
 
 JOBS_MODULE = "zalo_analyzer.core.jobs"
+EXPORT_LABELS = {"messages": "tin nhắn", "contacts": "danh bạ", "profile": "hồ sơ liên hệ",
+                 "calls": "cuộc gọi", "conversations": "hội thoại", "logs": "nhật ký"}
 DEFAULT_CASE_DIR = Path.home() / ".zalo_analyzer" / "cases"
 DEFAULT_CACHE_DIR = Path.home() / ".zalo_analyzer" / "cache"
 DEFAULT_THUMB_DIR = Path.home() / ".zalo_analyzer" / "thumbs"
@@ -213,14 +215,20 @@ class AppController:
         self.view.apply_timezone(hours)
 
     # ================================================================ xuất / báo cáo
-    def export(self, fmt: str, dest: str, with_attachments: bool, delete_after: bool = False) -> None:
+    def export(self, fmt: str, dest: str, with_attachments: bool, delete_after: bool = False,
+               dataset: str = "messages", log_text: str = "", profile_uid: str = "") -> None:
+        """Xuất đúng dữ liệu của tab đang xem; tab Nhật ký gửi kèm phần chữ đang hiển thị.
+
+        Tab Hồ sơ liên hệ gửi kèm Zalo ID để xuất toàn bộ dòng thời gian của liên hệ đó.
+        """
         if not self.case_path:
             self.view.show_warning("Chưa có dữ liệu để trích xuất.")
             return
         if not dest:
             return
         params = {"case_path": self.case_path, "fmt": fmt, "dest": dest, "tz": self.tz_hours,
-                  "with_attachments": bool(with_attachments), "audit": list(self.audit.entries)}
+                  "with_attachments": bool(with_attachments), "audit": list(self.audit.entries),
+                  "dataset": dataset, "log_text": log_text, "profile_uid": profile_uid}
 
         def done(payload: dict) -> None:
             self.audit.entries.extend(payload["audit_new"])
@@ -229,7 +237,8 @@ class AppController:
             if delete_after:   # chỉ xóa SAU khi xuất xong, và có xác nhận
                 self.delete_extracted()
 
-        self._start("export", f"Xuất {fmt.upper()}", "export_job", params, done)
+        label = EXPORT_LABELS.get(dataset, "dữ liệu")
+        self._start("export", f"Xuất {label} ({fmt.upper()})", "export_job", params, done)
 
     def create_report(self, output: str, template: str | None = None) -> None:
         if not self.case_path:
