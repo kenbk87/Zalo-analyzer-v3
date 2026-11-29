@@ -37,6 +37,8 @@ CONTACT_SEARCH_DELAY = 250 # ms: gõ liên tục thì chỉ truy vấn một l�
 CALL_COLUMNS = ("Thời gian", "Hướng", "Liên hệ", "Zalo ID", "Loại", "Thời lượng", "Kết quả", "Nguồn")
 CALL_LIMIT = 5000           # hiển thị tối đa ngần này cuộc gọi; gõ ô tìm kiếm để lọc tiếp
 CALL_SEARCH_DELAY = 250     # ms
+EXPORT_SCOPE_LABELS = {"messages": "Tin nhắn", "contacts": "Danh bạ", "calls": "Lịch sử cuộc gọi",
+                       "conversations": "Tổng quan", "logs": "Nhật ký"}
 
 
 class MainView(ttk.Frame):
@@ -53,6 +55,8 @@ class MainView(ttk.Frame):
         self._overview_after: str | None = None
         self._contact_after: str | None = None      # hẹn giờ lọc danh bạ (gõ liên tục không truy vấn liên tục)
         self._call_after: str | None = None         # hẹn giờ lọc lịch sử cuộc gọi
+        self._tab_kinds: dict[str, str] = {}         # tab nào xuất dữ liệu gì
+        self._export_kind = "messages"
         # Style 'Switch' chỉ có trong theme Forest; thiếu theme thì dùng Checkbutton thường
         self._switch = {"style": "Switch"} if "forest-dark" in self.style.theme_names() else {}
 
@@ -82,7 +86,7 @@ class MainView(ttk.Frame):
         file_menu.add_command(label="Mở thư mục ảnh đã giải nén...", command=self._pick_folder)
         file_menu.add_command(label="Mở kết quả đã lưu (.sqlite)...", command=self._pick_case)
         file_menu.add_separator()
-        file_menu.add_command(label="Xuất dữ liệu...", accelerator="Ctrl+E", command=self._on_export)
+        file_menu.add_command(label="Xuất dữ liệu tab đang xem...", accelerator="Ctrl+E", command=self._on_export)
         file_menu.add_command(label="Tạo báo cáo...", command=self._on_report)
         file_menu.add_separator()
         file_menu.add_command(label="Thoát", command=self._on_close)
@@ -217,7 +221,7 @@ class MainView(ttk.Frame):
             ttk.Button(inner, text=text, style=style, command=cmd).grid(row=2, column=i, padx=8, ipadx=6)
         self.welcome_status = tk.StringVar(value="")
         ttk.Label(inner, textvariable=self.welcome_status, style="Muted.TLabel").grid(row=3, column=0, columnspan=3, pady=(20, 0))
-        self.notebook.add(msg_tab, text="  Tin nhắn  ")
+        self._add_tab(msg_tab, "  Tin nhắn  ", "messages")
 
         # -- Danh bạ: liên hệ đã ghi xuống case DB khi phân tích (không cần đọc lại ảnh)
         contacts_tab = ttk.Frame(self.notebook, padding=8)
@@ -248,7 +252,7 @@ class MainView(ttk.Frame):
         self.contact_tree.grid(row=0, column=0, sticky="nsew")
         csb.grid(row=0, column=1, sticky="ns")
         self.contact_tree.bind("<Double-1>", self._on_contact_pick)
-        self.notebook.add(contacts_tab, text="  Danh bạ  ")
+        self._add_tab(contacts_tab, "  Danh bạ  ", "contacts")
 
         # -- Lịch sử cuộc gọi: đọc bảng calls (hoặc quét BinNet của case DB cũ)
         calls_tab = ttk.Frame(self.notebook, padding=8)
@@ -279,7 +283,7 @@ class MainView(ttk.Frame):
         self.call_tree.grid(row=0, column=0, sticky="nsew")
         call_sb.grid(row=0, column=1, sticky="ns")
         self.call_tree.bind("<Double-1>", self._on_call_pick)
-        self.notebook.add(calls_tab, text="  Lịch sử cuộc gọi  ")
+        self._add_tab(calls_tab, "  Lịch sử cuộc gọi  ", "calls")
 
         # -- Tổng quan
         ov = ttk.Frame(self.notebook, padding=10)
@@ -324,7 +328,7 @@ class MainView(ttk.Frame):
         self.conv_tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
         self.conv_tree.bind("<Double-1>", self._on_conversation_pick)
-        self.notebook.add(ov, text="  Tổng quan  ")
+        self._add_tab(ov, "  Tổng quan  ", "conversations")
 
         # -- Nhật ký
         log = ttk.Frame(self.notebook, padding=8)
@@ -332,10 +336,15 @@ class MainView(ttk.Frame):
         log.rowconfigure(0, weight=1)
         self.log_box = scrolledtext.ScrolledText(log, state="disabled", wrap="word")
         self.log_box.grid(row=0, column=0, sticky="nsew")
-        self.notebook.add(log, text="  Nhật ký  ")
+        self._add_tab(log, "  Nhật ký  ", "logs")
+
+    def _add_tab(self, widget, text: str, kind: str) -> None:
+        """Thêm tab và nhớ tab này xuất loại dữ liệu nào (xem _on_tab_changed)."""
+        self.notebook.add(widget, text=text)
+        self._tab_kinds[str(widget)] = kind
 
     def _build_actions(self) -> None:
-        card = Card(self, "Xuất dữ liệu", padding=(14, 8))
+        card = Card(self, "Xuất dữ liệu tab đang xem", padding=(14, 8))
         card.grid(row=3, column=0, sticky="ew", padx=12, pady=8)
         box = card.body
         self.fmt_var = tk.StringVar(value="xlsx")
@@ -343,18 +352,24 @@ class MainView(ttk.Frame):
             ttk.Radiobutton(box, text=text, variable=self.fmt_var, value=value).grid(row=0, column=i, padx=(0, 16))
         self.attach_var = tk.BooleanVar(value=True)
         self.delete_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(box, text="Kèm tệp đính kèm", variable=self.attach_var).grid(row=0, column=3, padx=(12, 16))
+        self.attach_check = ttk.Checkbutton(box, text="Kèm tệp đính kèm", variable=self.attach_var)
+        self.attach_check.grid(row=0, column=3, padx=(12, 16))
         ttk.Checkbutton(box, text="Xóa thư mục làm việc sau khi xuất",
                         variable=self.delete_var).grid(row=0, column=4, padx=(0, 16))
         box.columnconfigure(5, weight=1)
-        self.btn_export = ttk.Button(box, text="Xuất", style="Accent.TButton", command=self._on_export)
+        self.btn_export = ttk.Button(box, text="Xuất tab này", style="Accent.TButton", command=self._on_export)
         self.btn_export.grid(row=0, column=6, padx=(0, 12), ipadx=10)
         self.btn_open = ttk.Button(box, text="Mở thư mục xuất", command=self._on_open)
         self.btn_open.grid(row=0, column=7, padx=(0, 12))
         self.btn_report = ttk.Button(box, text="Tạo báo cáo", command=self._on_report)
         self.btn_report.grid(row=0, column=8)
+        self.export_scope_var = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.export_scope_var, style="Muted.TLabel").grid(
+            row=1, column=0, columnspan=9, sticky="w", pady=(6, 0))
         if ToolTip:
             ToolTip(self.btn_report, "Tạo báo cáo .docx từ template Report.docx")
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self._on_tab_changed()
 
     def _build_status(self) -> None:
         bar = ttk.Frame(self, padding=(12, 2, 12, 8))
@@ -503,10 +518,21 @@ class MainView(ttk.Frame):
         self.notebook.select(0)
         self.table.focus_search()
 
+    def _on_tab_changed(self, _event=None) -> None:
+        """Đổi tab: đổi luôn phạm vi xuất và bật/tắt ô đính kèm (chỉ tab Tin nhắn mới có tệp)."""
+        kind = self._tab_kinds.get(self.notebook.select(), "messages")
+        self._export_kind = kind
+        self.export_scope_var.set(f"Phạm vi xuất: dữ liệu tab {EXPORT_SCOPE_LABELS.get(kind, kind)}")
+        self.attach_check.state(["!disabled"] if kind == "messages" else ["disabled"])
+
     def _on_export(self) -> None:
         dest = fd.askdirectory(title="Chọn thư mục xuất", initialdir=self.last_export_dir or None)
-        if dest:
-            self.controller.export(self.fmt_var.get(), dest, self.attach_var.get(), self.delete_var.get())
+        if not dest:
+            return
+        kind = self._export_kind
+        log_text = self.log_box.get("1.0", "end-1c") if kind == "logs" else ""
+        self.controller.export(self.fmt_var.get(), dest, self.attach_var.get(), self.delete_var.get(),
+                               dataset=kind, log_text=log_text)
 
     def _on_open(self) -> None:
         if self.last_export_dir and os.path.isdir(self.last_export_dir):

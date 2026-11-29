@@ -417,10 +417,12 @@ class CaseStore:
         except sqlite3.Error:
             return set()
 
-    def contacts(self, tz_hours: float = 0.0, text: str = "", limit: int = 20000) -> list[tuple[str, ...]]:
+    def contacts(self, tz_hours: float = 0.0, text: str = "", limit: int | None = 20000,
+                 raw: bool = False) -> list[tuple]:
         """[(uid, tên, điện thoại, số tin 1-1, số tin đã gửi, tin cuối, nguồn)] - nhiều tin trước.
 
         Case DB tạo bằng bản cũ (chưa có bảng contacts hoặc chưa có cột phone) vẫn đọc được: cột thiếu trả về "".
+        `raw=True`: giữ số đếm dạng int (dùng khi xuất dữ liệu); mặc định định dạng "1,234" cho giao diện.
         """
         phone = "phone" if "phone" in self._contact_columns() else "NULL"
         sql = f"SELECT uid, name, {phone}, messages, sent, last_ts, source FROM contacts"
@@ -429,8 +431,10 @@ class CaseStore:
         if needle:
             sql += " WHERE lower(name) LIKE ? OR CAST(uid AS TEXT) LIKE ? OR lower(COALESCE(" + phone + ", '')) LIKE ?"
             params += [f"%{needle}%", f"%{needle}%", f"%{needle}%"]
-        sql += " ORDER BY messages DESC, sent DESC, uid LIMIT ?"
-        params.append(int(limit))
+        sql += " ORDER BY messages DESC, sent DESC, uid"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(int(limit))
         try:
             rows = self.con.execute(sql, params).fetchall()
         except sqlite3.Error:
@@ -438,7 +442,8 @@ class CaseStore:
         if not rows:
             return []
         times = format_times(np.array([np.nan if r[5] is None else r[5] for r in rows], dtype="float64"), tz_hours)
-        return [(str(r[0]), r[1] or "", r[2] or "", f"{r[3]:,}", f"{r[4]:,}", t, r[6] or "")
+        counts = (lambda n: int(n or 0)) if raw else (lambda n: f"{n or 0:,}")
+        return [(str(r[0]), r[1] or "", r[2] or "", counts(r[3]), counts(r[4]), t, r[6] or "")
                 for r, t in zip(rows, times)]
 
     def contact_count(self) -> int:
@@ -472,7 +477,7 @@ class CaseStore:
         except sqlite3.Error:
             return 0
 
-    def calls(self, tz_hours: float = 0.0, text: str = "", limit: int = 5000) -> list[tuple[str, ...]]:
+    def calls(self, tz_hours: float = 0.0, text: str = "", limit: int | None = 5000) -> list[tuple[str, ...]]:
         """[(msg_id, thời gian, hướng, tên, Zalo ID, loại, thời lượng, kết quả, nguồn)] - mới nhất trước.
 
         Case DB cũ (chưa có bảng calls) được đọc trực tiếp từ messages để không phải phân tích lại ảnh.
@@ -486,8 +491,10 @@ class CaseStore:
                 sql += (" WHERE COALESCE(peer_name_l, '') LIKE ? OR COALESCE(peer_id, '') LIKE ?"
                         " OR COALESCE(call_type_l, '') LIKE ? OR COALESCE(outcome_l, '') LIKE ?")
                 params += [f"%{needle}%"] * 4
-            sql += " ORDER BY ts IS NULL, ts DESC, msg_id DESC LIMIT ?"
-            params.append(int(limit))
+            sql += " ORDER BY ts IS NULL, ts DESC, msg_id DESC"
+            if limit is not None:
+                sql += " LIMIT ?"
+                params.append(int(limit))
             try:
                 rows = self.con.execute(sql, params).fetchall()
             except sqlite3.Error:
@@ -496,14 +503,14 @@ class CaseStore:
                     r[5] or "", r[6], r[7] or "", r[9] or ("Phục hồi: " + r[8] if r[8] else "DB"))
                    for r in rows]
         else:
-            raw = self._calls_from_messages(needle, int(limit))
+            raw = self._calls_from_messages(needle, limit)
         if not raw:
             return []
         times = format_times(np.array([np.nan if r[1] is None else r[1] for r in raw], dtype="float64"), tz_hours)
         return [(str(r[0]), t, r[2], r[3], r[4], r[5], format_duration(r[6]), r[7], r[8])
                 for r, t in zip(raw, times)]
 
-    def _calls_from_messages(self, needle: str, limit: int) -> list[tuple]:
+    def _calls_from_messages(self, needle: str, limit: int | None) -> list[tuple]:
         """Dự phòng cho case DB tạo trước khi có bảng calls: đọc thẳng binnet_detail của messages."""
         try:
             rows = self.con.execute(
@@ -528,7 +535,7 @@ class CaseStore:
             if needle and not any(needle in str(value).lower() for value in row[2:9]):
                 continue
             out.append(row)
-        return out[:limit]
+        return out if limit is None else out[:limit]
 
     def page(self, q: Query, offset: int, limit: int, tz_hours: float) -> list[tuple[int, tuple[str, ...]]]:
         where, params = self._where(q, tz_hours)

@@ -106,6 +106,10 @@ Cột `LocalPath` của tin nhắn là đường dẫn trên thiết bị. Công
 * Hộp thoại chi tiết có nút **Mở file đính kèm**: thư mục thật mở thẳng; ảnh nén thì trích xuất đúng tệp đó vào `~/.zalo_analyzer/cache` rồi mở.
   Chỉ ảnh/video/âm thanh/PDF/văn bản được mở trực tiếp; tệp loại khác (exe, bat, js, html, apk, lnk...) **không bao giờ được mở**, chỉ hiện thư mục chứa tệp
   (tệp lấy từ thiết bị không tin cậy).
+* **Xuất dữ liệu theo tab đang xem**: tab Tin nhắn xuất bảng tin nhắn; Danh bạ xuất liên hệ; Lịch sử cuộc gọi xuất
+  cuộc gọi; Tổng quan xuất danh sách hội thoại; Nhật ký xuất đúng các dòng đang hiển thị. Tên tệp tương ứng là
+  `Zalo messages`, `Zalo contacts`, `Zalo calls`, `Zalo conversations`, `Zalo audit_log`. Chỉ tab Tin nhắn mới có tùy chọn
+  kèm tệp đính kèm.
 * Xuất Excel kèm đính kèm: ô *File đính kèm* là **liên kết tương đối** tới `Attachments/<nhãn>/<tệp>` trong thư mục xuất.
 * Tham số kỹ thuật của BinNet không còn là cột của bảng; xem trong hộp thoại chi tiết.
 
