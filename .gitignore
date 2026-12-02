@@ -6,6 +6,8 @@ build/
 dist/
 config/firebase_config.json
 Test_output.docx
+ZaloAnalyzer_Report.docx
+tmp_*/
 .venv/
 myenv/
 config/
