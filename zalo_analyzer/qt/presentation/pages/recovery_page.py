@@ -101,6 +101,7 @@ class RecoveryPage(QWidget):
                    "Nội dung", "Ghi chú", "Nguồn"]
         self.table = SimpleTable(headers)
         self.table.set_stretch_column(5)
+        self.table.set_column_widths({0: 150, 1: 90, 2: 120, 3: 140, 4: 120, 6: 190, 7: 120})
         self.table.rowActivated.connect(self._open_detail)
         self._extra_count = QLabel("")
         self._extra_count.setObjectName("AppBreadcrumb")

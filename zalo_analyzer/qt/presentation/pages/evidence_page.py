@@ -95,6 +95,7 @@ class EvidencePage(QWidget):
         headers = ["Tên", "Loại", "Kích thước", "SHA-256", "Thêm lúc"]
         self.table = SimpleTable(headers)
         self.table.set_stretch_column(0)
+        self.table.set_column_widths({1: 130, 2: 120, 3: 300, 4: 160})
         layout.addWidget(self.table, 1)
 
         log_panel = Panel("Nhật ký kiểm tra")

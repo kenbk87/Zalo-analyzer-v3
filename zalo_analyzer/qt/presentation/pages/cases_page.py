@@ -76,6 +76,7 @@ class CasesPage(QWidget):
                    "Trạng thái"]
         self.table = SimpleTable(headers)
         self.table.set_stretch_column(0)
+        self.table.set_column_widths({1: 110, 2: 96, 3: 96, 4: 150, 5: 110})
         self.table.rowActivated.connect(self._on_row_activated)
         left.addWidget(self.table, 1)
         layout.addLayout(left, 2)

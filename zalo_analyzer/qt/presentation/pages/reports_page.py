@@ -114,6 +114,7 @@ class ReportsPage(QWidget):
 
         recent = Panel("Báo cáo đã tạo")
         self.table = SimpleTable(["Tệp", "Kích thước", "Tạo lúc"])
+        self.table.set_column_widths({0: 380, 1: 120, 2: 170})
         recent.add(self.table)
         layout.addWidget(recent, 1)
 

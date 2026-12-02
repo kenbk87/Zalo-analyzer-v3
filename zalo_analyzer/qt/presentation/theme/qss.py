@@ -346,17 +346,31 @@ QHeaderView::section {{
     border-right: 1px solid {border};
     border-bottom: 1px solid {border};
     font-weight: 600;
+    font-size: {SM}px;
+}}
+QHeaderView::section:hover {{
+    background: {bg_hover};
+    color: {text};
+}}
+QHeaderView::section:last {{
+    border-right: none;
+}}
+QTableCornerButton::section {{
+    background: {bg_sidebar};
+    border: none;
 }}
 QTableWidget::item, QTableView::item, QListWidget::item, QTreeWidget::item {{
-    padding: {PSS}px;
+    padding: {PSS}px {PXS}px;
     border-bottom: 1px solid {border};
+}}
+QTableWidget::item:hover, QTableView::item:hover, QListWidget::item:hover {{
+    background: {bg_hover};
 }}
 QTableWidget::item:selected, QTableView::item:selected,
 QListWidget::item:selected, QTreeWidget::item:selected {{
     background: {accent_soft};
     color: {text};
 }}
-
 /* -------- progress / status -------- */
 QProgressBar {{
     background: {bg_input};

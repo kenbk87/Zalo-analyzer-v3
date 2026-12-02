@@ -94,5 +94,90 @@ class QtShellTest(unittest.TestCase):
         self.assertNotIn("ToastHost", chain)
 
 
+@unittest.skipUnless(QApplication is not None, "chưa cài PySide6")
+class DatasetTabTest(unittest.TestCase):
+    """Bảng dữ liệu: cột nội dung rộng nhất, sắp xếp được, cột kéo giãn được."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        from zalo_analyzer.qt.presentation.pages.explorer_page import (
+            MESSAGE_COLUMNS, _DatasetTab, _message_cells)
+        self.cells = _message_cells
+        self.tab = _DatasetTab(MESSAGE_COLUMNS, with_status=True)
+        self.tab.resize(1000, 420)
+        self.tab.show()
+        self.app.processEvents()
+        self.tab.append_rows(self._rows(), _message_cells)
+        self.app.processEvents()
+
+    def tearDown(self) -> None:
+        self.tab.close()
+        self.tab.deleteLater()
+        self.app.processEvents()
+
+    @staticmethod
+    def _rows() -> list[tuple]:
+        return [
+            (1, "2023-01-02 10:00:00", "Gửi", "", "An", "Bình", "nội dung ngắn",
+             "", "ghi chú", "conv A", "uid-an", ""),
+            (2, "2024-05-06 11:30:00", "Nhận", "Đã xóa", "Bình", "An",
+             "một đoạn nội dung dài hơn hẳn để kiểm tra cột co giãn",
+             "ảnh.jpg", "", "conv A", "uid-binh", "WAL"),
+            (3, "2022-12-31 23:59:59", "Gửi", "", "Chi", "An", "0344662137",
+             "", "", "conv B", "uid-chi", ""),
+            (4, "2025-02-01 08:00:00", "Nhận", "Đã sửa", "Dũng", "An", "a",
+             "", "", "conv B", "uid-dung", ""),
+        ]
+
+    def test_content_column_is_widest(self) -> None:
+        head = self.tab.table.horizontalHeader()
+        sizes = [head.sectionSize(c) for c in range(self.tab.table.columnCount())]
+        self.assertEqual(len(sizes), len(self.tab._columns))
+        content = head.sectionSize(self.tab._content_col)
+        self.assertGreaterEqual(content, self.tab.MIN_CONTENT_WIDTH)
+        self.assertEqual(content, max(sizes), "cột Nội dung phải rộng nhất")
+
+    def test_columns_resize_interactively(self) -> None:
+        from PySide6.QtWidgets import QHeaderView
+
+        head = self.tab.table.horizontalHeader()
+        for col in range(self.tab.table.columnCount()):
+            self.assertEqual(head.sectionResizeMode(col), QHeaderView.Interactive)
+        head.resizeSection(1, 230)
+        self.app.processEvents()
+        self.assertEqual(head.sectionSize(1), 230)
+
+    def test_manual_content_width_survives_resize(self) -> None:
+        head = self.tab.table.horizontalHeader()
+        head.resizeSection(self.tab._content_col, 420)
+        self.app.processEvents()
+        self.assertTrue(self.tab._content_manual)
+        self.tab.resize(760, 420)
+        self.app.processEvents()
+        self.assertEqual(head.sectionSize(self.tab._content_col), 420)
+
+    def test_sorts_by_clicking_header(self) -> None:
+        head = self.tab.table.horizontalHeader()
+        head.sectionClicked.emit(1)
+        self.app.processEvents()
+        self.assertEqual(self.tab.rows[0][1], "2022-12-31 23:59:59")
+        self.assertIn("▲", self.tab.table.horizontalHeaderItem(1).text())
+        head.sectionClicked.emit(1)
+        self.app.processEvents()
+        self.assertEqual(self.tab.rows[0][1], "2025-02-01 08:00:00")
+        self.assertIn("▼", self.tab.table.horizontalHeaderItem(1).text())
+        self.assertNotIn("▲", self.tab.table.horizontalHeaderItem(6).text())
+
+    def test_rows_follow_sorted_order(self) -> None:
+        self.tab.table.horizontalHeader().sectionClicked.emit(6)
+        self.app.processEvents()
+        self.assertEqual(len(self.tab.rows), self.tab.table.rowCount())
+        for r in range(self.tab.table.rowCount()):
+            self.assertEqual(self.tab.table.item(r, 6).text(),
+                             self.cells(self.tab.rows[r])[6])
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

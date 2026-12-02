@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog,
                                QHBoxLayout, QHeaderView, QLabel, QPushButton,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog,
 
 from ..components.cards import InfoBanner, Panel
 from ..components.inputs import SearchInput
+from ..components.table import sort_key
 from ..dialogs.detail_dialog import RecordDetailDialog
 from ..dialogs.export_dialog import ExportDialog
 from ...domain.entities import ExportRequest
@@ -31,12 +32,6 @@ if TYPE_CHECKING:
 
 PAGE_SIZE = 400
 
-MESSAGE_HEADERS = ["STT", "Thời gian", "Hướng", "Trạng thái", "Người gửi",
-                   "Người nhận", "Nội dung", "Đính kèm", "Hội thoại"]
-CONTACT_HEADERS = ["STT", "Tên", "Zalo ID", "Điện thoại", "Tin nhắn",
-                   "Đã gửi", "Lần cuối"]
-CALL_HEADERS = ["Thời gian", "Hướng", "Tên", "Zalo ID", "Loại",
-                "Thời lượng", "Kết quả", "Nguồn"]
 
 STATUS_CHOICES = [
     ("Tất cả bản ghi", None),
@@ -58,15 +53,94 @@ def _fmt_int(n: int) -> str:
     return f"{n:,}".replace(",", ".")
 
 
-class _DatasetTab(QWidget):
-    """Một tab dữ liệu: ô tìm kiếm, bộ lọc, bảng và nút tải thêm."""
+class _Col:
+    """Một cột của bảng dữ liệu: tiêu đề, độ rộng gợi ý, kiểu canh lề."""
 
-    def __init__(self, headers: list[str], *, with_status: bool = False,
-                 stretch_column: int = -1, parent: QWidget | None = None) -> None:
+    __slots__ = ("title", "width", "align", "content")
+
+    def __init__(self, title: str, width: int, align: str = "left",
+                 *, content: bool = False) -> None:
+        self.title = title
+        self.width = width
+        self.align = align
+        self.content = content
+
+
+MESSAGE_COLUMNS = [
+    _Col("STT", 52, "center"),
+    _Col("Thời gian", 144),
+    _Col("Hướng", 74, "center"),
+    _Col("Trạng thái", 98, "center"),
+    _Col("Người gửi", 120),
+    _Col("Người nhận", 120),
+    _Col("Nội dung", 340, content=True),
+    _Col("Đính kèm", 78, "center"),
+    _Col("Hội thoại", 124),
+]
+
+CONTACT_COLUMNS = [
+    _Col("STT", 54, "center"),
+    _Col("Tên", 240, content=True),
+    _Col("Zalo ID", 150),
+    _Col("Điện thoại", 130),
+    _Col("Tin nhắn", 96, "center"),
+    _Col("Đã gửi", 88, "center"),
+    _Col("Lần cuối", 150),
+]
+
+CALL_COLUMNS = [
+    _Col("Thời gian", 146),
+    _Col("Hướng", 78, "center"),
+    _Col("Tên", 220, content=True),
+    _Col("Zalo ID", 150),
+    _Col("Loại", 116),
+    _Col("Thời lượng", 100, "center"),
+    _Col("Kết quả", 116, "center"),
+    _Col("Nguồn", 130),
+]
+
+MESSAGE_HEADERS = [c.title for c in MESSAGE_COLUMNS]
+CONTACT_HEADERS = [c.title for c in CONTACT_COLUMNS]
+CALL_HEADERS = [c.title for c in CALL_COLUMNS]
+
+
+class _SortItem(QTableWidgetItem):
+    """Ô bảng có khoá sắp xếp riêng (số so với số, chữ so với chữ)."""
+
+    __slots__ = ("sort_value",)
+
+    def __init__(self, text: str, key) -> None:
+        super().__init__(text)
+        self.sort_value = sort_key(key)
+
+    def __lt__(self, other) -> bool:  # noqa: D105 - Qt dùng để sort
+        if isinstance(other, _SortItem):
+            return self.sort_value < other.sort_value
+        return super().__lt__(other)
+
+
+class _DatasetTab(QWidget):
+    """Một tab dữ liệu: ô tìm kiếm, bộ lọc, bảng và nút tải thêm.
+
+    Bảng cho phép kéo giãn mọi cột, bấm tiêu đề để sắp xếp, và tự nới rộng cột
+    "Nội dung" cho tới khi người dùng tự đặt độ rộng cho nó.
+    """
+
+    MIN_CONTENT_WIDTH = 260
+
+    def __init__(self, columns: list[_Col], *, with_status: bool = False,
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PageRoot")
         self.rows: list[tuple] = []
         self.total = 0
+        self._columns = list(columns)
+        self._raw: list[tuple] = []
+        self._sort_col = -1
+        self._sort_desc = False
+        self._content_manual = False
+        self._fitting = False
+        self._content_col = next((i for i, c in enumerate(self._columns) if c.content), -1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 12, 0, 0)
@@ -95,25 +169,44 @@ class _DatasetTab(QWidget):
         bar.addWidget(self.btn_export)
         layout.addLayout(bar)
 
-        self.table = QTableWidget(0, len(headers))
-        self.table.setHorizontalHeaderLabels(headers)
+        self.table = QTableWidget(0, len(self._columns))
+        self.table.setHorizontalHeaderLabels([c.title for c in self._columns])
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.ElideRight)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(28)
+        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.setSortingEnabled(False)
+
         head = self.table.horizontalHeader()
-        head.setSectionResizeMode(QHeaderView.ResizeToContents)
-        head.setStretchLastSection(True)
-        head.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table.setColumnWidth(0, 56)
-        if stretch_column >= 0:
-            head.setSectionResizeMode(stretch_column, QHeaderView.Stretch)
+        head.setSectionResizeMode(QHeaderView.Interactive)
+        head.setStretchLastSection(False)
+        head.setMinimumSectionSize(48)
+        head.setFixedHeight(36)
+        head.setHighlightSections(False)
+        head.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        head.setSortIndicatorShown(False)
+        head.setToolTip("Bấm tiêu đề để sắp xếp · kéo vạch phân cách để đổi độ rộng")
+        for col, spec in enumerate(self._columns):
+            head.resizeSection(col, spec.width)
+            if spec.content:
+                head.resizeSection(col, max(spec.width, self.MIN_CONTENT_WIDTH))
+        head.sectionClicked.connect(self._on_header_clicked)
+        head.sectionResized.connect(self._on_section_resized)
+        head.setContextMenuPolicy(Qt.CustomContextMenu)
+        head.customContextMenuRequested.connect(self._header_menu)
+
         self.table.doubleClicked.connect(self._on_double_click)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
+        # viewport đổi bề rộng (hiện/ẩn thanh cuộn dọc) thì canh lại cột nội dung
+        self.table.viewport().installEventFilter(self)
         self.table.setMinimumHeight(160)
         layout.addWidget(self.table, 1)
 
@@ -129,6 +222,7 @@ class _DatasetTab(QWidget):
     def reset(self) -> None:
         self.table.setRowCount(0)
         self.rows.clear()
+        self._raw.clear()
         self.total = 0
         self.update_count()
 
@@ -142,21 +236,148 @@ class _DatasetTab(QWidget):
 
     def append_rows(self, rows: list[tuple], formatter) -> None:
         """Thêm dòng vào bảng; formatter(row) -> list[str | None]."""
-        start = self.table.rowCount()
-        self.table.setRowCount(start + len(rows))
-        for i, row in enumerate(rows):
-            cells = formatter(row)
-            for col, value in enumerate(cells):
-                text = "" if value is None else str(value)
-                item = QTableWidgetItem(text)
-                if len(text) > 42:
-                    item.setToolTip(text)
-                if col == 0:
-                    item.setTextAlignment(Qt.AlignCenter)
-                    item.setData(Qt.UserRole, start + i)
-                self.table.setItem(start + i, col, item)
-        self.rows.extend(rows)
+        if not rows:
+            return
+        table = self.table
+        start = table.rowCount()
+        table.setUpdatesEnabled(False)
+        table.setRowCount(start + len(rows))
+        try:
+            for i, row in enumerate(rows):
+                base = start + i
+                cells = formatter(row)
+                for col, value in enumerate(cells):
+                    if col >= len(self._columns):
+                        break
+                    text = "" if value is None else str(value)
+                    item = _SortItem(text, value)
+                    if self._columns[col].align == "center":
+                        item.setTextAlignment(Qt.AlignCenter)
+                    if len(text) > 60:
+                        item.setToolTip(text)
+                    # giữ vị trí gốc để đồng bộ lại thứ tự sau khi sắp xếp
+                    item.setData(Qt.UserRole, len(self._raw))
+                    table.setItem(base, col, item)
+                self._raw.append(row)
+        finally:
+            table.setUpdatesEnabled(True)
+        if self._sort_col >= 0:
+            self._apply_sort()
+        else:
+            self.rows.extend(rows)
         self.update_count()
+        self._fit_content()
+
+    # ------------------------------------------------------------ sắp xếp
+    def _on_header_clicked(self, column: int) -> None:
+        if column < 0:
+            return
+        if self._sort_col == column:
+            self._sort_desc = not self._sort_desc
+        else:
+            self._sort_col, self._sort_desc = column, False
+        self._apply_sort()
+
+    def _apply_sort(self) -> None:
+        if self._sort_col < 0:
+            return
+        table = self.table
+        table.setUpdatesEnabled(False)
+        try:
+            table.sortItems(self._sort_col,
+                            Qt.DescendingOrder if self._sort_desc else Qt.AscendingOrder)
+        finally:
+            table.setUpdatesEnabled(True)
+        self._sync_rows()
+        self._paint_sort_headers()
+
+    def _paint_sort_headers(self) -> None:
+        """Gắn mũi tên ▲/▼ ngay sau tiêu đề cột đang sắp xếp."""
+        for col, spec in enumerate(self._columns):
+            item = self.table.horizontalHeaderItem(col)
+            if item is None:
+                continue
+            if col == self._sort_col:
+                arrow = "▼" if self._sort_desc else "▲"
+                item.setText(f"{spec.title}  {arrow}")
+            else:
+                item.setText(spec.title)
+
+    def _sync_rows(self) -> None:
+        """Đồng bộ self.rows theo đúng thứ tự đang hiển thị trong bảng."""
+        ordered: list[tuple] = []
+        for r in range(self.table.rowCount()):
+            item = self.table.item(r, 0)
+            idx = item.data(Qt.UserRole) if item is not None else r
+            try:
+                idx = int(idx)
+            except (TypeError, ValueError):
+                idx = r
+            if 0 <= idx < len(self._raw):
+                ordered.append(self._raw[idx])
+        self.rows = ordered
+
+    # --------------------------------------------------------- độ rộng cột
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.table.viewport() and event.type() == QEvent.Resize:
+            self._fit_content()
+        return super().eventFilter(obj, event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_content()
+
+    def _fit_content(self) -> None:
+        """Nới cột nội dung cho lấp hết chỗ trống (khi người dùng chưa tự đặt)."""
+        if self._content_col < 0 or self._content_manual:
+            return
+        head = self.table.horizontalHeader()
+        if not head.isVisible() or head.length() <= 0:
+            return
+
+        others = sum(head.sectionSize(c)
+                     for c in range(self.table.columnCount())
+                     if c != self._content_col)
+        # trừ 4px để không sinh thanh cuộn ngang vì lệch làm tròn
+        avail = self.table.viewport().width() - 4
+        target = max(self.MIN_CONTENT_WIDTH, avail - others)
+        if head.sectionSize(self._content_col) != target:
+            self._fitting = True
+            head.resizeSection(self._content_col, target)
+            self._fitting = False
+
+    def _on_section_resized(self, column: int, _old: int, new: int) -> None:
+        if column == self._content_col and not self._fitting and new > 0:
+            self._content_manual = True
+
+    def _reset_widths(self) -> None:
+        self._content_manual = False
+        head = self.table.horizontalHeader()
+        for col, spec in enumerate(self._columns):
+            head.resizeSection(col, spec.width)
+        self._fit_content()
+
+    def _header_menu(self, pos) -> None:
+        from PySide6.QtWidgets import QMenu
+        head = self.table.horizontalHeader()
+        menu = QMenu(self)
+        act_fit = menu.addAction("Vừa nội dung các cột")
+        act_reset = menu.addAction("Độ rộng mặc định")
+        act_clear = menu.addAction("Bỏ sắp xếp")
+        if self._sort_col >= 0:
+            act_clear.setEnabled(True)
+        chosen = menu.exec(head.mapToGlobal(pos))
+        if chosen is act_fit:
+            self.table.resizeColumnsToContents()
+            self._content_manual = True
+        elif chosen is act_reset:
+            self._reset_widths()
+        elif chosen is act_clear:
+            self._sort_col = -1
+            self._sort_desc = False
+            self._paint_sort_headers()
+            self.table.sortItems(0, Qt.AscendingOrder)
+            self._sync_rows()
 
     def _context_menu(self, pos) -> None:
         item = self.table.itemAt(pos)
@@ -180,6 +401,7 @@ class _DatasetTab(QWidget):
     def _on_double_click(self, index) -> None:
         if index.isValid():
             self.rowActivated.emit(index.row())
+
 
 
 class ExplorerPage(QWidget):
@@ -238,9 +460,9 @@ class ExplorerPage(QWidget):
         layout.addWidget(self.banner)
 
         self.tabs = QTabWidget()
-        self.tab_messages = _DatasetTab(MESSAGE_HEADERS, with_status=True, stretch_column=6)
-        self.tab_contacts = _DatasetTab(CONTACT_HEADERS, stretch_column=1)
-        self.tab_calls = _DatasetTab(CALL_HEADERS, stretch_column=2)
+        self.tab_messages = _DatasetTab(MESSAGE_COLUMNS, with_status=True)
+        self.tab_contacts = _DatasetTab(CONTACT_COLUMNS)
+        self.tab_calls = _DatasetTab(CALL_COLUMNS)
         self.tabs.addTab(self.tab_messages, "Tin nhắn")
         self.tabs.addTab(self.tab_contacts, "Danh bạ")
         self.tabs.addTab(self.tab_calls, "Cuộc gọi")

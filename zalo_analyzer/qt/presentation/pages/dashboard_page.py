@@ -85,6 +85,7 @@ class DashboardPage(QWidget):
         cases_panel = Panel("Hồ sơ gần đây")
         headers = ["Tên", "Cập nhật", "Tin nhắn", "Phục hồi", "Trạng thái"]
         self.cases_table = SimpleTable(headers)
+        self.cases_table.set_column_widths({0: 200, 1: 140, 2: 96, 3: 96, 4: 110})
         self.cases_table.rowActivated.connect(self._on_case_activated)
         cases_panel.add(self.cases_table)
         bottom.addWidget(cases_panel, 2)
