@@ -281,6 +281,12 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self.toast.setGeometry(self.centralWidget().rect())
+        # toast là cửa sổ nổi: giữ nó dính mép phải cửa sổ khi đổi kích thước
+        self.toast.reflow()
+
+    def moveEvent(self, event) -> None:
+        super().moveEvent(event)
+        self.toast.reflow()
 
     def closeEvent(self, event) -> None:
         try:

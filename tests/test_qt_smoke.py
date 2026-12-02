@@ -67,6 +67,32 @@ class QtShellTest(unittest.TestCase):
         sidebar.toggle()
         self.assertFalse(sidebar.is_collapsed())
 
+    def test_toast_host_does_not_swallow_clicks(self) -> None:
+        """Lỗi cũ: ToastHost phủ kín cửa sổ nên mọi cú click đều rơi vào nó."""
+        from PySide6.QtCore import QPoint, Qt
+        from PySide6.QtWidgets import QApplication
+
+        self.window.show()
+        self.app.processEvents()
+        self.assertFalse(self.window.toast.isVisible(),
+                         "lớp phủ toast không được hiện khi chưa có thông báo")
+
+        self.window.notify("Kiểm tra thông báo", "info")
+        self.app.processEvents()
+        for toast in self.window.toast._toasts:
+            self.assertTrue(toast.testAttribute(Qt.WA_TransparentForMouseEvents))
+            self.assertTrue(toast.windowFlags() & Qt.WindowTransparentForInput)
+
+        hit = QApplication.widgetAt(self.window.mapToGlobal(QPoint(120, 240)))
+        if hit is None:  # nền tảng offscreen có thể không hỗ trợ hit-test
+            self.skipTest("widgetAt không dùng được ở nền tảng này")
+        chain = []
+        cur = hit
+        while cur is not None:
+            chain.append(type(cur).__name__)
+            cur = cur.parentWidget()
+        self.assertNotIn("ToastHost", chain)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
