@@ -68,6 +68,7 @@ QLabel#AppBreadcrumb {{
 }}
 QLabel {{
     background: transparent;
+    color: {text};
 }}
 QPushButton#HeaderButton {{
     background: transparent;
@@ -191,6 +192,26 @@ QLabel#CardCaption {{
     color: {text_muted};
     font-size: {XS}px;
 }}
+QLabel#ClockLabel {{
+    color: {accent};
+    font-size: {MD}px;
+    font-weight: 600;
+    padding: 2px 0;
+}}
+QLabel#AvatarBadge {{
+    background: {accent_soft};
+    color: {accent};
+    border: 1px solid {accent};
+    border-radius: 19px;
+    font-size: {LG}px;
+    font-weight: 700;
+}}
+QRadioButton {{
+    color: {text};
+    font-size: {MD}px;
+    spacing: 8px;
+    padding: 2px 4px;
+}}
 
 QFrame#Panel {{
     background: {bg_elevated};
@@ -203,6 +224,24 @@ QLabel#PanelTitle {{
     color: {text};
 }}
 
+QLabel#SectionTitle {{
+    font-size: {LG}px;
+    font-weight: 600;
+    color: {text};
+    padding-top: {SM}px;
+}}
+QLabel#FieldLabel {{
+    font-size: {BASE}px;
+    font-weight: 600;
+    color: {text};
+    background: transparent;
+}}
+QLabel#DialogStatus {{
+    font-size: {SM}px;
+    color: {text_muted};
+    background: transparent;
+}}
+
 QLabel#InfoBanner {{
     background: {accent_soft};
     color: {accent};
@@ -211,9 +250,21 @@ QLabel#InfoBanner {{
     padding: {PSS}px {PMD}px;
 }}
 
+QLabel#LockHint {{
+    color: {warning};
+    font-size: {SM}px;
+    font-weight: 600;
+}}
+QPushButton#SmallButton {{
+    padding: 1px 8px;
+    min-height: 20px;
+    font-size: {SM}px;
+}}
+
 /* -------- button -------- */
 QPushButton {{
-    background: {bg_elevated};
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 {bg_elevated}, stop:1 {bg_hover});
     color: {text};
     border: 1px solid {border};
     border-radius: {RMD}px;

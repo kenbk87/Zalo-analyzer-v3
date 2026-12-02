@@ -26,6 +26,7 @@ from ..application.export_data import ExportDataUseCase
 from ..application.generate_report import GenerateReportUseCase
 from ..domain.protocols import (CaseRepository, EvidenceRepository,
                                JobRunner, SettingsStore)
+from ..infrastructure.auth_service import AuthService, SettingsAccountStore
 from ..infrastructure.case_repository import CaseRepository as CaseRepoImpl
 from ..infrastructure.evidence_repository import JsonEvidenceRepository
 from ..infrastructure.job_runner import JobRunner as JobRunnerImpl
@@ -100,6 +101,9 @@ class AppContext:
         except (TypeError, ValueError):
             self.tz_hours = float(DEFAULT_TZ_HOURS)
         self.theme = self.settings.get("theme", "light") or "light"
+
+        # Đăng nhập: bắt buộc trước khi xuất dữ liệu / tạo báo cáo
+        self.auth = AuthService(SettingsAccountStore(self.settings))
 
         # Adapters
         self.evidence_repo: EvidenceRepository = JsonEvidenceRepository(

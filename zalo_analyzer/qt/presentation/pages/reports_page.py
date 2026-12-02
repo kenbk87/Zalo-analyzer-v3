@@ -26,6 +26,9 @@ class ReportsPage(QWidget):
 
     notify = Signal(str, str)
 
+    # MainWindow gán hàm này: trả True nếu đã đăng nhập (hoặc vừa đăng nhập).
+    require_auth = None
+
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PageRoot")
@@ -98,6 +101,7 @@ class ReportsPage(QWidget):
         self.btn_run = QPushButton("Tạo báo cáo")
         self.btn_run.setObjectName("PrimaryButton")
         self.btn_run.setIcon(make_icon("reports"))
+        self.btn_run.setToolTip("Tạo báo cáo .docx — cần đăng nhập")
         self.btn_run.clicked.connect(self._run)
         self.btn_open = QPushButton("Mở thư mục")
         self.btn_open.setEnabled(False)
@@ -166,7 +170,14 @@ class ReportsPage(QWidget):
                 path += ".docx"
             self.output_edit.setText(path)
 
+    def set_signed_in(self, signed_in: bool) -> None:
+        self.btn_run.setToolTip(
+            "Tạo báo cáo .docx" if signed_in
+            else "Tạo báo cáo .docx — cần đăng nhập")
+
     def _run(self) -> None:
+        if self.require_auth is not None and not self.require_auth():
+            return
         data = self.case_box.currentData()
         if not data:
             self.notify.emit("Chưa có hồ sơ để tạo báo cáo.", "warning")
@@ -180,7 +191,8 @@ class ReportsPage(QWidget):
             self.notify.emit("Không tìm thấy mẫu báo cáo.", "danger")
             return
         req = ReportRequest(case_path=Path(data), output=Path(out),
-                            tz_hours=self._ctx.tz_hours, template=template)
+                            tz_hours=self._ctx.tz_hours, template=template,
+                            user=self._ctx.auth.email)
         self.log.clear()
         self.progress.setValue(0)
         self.btn_run.setEnabled(False)

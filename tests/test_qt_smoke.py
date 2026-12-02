@@ -46,12 +46,14 @@ class QtShellTest(unittest.TestCase):
     def test_all_pages_navigable(self) -> None:
         from zalo_analyzer.qt.presentation.main_window import NAV_ITEMS
 
-        self.assertGreaterEqual(len(NAV_ITEMS), 9)
+        self.assertGreaterEqual(len(NAV_ITEMS), 8)
         for item in NAV_ITEMS:
             self.window._navigate(item.key)
             self.app.processEvents()
             self.assertIs(self.window.stack.currentWidget(),
                           self.window._pages[item.key], item.key)
+        self.assertNotIn("extract", [i.key for i in NAV_ITEMS],
+                         "menu Trích xuất tệp đã được bỏ")
 
     def test_theme_roundtrip(self) -> None:
         for _ in range(2):

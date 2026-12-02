@@ -21,6 +21,7 @@ class AppHeader(QFrame):
     themeToggleRequested = Signal()
     notificationsRequested = Signal()
     createRequested = Signal()
+    accountRequested = Signal()
 
     def __init__(self, title: str = "Dashboard",
                  subtitle: str = "",
@@ -66,6 +67,16 @@ class AppHeader(QFrame):
         self.theme_btn.clicked.connect(self.themeToggleRequested.emit)
         layout.addWidget(self.theme_btn)
 
+        # Tài khoản: hiện email rút gọn khi đã đăng nhập, "Đăng nhập" khi chưa.
+        # Bấm vào mở hộp thoại đăng nhập hoặc menu tài khoản.
+        self.account_btn = QPushButton("Đăng nhập")
+        self.account_btn.setObjectName("GhostButton")
+        self.account_btn.setCursor(Qt.PointingHandCursor)
+        self.account_btn.setMinimumWidth(104)
+        self.account_btn.setToolTip("Đăng nhập để xuất dữ liệu Word / Excel")
+        self.account_btn.clicked.connect(self.accountRequested.emit)
+        layout.addWidget(self.account_btn)
+
         self.create_btn = QPushButton("Tạo hồ sơ")
         self.create_btn.setObjectName("PrimaryButton")
         self.create_btn.setIcon(make_icon("plus"))
@@ -79,6 +90,21 @@ class AppHeader(QFrame):
 
     def set_theme_icon(self, dark: bool) -> None:
         self.theme_btn.setIcon(make_icon("sun" if dark else "moon"))
+
+    def set_account(self, email: str = "", signed_in: bool = False) -> None:
+        """Cập nhật nút tài khoản sau khi đăng nhập / đăng xuất."""
+        if signed_in and email:
+            local = email.split("@", 1)[0]
+            text = local if len(local) <= 18 else local[:17] + "…"
+            self.account_btn.setText(text)
+            self.account_btn.setToolTip(
+                f"Đang đăng nhập: {email}\nBấm để đăng xuất hoặc mở Cài đặt")
+        else:
+            self.account_btn.setText("Đăng nhập")
+            self.account_btn.setToolTip(
+                "Đăng nhập để xuất dữ liệu Word / Excel")
+        self.account_btn.setIcon(make_icon("user"))
+        self.account_btn.setIconSize(QSize(16, 16))
 
     def clear_search(self) -> None:
         self.search.clear()

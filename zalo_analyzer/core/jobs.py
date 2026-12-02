@@ -105,7 +105,7 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
 def export_job(rp: Reporter, p: dict) -> dict:
     """Xuất dữ liệu của TAB đang xem: messages / contacts / calls / conversations / logs.
 
-    p: case_path, fmt, dest, with_attachments, tz, audit (các mục hiện có), dataset, log_text (tab Nhật ký).
+    p: case_path, fmt, dest, with_attachments, tz, audit (các mục hiện có), dataset, log_text (tab Nhật ký), user.
     """
     dataset = p.get("dataset") or "messages"
     if dataset not in DATASETS:
@@ -121,6 +121,7 @@ def export_job(rp: Reporter, p: dict) -> dict:
             "Công cụ": "Zalo Analyzer", "Nền tảng": meta.get("platform", ""), "Múi giờ hiển thị": format_tz(tz),
             "SHA-256 file ảnh": meta.get("sha256") or "(phân tích từ thư mục, không có hash)",
             "Số hội thoại": meta.get("conversation_count", 0),
+            "Người xuất": p.get("user") or "(chưa đăng nhập)",
         }
         if dataset == "messages":
             rp.log("Đang đếm bản ghi trong cơ sở dữ liệu kết quả...")

@@ -4,20 +4,20 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QMainWindow,
-                               QStackedWidget, QStatusBar, QVBoxLayout,
-                               QWidget)
+                               QMenu, QStackedWidget, QStatusBar,
+                               QVBoxLayout, QWidget)
 
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION
 
 from .components.header import AppHeader
 from .components.sidebar import Sidebar, SidebarItem
 from .components.toast import ToastHost
+from .dialogs import LoginDialog
 from .pages import (AnalyzePage, CasesPage, DashboardPage, EvidencePage,
-                    ExplorerPage, ExtractPage, RecoveryPage, ReportsPage,
-                    SettingsPage)
+                    ExplorerPage, RecoveryPage, ReportsPage, SettingsPage)
 from .theme.qss import build_qss
 from .theme.tokens import Theme, set_theme
 
@@ -29,7 +29,6 @@ NAV_ITEMS = [
     SidebarItem("cases", "Hồ sơ vụ việc", "cases", "Tổng quan"),
     SidebarItem("evidence", "Bằng chứng", "evidence", "Tổng quan"),
     SidebarItem("analyze", "Phân tích ảnh", "analyze", "Thu thập"),
-    SidebarItem("extract", "Trích xuất tệp", "extract", "Thu thập"),
     SidebarItem("data", "Dữ liệu vụ việc", "file", "Phân tích"),
     SidebarItem("recovery", "Phục hồi dữ liệu", "recovery", "Phân tích"),
     SidebarItem("reports", "Báo cáo", "reports", "Hệ thống"),
@@ -41,7 +40,6 @@ PAGE_META = {
     "cases": ("Hồ sơ vụ việc", "Danh sách các hồ sơ đã phân tích và trạng thái."),
     "evidence": ("Bằng chứng", "Quản lý ảnh nén, thư mục và case DB kèm SHA-256."),
     "analyze": ("Phân tích ảnh", "Quét SQLite, phục hồi bản ghi và tạo case DB."),
-    "extract": ("Trích xuất tệp", "Lấy tệp đính kèm trực tiếp từ ảnh nén."),
     "data": ("Dữ liệu vụ việc", "Tra cứu tin nhắn, danh bạ, cuộc gọi."),
     "recovery": ("Phục hồi dữ liệu", "Các bản ghi đã xóa / sửa / thu hồi."),
     "reports": ("Báo cáo", "Sinh báo cáo .docx từ metadata vụ việc."),
@@ -105,7 +103,6 @@ class MainWindow(QMainWindow):
         self.page_cases = CasesPage(self._ctx)
         self.page_evidence = EvidencePage(self._ctx)
         self.page_analyze = AnalyzePage(self._ctx)
-        self.page_extract = ExtractPage(self._ctx)
         self.page_data = ExplorerPage(self._ctx)
         self.page_recovery = RecoveryPage(self._ctx)
         self.page_reports = ReportsPage(self._ctx)
@@ -116,7 +113,6 @@ class MainWindow(QMainWindow):
             ("cases", self.page_cases),
             ("evidence", self.page_evidence),
             ("analyze", self.page_analyze),
-            ("extract", self.page_extract),
             ("data", self.page_data),
             ("recovery", self.page_recovery),
             ("reports", self.page_reports),
@@ -138,9 +134,19 @@ class MainWindow(QMainWindow):
         self.page_data.notify.connect(self.notify)
         self.page_data.case_opened.connect(self._on_case_opened)
         self.page_reports.notify.connect(self.notify)
-        self.page_extract.notify.connect(self.notify)
         self.page_settings.themePreview.connect(self._preview_theme)
         self.page_settings.saved.connect(self._on_settings_saved)
+        self.page_settings.loginRequested.connect(self._open_login)
+        self.page_settings.logoutRequested.connect(self._sign_out)
+        self.header.accountRequested.connect(self._on_account_clicked)
+
+        # Xuất Word / Excel (và báo cáo .docx) chỉ chạy khi đã đăng nhập.
+        self.page_data.require_auth = self._require_export_auth
+        self.page_reports.require_auth = self._require_export_auth
+        self._ctx.auth.changed.connect(self._sync_account)
+        self._sync_account()
+        # Khôi phục phiên đã lưu sau khi cửa sổ hiện ra (gọi mạng nên để trễ).
+        QTimer.singleShot(300, self._restore_session)
 
     def _setup_shortcuts(self) -> None:
         self._shortcuts = []
@@ -150,7 +156,7 @@ class MainWindow(QMainWindow):
             sc = QShortcut(QKeySequence(seq), self)
             sc.activated.connect(slot)
             self._shortcuts.append(sc)
-        for i, item in enumerate(NAV_ITEMS[:9], 1):
+        for i, item in enumerate(NAV_ITEMS, 1):
             sc = QShortcut(QKeySequence("Ctrl+" + str(i)), self)
             sc.activated.connect(lambda k=item.key: self._navigate(k))
             self._shortcuts.append(sc)
@@ -222,6 +228,77 @@ class MainWindow(QMainWindow):
             self.page_recovery.set_case(Path(path))
             self.page_cases.set_current_case(Path(path))
 
+    # ----------------------------------------------------------- đăng nhập
+    def _login_dialog(self, reason: str):
+        """Tạo hộp thoại đăng nhập (tách riêng để test thay bằng bản giả)."""
+        return LoginDialog(self._ctx.auth, reason, self)
+
+    def _ensure_signed_in(self, reason: str = "export") -> bool:
+        """Bắt buộc đăng nhập trước khi xuất dữ liệu; trả về True nếu được phép."""
+        if self._ctx.auth.signed_in:
+            return True
+        dialog = self._login_dialog(reason)
+        if dialog.exec():
+            self._sync_account()
+            if self._ctx.auth.signed_in:
+                self.notify("Đã đăng nhập: " + self._ctx.auth.email, "success")
+                return True
+        self.notify("Cần đăng nhập để xuất dữ liệu Word / Excel. "
+                    "Chưa đăng nhập thì chỉ xem được dữ liệu.", "warning")
+        return False
+
+    def _require_export_auth(self) -> bool:
+        return self._ensure_signed_in("export")
+
+    def _open_login(self) -> None:
+        self._ensure_signed_in("settings")
+
+    def _on_account_clicked(self) -> None:
+        if not self._ctx.auth.signed_in:
+            self._ensure_signed_in("export")
+            return
+        menu = QMenu(self)
+        head = menu.addAction(self._ctx.auth.email)
+        head.setEnabled(False)
+        menu.addSeparator()
+        act_settings = menu.addAction("Mở Cài đặt tài khoản")
+        act_logout = menu.addAction("Đăng xuất")
+        anchor = self.header.account_btn
+        chosen = menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
+        if chosen is act_logout:
+            self._sign_out()
+        elif chosen is act_settings:
+            self._navigate("settings")
+
+    def _restore_session(self) -> None:
+        auth = self._ctx.auth
+        if auth.signed_in or not hasattr(auth, "has_saved_session"):
+            return
+        try:
+            if not auth.has_saved_session():
+                return
+            if auth.restore():
+                self.notify("Đã khôi phục phiên đăng nhập: " + auth.email, "info")
+        except Exception:  # noqa: BLE001 - mạng lỗi thì chỉ cần đăng nhập lại
+            self.notify("Không khôi phục được phiên đăng nhập.", "warning")
+        self._sync_account()
+
+    def _sign_out(self) -> None:
+        email = self._ctx.auth.email
+        self._ctx.auth.sign_out()
+        self.notify("Đã đăng xuất" + (f" ({email})" if email else ""), "info")
+
+    def _sync_account(self) -> None:
+        auth = self._ctx.auth
+        self.header.set_account(auth.email, auth.signed_in)
+        page = getattr(self, "page_settings", None)
+        if page is not None:
+            page.refresh_account()
+        for name in ("page_data", "page_reports"):
+            page = getattr(self, name, None)
+            if page is not None and hasattr(page, "set_signed_in"):
+                page.set_signed_in(auth.signed_in)
+
     # ----------------------------------------------------------------- theme
     def _apply_qss(self, theme: str) -> None:
         app = QApplication.instance()
@@ -239,10 +316,7 @@ class MainWindow(QMainWindow):
         self._ctx.save_theme()
         set_theme(new)
         self._apply_qss(new)
-        self.page_settings.theme_box.blockSignals(True)
-        idx = self.page_settings.theme_box.findData(new)
-        self.page_settings.theme_box.setCurrentIndex(max(0, idx))
-        self.page_settings.theme_box.blockSignals(False)
+        self.page_settings.set_theme_choice(new)
 
     def _on_settings_saved(self) -> None:
         set_theme(self._ctx.theme)

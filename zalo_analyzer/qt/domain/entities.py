@@ -154,6 +154,7 @@ class ExportRequest:
     with_attachments: bool = False
     profile_uid: str = ""
     log_text: str = ""
+    user: str = ""  # email người xuất (ghi vào audit log của vụ việc)
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,7 @@ class ReportRequest:
     output: Path
     template: str = ""  # rỗng = dùng mẫu báo cáo trong dự án
     tz_hours: float = 7.0
+    user: str = ""  # email người tạo báo cáo
 
 
 # --------------------------------------------------------------------------- #

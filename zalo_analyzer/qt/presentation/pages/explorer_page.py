@@ -165,8 +165,17 @@ class _DatasetTab(QWidget):
         bar.addWidget(self.btn_more)
         self.btn_export = QPushButton("Xuất…")
         self.btn_export.setIcon(make_icon("download"))
+        self.btn_export.setToolTip(
+            "Xuất Word / Excel / CSV — cần đăng nhập.\n"
+            "Chưa đăng nhập vẫn xem và tra cứu bình thường.")
         self.btn_export.clicked.connect(self.exportRequested.emit)
         bar.addWidget(self.btn_export)
+
+        # Logo ổ khoá nhỏ: người dùng biết ngay vì sao cần đăng nhập.
+        self.lock_hint = QLabel("🔒 Cần đăng nhập")
+        self.lock_hint.setObjectName("LockHint")
+        self.lock_hint.setToolTip("Đăng nhập để xuất dữ liệu ra Word / Excel / CSV")
+        bar.addWidget(self.lock_hint)
         layout.addLayout(bar)
 
         self.table = QTableWidget(0, len(self._columns))
@@ -409,6 +418,9 @@ class ExplorerPage(QWidget):
 
     notify = Signal(str, str)          # (thông điệp, loại: info/success/danger)
     case_opened = Signal(str)          # đường dẫn case đang mở
+
+    # MainWindow gán hàm này: trả True nếu đã đăng nhập (hoặc vừa đăng nhập).
+    require_auth = None
 
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -661,9 +673,16 @@ class ExplorerPage(QWidget):
         RecordDetailDialog("Chi tiết cuộc gọi", fields, "", self).exec()
 
     # --------------------------------------------------------------- export
+    def set_signed_in(self, signed_in: bool) -> None:
+        """Hiện/ẩn nhắc đăng nhập cạnh nút Xuất trên cả ba tab."""
+        for tab in (self.tab_messages, self.tab_contacts, self.tab_calls):
+            tab.lock_hint.setVisible(not signed_in)
+
     def _export_current(self) -> None:
         if self._case is None:
             self.notify.emit("Chưa mở hồ sơ nào.", "warning")
+            return
+        if self.require_auth is not None and not self.require_auth():
             return
         kind = ("messages", "contacts", "calls")[max(0, self.tabs.currentIndex())]
         dest = self._ctx.paths.data_dir / "exports" / self._case.stem
@@ -679,6 +698,7 @@ class ExplorerPage(QWidget):
             tz_hours=self._ctx.tz_hours,
             with_attachments=dlg.with_attachments(),
             log_text="",
+            user=self._ctx.auth.email,
         )
         self.banner.setText(f"Đang xuất {dlg.dataset()} ({dlg.fmt()})…")
         self.banner.setVisible(True)

@@ -175,6 +175,7 @@ class JobRunner:
             "profile_uid": req.profile_uid,
             "log_text": req.log_text,
             "audit": audit_entries,
+            "user": req.user,
         }
         result = self._invoke(jobs.export_job, params, listener, job_id)
         if result:
@@ -206,6 +207,7 @@ class JobRunner:
         try:
             svc = ReportService(req.template or ensure_report_template())
             ctx = svc.build_context_from_meta(meta, req.tz_hours)
+            ctx["nguoi_tao_bao_cao"] = req.user or "(chưa đăng nhập)"
             output = svc.create(ctx, req.output)
         except Exception as exc:  # noqa: BLE001
             listener("error", f"Tạo báo cáo lỗi: {exc}")
