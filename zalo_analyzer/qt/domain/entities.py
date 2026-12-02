@@ -1,0 +1,174 @@
+"""Domain entities cho lớp Qt.
+
+Đây là những đối tượng độc lập với Qt và với zalo_analyzer.core. Use case và
+adapter trao đổi qua các thực thể này để:
+- presentation không cần biết chi tiết core;
+- core có thể được thay bằng engine khác mà UI không phải đổi.
+
+Các thực thể đều là dataclass bất biến (frozen=True) trừ khi có lý do chính
+đáng. Trường chuỗi dùng "" thay cho None để tránh phải kiểm tra None ở UI.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+
+# --------------------------------------------------------------------------- #
+# Trạng thái tác vụ nền
+# --------------------------------------------------------------------------- #
+class JobStatus(str, Enum):
+    """Vòng đời của một tác vụ nền: phân tích, trích xuất, xuất dữ liệu, báo cáo."""
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"  # tác vụ bị gián đoạn khi đóng ứng dụng
+
+
+# --------------------------------------------------------------------------- #
+# Bằng chứng (file ảnh nén / thư mục giải nén / case DB)
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Evidence:
+    """Một mục bằng chứng được nạp vào hệ thống."""
+    path: Path
+    kind: str = ""           # 'archive' | 'folder' | 'case_db'
+    sha256: str = ""
+    size_bytes: int = 0
+    added_at: str = ""       # ISO timestamp
+
+
+# --------------------------------------------------------------------------- #
+# Hồ sơ vụ việc
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class CaseSummary:
+    """Tóm tắt một vụ việc trên dashboard."""
+    case_path: Path
+    name: str
+    platform: str = ""        # Android | iOS
+    messages: int = 0
+    recovered: int = 0       # số bản ghi phục hồi (xóa / sửa / đổi thuộc tính)
+    conversations: int = 0
+    contacts: int = 0
+    calls: int = 0
+    sha256: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    state: str = ""          # 'active' | 'closed' | 'archived'
+
+
+@dataclass(frozen=True)
+class DashboardStats:
+    """Số liệu tổng hợp cho màn hình chính."""
+    total_cases: int = 0
+    active_cases: int = 0
+    closed_cases: int = 0
+    total_messages: int = 0
+    recovered_messages: int = 0
+    total_calls: int = 0
+    total_contacts: int = 0
+    messages_7d: list[int] = field(default_factory=list)   # 7 số nguyên cho sparkline
+    calls_7d: list[int] = field(default_factory=list)
+    last_activities: list[dict[str, Any]] = field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- #
+# Tin nhắn / danh bạ / cuộc gọi (dạng đã chuẩn hóa cho UI)
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class MessageRow:
+    """Một dòng trong bảng tin nhắn."""
+    row_id: int
+    time: str = ""
+    direction: str = ""      # 'Gửi' | 'Nhận'
+    status: str = ""         # '' | 'Đã gửi' | 'Đã xem' | 'Đã thu hồi' | 'Đã xóa' | 'Đổi thuộc tính'
+    sender_name: str = ""
+    receiver_name: str = ""
+    content: str = ""
+    attachment: str = ""
+    conversation_name: str = ""
+    sender_id: str = ""
+    note: str = ""
+    origin: str = ""
+
+
+@dataclass(frozen=True)
+class ContactRow:
+    """Một dòng trong bảng danh bạ."""
+    uid: str
+    name: str = ""
+    phone: str = ""
+    messages: int = 0
+    sent: int = 0
+    last_ts: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class CallRow:
+    """Một dòng trong bảng lịch sử cuộc gọi."""
+    ts: str = ""
+    direction: str = ""
+    peer_name: str = ""
+    peer_id: str = ""
+    call_type: str = ""
+    duration: str = ""
+    outcome: str = ""
+    source: str = ""
+
+
+@dataclass(frozen=True)
+class PageResult:
+    """Kết quả phân trang từ repository."""
+    rows: list[tuple] = field(default_factory=list)
+    total: int = 0
+    offset: int = 0
+
+
+# --------------------------------------------------------------------------- #
+# Cấu hình tác vụ
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class AnalyzeRequest:
+    """Yêu cầu phân tích một mục bằng chứng."""
+    source: Path
+    work_dir: Path
+    case_dir: Path
+    recover: bool = True
+    full_extract: bool = False   # với archive: giải nén đầy đủ
+
+
+@dataclass(frozen=True)
+class ExportRequest:
+    """Yêu cầu xuất dữ liệu một tab của case."""
+    case_path: Path
+    dest: Path
+    fmt: str = "xlsx"            # 'xlsx' | 'html' | 'csv'
+    dataset: str = "messages"    # messages | contacts | calls | profile | conversations | logs
+    tz_hours: float = 7.0
+    with_attachments: bool = False
+    profile_uid: str = ""
+    log_text: str = ""
+
+
+@dataclass(frozen=True)
+class ReportRequest:
+    """Yêu cầu tạo báo cáo .docx."""
+    case_path: Path
+    output: Path
+    template: str = ""  # rỗng = dùng mẫu báo cáo trong dự án
+    tz_hours: float = 7.0
+
+
+# --------------------------------------------------------------------------- #
+# Loại nền tảng (chỉ để hiển thị UI; logic nằm ở core)
+# --------------------------------------------------------------------------- #
+PLATFORM_LABELS = {
+    "android": "Android",
+    "ios": "iOS",
+}

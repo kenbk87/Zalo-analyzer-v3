@@ -1,0 +1,292 @@
+"""MainWindow: khung ứng dụng PySide6 (sidebar + header + các page)."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QMainWindow,
+                               QStackedWidget, QStatusBar, QVBoxLayout,
+                               QWidget)
+
+from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION
+
+from .components.header import AppHeader
+from .components.sidebar import Sidebar, SidebarItem
+from .components.toast import ToastHost
+from .pages import (AnalyzePage, CasesPage, DashboardPage, EvidencePage,
+                    ExplorerPage, ExtractPage, RecoveryPage, ReportsPage,
+                    SettingsPage)
+from .theme.qss import build_qss
+from .theme.tokens import Theme, set_theme
+
+if TYPE_CHECKING:
+    from .app_context import AppContext
+
+NAV_ITEMS = [
+    SidebarItem("dashboard", "Tổng quan", "dashboard", "Tổng quan"),
+    SidebarItem("cases", "Hồ sơ vụ việc", "cases", "Tổng quan"),
+    SidebarItem("evidence", "Bằng chứng", "evidence", "Tổng quan"),
+    SidebarItem("analyze", "Phân tích ảnh", "analyze", "Thu thập"),
+    SidebarItem("extract", "Trích xuất tệp", "extract", "Thu thập"),
+    SidebarItem("data", "Dữ liệu vụ việc", "file", "Phân tích"),
+    SidebarItem("recovery", "Phục hồi dữ liệu", "recovery", "Phân tích"),
+    SidebarItem("reports", "Báo cáo", "reports", "Hệ thống"),
+    SidebarItem("settings", "Cài đặt", "settings", "Hệ thống"),
+]
+
+PAGE_META = {
+    "dashboard": ("Tổng quan", "Theo dõi hồ sơ, dữ liệu và hoạt động gần đây."),
+    "cases": ("Hồ sơ vụ việc", "Danh sách các hồ sơ đã phân tích và trạng thái."),
+    "evidence": ("Bằng chứng", "Quản lý ảnh nén, thư mục và case DB kèm SHA-256."),
+    "analyze": ("Phân tích ảnh", "Quét SQLite, phục hồi bản ghi và tạo case DB."),
+    "extract": ("Trích xuất tệp", "Lấy tệp đính kèm trực tiếp từ ảnh nén."),
+    "data": ("Dữ liệu vụ việc", "Tra cứu tin nhắn, danh bạ, cuộc gọi."),
+    "recovery": ("Phục hồi dữ liệu", "Các bản ghi đã xóa / sửa / thu hồi."),
+    "reports": ("Báo cáo", "Sinh báo cáo .docx từ metadata vụ việc."),
+    "settings": ("Cài đặt", "Giao diện, múi giờ và vị trí dữ liệu."),
+}
+
+
+class MainWindow(QMainWindow):
+    """Cửa sổ chính của Zalo Analyzer (giao diện PySide6)."""
+
+    def __init__(self, ctx: "AppContext") -> None:
+        super().__init__()
+        self._ctx = ctx
+        self._navigating = False
+        set_theme(ctx.theme)
+
+        self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — {APP_AUTHOR}")
+        self.resize(1440, 900)
+        self.setMinimumSize(1080, 700)
+
+        central = QWidget()
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.sidebar = Sidebar(NAV_ITEMS, initial_key="dashboard")
+        root.addWidget(self.sidebar)
+
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        self.header = AppHeader(*PAGE_META["dashboard"])
+        right_layout.addWidget(self.header)
+
+        self.stack = QStackedWidget()
+        right_layout.addWidget(self.stack, 1)
+        root.addWidget(right, 1)
+
+        self.toast = ToastHost(central)
+        self.setCentralWidget(central)
+
+        self._pages: dict[str, QWidget] = {}
+        self._build_pages()
+        self._wire()
+        self._setup_shortcuts()
+
+        bar = QStatusBar()
+        bar.setSizeGripEnabled(True)
+        self.setStatusBar(bar)
+        self.statusBar().showMessage("Dữ liệu: " + str(ctx.paths.data_dir))
+
+        self.header.set_theme_icon(ctx.theme == Theme.DARK.value)
+        self._apply_qss(ctx.theme)
+        self._navigate("dashboard")
+
+    # ------------------------------------------------------------- building
+    def _build_pages(self) -> None:
+        self.page_dashboard = DashboardPage(self._ctx)
+        self.page_cases = CasesPage(self._ctx)
+        self.page_evidence = EvidencePage(self._ctx)
+        self.page_analyze = AnalyzePage(self._ctx)
+        self.page_extract = ExtractPage(self._ctx)
+        self.page_data = ExplorerPage(self._ctx)
+        self.page_recovery = RecoveryPage(self._ctx)
+        self.page_reports = ReportsPage(self._ctx)
+        self.page_settings = SettingsPage(self._ctx)
+
+        for key, page in (
+            ("dashboard", self.page_dashboard),
+            ("cases", self.page_cases),
+            ("evidence", self.page_evidence),
+            ("analyze", self.page_analyze),
+            ("extract", self.page_extract),
+            ("data", self.page_data),
+            ("recovery", self.page_recovery),
+            ("reports", self.page_reports),
+            ("settings", self.page_settings),
+        ):
+            self._pages[key] = page
+            self.stack.addWidget(page)
+
+    def _wire(self) -> None:
+        self.sidebar.itemSelected.connect(self._navigate)
+        self.header.searchChanged.connect(self._on_search)
+        self.header.themeToggleRequested.connect(self._toggle_theme)
+        self.header.notificationsRequested.connect(self._show_jobs)
+        self.header.createRequested.connect(lambda: self._navigate("analyze"))
+
+        self.page_dashboard.case_open_requested.connect(self._open_case)
+        self.page_cases.case_open_requested.connect(self._open_case)
+        self.page_analyze.analyze_completed.connect(self._on_analyzed)
+        self.page_data.notify.connect(self.notify)
+        self.page_data.case_opened.connect(self._on_case_opened)
+        self.page_reports.notify.connect(self.notify)
+        self.page_extract.notify.connect(self.notify)
+        self.page_settings.themePreview.connect(self._preview_theme)
+        self.page_settings.saved.connect(self._on_settings_saved)
+
+    def _setup_shortcuts(self) -> None:
+        self._shortcuts = []
+        for seq, slot in (("Ctrl+K", self._focus_search),
+                          ("Ctrl+R", self._refresh_current),
+                          ("Ctrl+F", self._focus_search)):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.activated.connect(slot)
+            self._shortcuts.append(sc)
+        for i, item in enumerate(NAV_ITEMS[:9], 1):
+            sc = QShortcut(QKeySequence("Ctrl+" + str(i)), self)
+            sc.activated.connect(lambda k=item.key: self._navigate(k))
+            self._shortcuts.append(sc)
+
+    # ------------------------------------------------------------ navigation
+    def _navigate(self, key: str) -> None:
+        page = self._pages.get(key)
+        if page is None:
+            return
+        if self.stack.currentWidget() is not page:
+            self.stack.setCurrentWidget(page)
+        title, subtitle = PAGE_META.get(key, (key, ""))
+        self.header.set_title(title, subtitle)
+        if self.sidebar.selected_key() != key:
+            self.sidebar.blockSignals(True)
+            try:
+                self.sidebar.select(key)
+            finally:
+                self.sidebar.blockSignals(False)
+        self._refresh_page(key)
+
+    def _refresh_page(self, key: str) -> None:
+        try:
+            if key == "dashboard":
+                self.page_dashboard.refresh()
+            elif key == "cases":
+                self.page_cases.refresh()
+            elif key == "data" and self.page_data.current_case() is None:
+                self.page_data.refresh_cases()
+            elif key == "reports":
+                self.page_reports.refresh_cases()
+            elif key == "evidence":
+                self.page_evidence.refresh()
+        except Exception as exc:  # noqa: BLE001 - UI không được chết vì một page
+            self.notify(f"Không làm mới được trang: {exc}", "danger")
+
+    def _refresh_current(self) -> None:
+        for key, page in self._pages.items():
+            if page is self.stack.currentWidget():
+                self._refresh_page(key)
+                return
+
+    def _open_case(self, path: str) -> None:
+        if not Path(path).is_file():
+            self.notify("Không tìm thấy case DB: " + path, "danger")
+            return
+        try:  # case mở từ ngoài thư mục case vẫn hiện trong dashboard
+            self._ctx.case_repo.register_case(Path(path))
+        except Exception:  # noqa: BLE001 - không chặn việc mở case
+            pass
+        self.page_data.open_case(path)
+        self._navigate("data")
+
+    def _on_analyzed(self, case_path: str) -> None:
+        self.page_dashboard.refresh()
+        self.page_cases.refresh()
+        self.page_data.refresh_cases()
+        self.notify("Đã tạo hồ sơ: " + Path(case_path).name, "success")
+        try:
+            self.page_evidence.add_path(Path(case_path), "case_db")
+        except Exception:  # noqa: BLE001
+            pass
+        if Path(case_path).is_file():
+            self._open_case(case_path)
+
+    def _on_case_opened(self, path: str) -> None:
+        self.statusBar().showMessage("Đang mở: " + Path(path).name)
+        if Path(path).is_file():
+            self.page_recovery.set_case(Path(path))
+            self.page_cases.set_current_case(Path(path))
+
+    # ----------------------------------------------------------------- theme
+    def _apply_qss(self, theme: str) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(build_qss(theme))
+        self.header.set_theme_icon(theme == Theme.DARK.value)
+
+    def _preview_theme(self, theme: str) -> None:
+        set_theme(theme)
+        self._apply_qss(theme)
+
+    def _toggle_theme(self) -> None:
+        new = Theme.DARK.value if self._ctx.theme != Theme.DARK.value else Theme.LIGHT.value
+        self._ctx.theme = new
+        self._ctx.save_theme()
+        set_theme(new)
+        self._apply_qss(new)
+        self.page_settings.theme_box.blockSignals(True)
+        idx = self.page_settings.theme_box.findData(new)
+        self.page_settings.theme_box.setCurrentIndex(max(0, idx))
+        self.page_settings.theme_box.blockSignals(False)
+
+    def _on_settings_saved(self) -> None:
+        set_theme(self._ctx.theme)
+        self._apply_qss(self._ctx.theme)
+        self._refresh_page("dashboard")
+        self.notify("Đã lưu cài đặt.", "success")
+
+    # ---------------------------------------------------------------- misc
+    def _focus_search(self) -> None:
+        self.header.search.setFocus()
+        self.header.search.selectAll()
+
+    def _on_search(self, text: str) -> None:
+        page = self.stack.currentWidget()
+        handler = getattr(page, "apply_search", None)
+        if callable(handler):
+            handler(text)
+            return
+        if text.strip():
+            self._navigate("cases")
+            self.page_cases.apply_search(text)
+
+    def _show_jobs(self) -> None:
+        jobs = self._ctx.job_runner.active()
+        if not jobs:
+            self.notify("Không có tác vụ nào đang chạy.", "info")
+            return
+        self.notify(f"{len(jobs)} tác vụ đang chạy: "
+                    + ", ".join(str(j.get("label", j.get("kind"))) for j in jobs), "info")
+
+    def notify(self, text: str, kind: str = "info") -> None:
+        self.toast.notify(text, kind)
+        self.statusBar().showMessage(text, 6000)
+
+    # ------------------------------------------------------------- geometry
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.toast.setGeometry(self.centralWidget().rect())
+
+    def closeEvent(self, event) -> None:
+        try:
+            self._ctx.settings.set("window_geometry",
+                                   bytes(self.saveGeometry().toHex()).decode("ascii"))
+        except Exception:  # noqa: BLE001
+            pass
+        super().closeEvent(event)
+

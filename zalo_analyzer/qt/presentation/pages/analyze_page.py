@@ -1,0 +1,242 @@
+"""AnalyzePage: chọn bằng chứng, chạy analyze_job, hiện tiến độ và log."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel,
+                                QLineEdit, QPlainTextEdit, QProgressBar,
+                                QPushButton, QVBoxLayout, QWidget)
+
+from ..components.cards import InfoBanner, Panel
+from ..qt_job_listener import QtJobListener
+from ..theme.icons import make_icon
+from ..theme.tokens import COLOR, FONT_SIZE, current_theme
+
+if TYPE_CHECKING:
+    from ..app_context import AppContext
+    from ...domain.entities import AnalyzeRequest
+
+
+def _c(key: str) -> str:
+    return COLOR[current_theme()][key]
+
+
+class AnalyzePage(QWidget):
+    """Trang phân tích: chọn file ảnh / thư mục, chạy tác vụ, xem log."""
+
+    analyze_completed = Signal(str)   # case_path
+
+    def __init__(self, ctx, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("PageRoot")
+        self._ctx = ctx
+        self._job_id: int | None = None
+        self._started_at: float = 0.0
+        self._case_path: str | None = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._tick_clock)
+        self._last_status = ""
+        self._buffer_log: list[str] = []
+        self._listener = QtJobListener(self)
+        self._listener.event.connect(self._on_event)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(16)
+
+        title = QLabel("Phân tích bằng chứng")
+        title.setObjectName("PageTitle")
+        sub = QLabel("Trỏ tới file ảnh nén (.zip/.tar/.tar.gz) hoặc thư mục Zalo đã giải nén; công cụ sẽ quét DB, phục hồi bản ghi đã xóa và lập hồ sơ vụ việc.")
+        sub.setObjectName("PageSubtitle")
+        sub.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(sub)
+
+        # Panel chọn nguồn
+        src_panel = Panel("Nguồn bằng chứng")
+        src_row = QHBoxLayout()
+        self.source_edit = QLineEdit()
+        self.source_edit.setPlaceholderText("Chọn file ảnh nén (.zip/.tar/.tar.gz) hoặc thư mục…")
+        self.btn_pick_file = QPushButton("Chọn file…")
+        self.btn_pick_file.clicked.connect(self._pick_file)
+        self.btn_pick_folder = QPushButton("Chọn thư mục…")
+        self.btn_pick_folder.clicked.connect(self._pick_folder)
+        self.btn_analyze = QPushButton("Bắt đầu phân tích")
+        self.btn_analyze.setObjectName("PrimaryButton")
+        self.btn_analyze.setIcon(make_icon("analyze"))
+        self.btn_analyze.clicked.connect(self._start)
+        self.btn_cancel = QPushButton("Hủy")
+        self.btn_cancel.clicked.connect(self._cancel)
+        self.btn_cancel.setEnabled(False)
+        src_row.addWidget(self.source_edit, 1)
+        src_row.addWidget(self.btn_pick_file)
+        src_row.addWidget(self.btn_pick_folder)
+        src_panel.body_layout.addLayout(src_row)
+
+        # tùy chọn
+        opt_row = QHBoxLayout()
+        self.cb_full = QCheckBox("Giải nén đầy đủ ảnh nén (cần cho thư mục đính kèm)")
+        self.cb_recover = QCheckBox("Phục hồi bản ghi đã xóa (khuyến nghị)")
+        self.cb_recover.setChecked(True)
+        opt_row.addWidget(self.cb_recover)
+        opt_row.addWidget(self.cb_full)
+        opt_row.addStretch(1)
+        src_panel.body_layout.addLayout(opt_row)
+
+        layout.addWidget(src_panel)
+
+        # tiến độ
+        prog_panel = Panel("Tiến độ")
+        self.status_lbl = QLabel("Chưa chạy")
+        self.status_lbl.setObjectName("AppBreadcrumb")
+        self.elapsed_lbl = QLabel("")
+        prog_top = QHBoxLayout()
+        prog_top.addWidget(self.status_lbl, 1)
+        prog_top.addWidget(self.elapsed_lbl)
+        prog_panel.body_layout.addLayout(prog_top)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        prog_panel.body_layout.addWidget(self.progress)
+
+        action_row = QHBoxLayout()
+        action_row.addStretch(1)
+        action_row.addWidget(self.btn_analyze)
+        action_row.addWidget(self.btn_cancel)
+        prog_panel.body_layout.addLayout(action_row)
+        layout.addWidget(prog_panel)
+
+        # log
+        log_panel = Panel("Nhật ký tác vụ")
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        font = QFont("Consolas")
+        font.setStyleHint(QFont.Monospace)
+        self.log_view.setFont(font)
+        self.log_view.setMinimumHeight(180)
+        log_panel.body_layout.addWidget(self.log_view)
+        layout.addWidget(log_panel, 1)
+
+    # ---------------------------------------------------------- public
+    def analyze_path(self, path: Path) -> None:
+        self.source_edit.setText(str(path))
+
+    # ---------------------------------------------------------- internal
+    def _pick_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn ảnh nén",
+            "", "Ảnh nén (*.zip *.tar *.gz *.tgz);;Tất cả (*.*)")
+        if path:
+            self.source_edit.setText(path)
+
+    def _pick_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Chọn thư mục Zalo")
+        if path:
+            self.source_edit.setText(path)
+
+    def _start(self) -> None:
+        text = self.source_edit.text().strip()
+        if not text:
+            self.log_view.appendPlainText("Vui lòng chọn file hoặc thư mục.")
+            return
+        source = Path(text)
+        if not source.exists():
+            self.log_view.appendPlainText(f"Không tìm thấy: {source}")
+            return
+        self.log_view.clear()
+        self.progress.setValue(0)
+        self._buffer_log.clear()
+
+        req = _build_request(self._ctx, source,
+                             full_extract=self.cb_full.isChecked(),
+                             recover=self.cb_recover.isChecked())
+        self._job_id = self._ctx.use_analyze.execute(req, self._listener)
+        if self._job_id:
+            self._started_at = time.monotonic()
+            self._timer.start()
+            self.btn_analyze.setEnabled(False)
+            self.btn_cancel.setEnabled(True)
+            self.status_lbl.setText("Đang chạy…")
+
+    def _cancel(self) -> None:
+        if self._job_id is not None:
+            self._ctx.job_runner.cancel(self._job_id)
+            self.log_view.appendPlainText("[UI] Yêu cầu hủy đã gửi.")
+
+    def _tick_clock(self) -> None:
+        if not self._started_at:
+            return
+        s = time.monotonic() - self._started_at
+        self.elapsed_lbl.setText(f"Đã chạy: {_hhmmss(s)}")
+        if self._buffer_log:
+            self.log_view.appendPlainText("\n".join(self._buffer_log))
+            self._buffer_log.clear()
+
+    def _on_event(self, event: str, payload) -> None:
+        if event == "log":
+            line = str(payload)
+            self._buffer_log.append(line)
+            if len(self._buffer_log) >= 30:
+                self.log_view.appendPlainText("\n".join(self._buffer_log))
+                self._buffer_log.clear()
+        elif event == "progress":
+            try:
+                self.progress.setValue(int(float(payload)))
+            except (TypeError, ValueError):
+                pass
+        elif event == "status":
+            self._last_status = str(payload)
+            self.status_lbl.setText(self._last_status)
+        elif event == "done":
+            self._timer.stop()
+            self.btn_analyze.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
+            self.progress.setValue(100)
+            result = payload or {}
+            self._case_path = result.get("case_path")
+            self.elapsed_lbl.setText(f"Hoàn tất sau {_hhmmss(time.monotonic() - self._started_at)}")
+            self.status_lbl.setText(f"Hoàn tất: {self._case_path}")
+            if self._buffer_log:
+                self.log_view.appendPlainText("\n".join(self._buffer_log))
+                self._buffer_log.clear()
+            self.log_view.appendPlainText(f"[UI] Hoàn tất: {self._case_path}")
+            if self._case_path:
+                self.analyze_completed.emit(self._case_path)
+        elif event == "error":
+            self._timer.stop()
+            self.btn_analyze.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
+            self.status_lbl.setText("Lỗi")
+            self.log_view.appendPlainText("[ERROR]\n" + str(payload))
+        elif event == "cancelled":
+            self._timer.stop()
+            self.btn_analyze.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
+            self.status_lbl.setText("Đã hủy")
+            self.log_view.appendPlainText("[UI] Đã hủy tác vụ.")
+
+
+def _build_request(ctx, source: Path, full_extract: bool, recover: bool):
+    from ...domain.entities import AnalyzeRequest
+    return AnalyzeRequest(
+        source=source,
+        work_dir=ctx.paths.work_dir,
+        case_dir=ctx.paths.case_dir,
+        recover=recover,
+        full_extract=full_extract,
+    )
+
+
+def _hhmmss(seconds: float) -> str:
+    s = int(seconds)
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h:
+        return f"{h}:{m:02d}:{sec:02d}"
+    return f"{m}:{sec:02d}"

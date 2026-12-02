@@ -1,0 +1,356 @@
+"""CaseRepository: truy vấn case DB do core/jobs.analyze_job tạo ra.
+
+Case DB chứa:
+- meta : bảng thông tin vụ việc (sha, platform, accounts, summary...)
+- messages, contacts, calls
+- audit_log
+
+Repository này KHÔNG gọi analyze_job (việc đó do JobRunner lo); nó chỉ mở
+case DB đã có để phục vụ UI. Mọi truy vấn đều qua API của CaseStore — không
+viết SQL trực tiếp — để giữ logic phân trang / lọc / sort ở core.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS
+from zalo_analyzer.core.store.case_store import CaseStore, Query
+
+from ..domain.entities import (
+    CallRow, CaseSummary, ContactRow, DashboardStats, PageResult,
+)
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _platform_label(value: str) -> str:
+    v = (value or "").lower()
+    if "ios" in v:
+        return "iOS"
+    if "android" in v:
+        return "Android"
+    return value or ""
+
+
+def _int(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+class CaseRepository:
+    """CaseRepository triển khai trên CaseStore (core cũ)."""
+
+    DEFAULT_TZ = float(DEFAULT_TZ_HOURS)
+
+    def __init__(self, root_dir: Path | None = None) -> None:
+        # root_dir: thư mục chứa các case DB. Nếu None, repository không tự
+        # liệt kê case mà chỉ truy vấn theo đường dẫn được truyền vào.
+        self._root = Path(root_dir) if root_dir else None
+        # Case mở từ ngoài thư mục chuẩn (ví dụ sau khi phân tích xong) vẫn
+        # phải hiện trong dashboard / danh sách cho tới khi khởi động lại.
+        self._known: dict[Path, None] = {}
+
+    def register_case(self, path: Path) -> CaseSummary | None:
+        """Ghi nhớ một case DB nằm ngoài thư mục case mặc định."""
+        path = Path(path)
+        summary = self.open_case(path)
+        if summary is not None:
+            self._known[path] = None
+        return summary
+
+    # ------------------------------------------------------------------ list
+    def list_cases(self) -> list[CaseSummary]:
+        if self._root is None or not self._root.is_dir():
+            return []
+        dbs = list(self._root.glob("*.zalocase.sqlite"))
+        if self._known:
+            seen = {p.resolve() for p in dbs}
+            for extra in list(self._known):
+                if not extra.is_file():
+                    self._known.pop(extra, None)  # case đã bị xoá
+                elif extra.resolve() not in seen:
+                    dbs.append(extra)
+                    seen.add(extra.resolve())
+        dbs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        out: list[CaseSummary] = []
+        for db in dbs:
+            try:
+                store = CaseStore(db)
+                try:
+                    meta = store.meta()
+                    out.append(self._to_summary(db, meta))
+                finally:
+                    store.close()
+            except Exception:  # noqa: BLE001 - case hỏng không chặn case khác
+                continue
+        return out
+
+    def dashboard_stats(self) -> DashboardStats:
+        cases = self.list_cases()
+        active = sum(1 for c in cases if c.state not in ("closed", "archived"))
+        closed = len(cases) - active
+        messages = sum(c.messages for c in cases)
+        recovered = sum(c.recovered for c in cases)
+        contacts = sum(c.contacts for c in cases)
+        calls = sum(c.calls for c in cases)
+        last = [
+            {"name": c.name, "updated_at": c.updated_at, "state": c.state,
+             "messages": c.messages, "recovered": c.recovered,
+             "path": str(c.case_path)}
+            for c in cases[:8]
+        ]
+        msgs7, calls7 = self._sparkline(cases[0].case_path if cases else None)
+        return DashboardStats(
+            total_cases=len(cases),
+            active_cases=active,
+            closed_cases=closed,
+            total_messages=messages,
+            recovered_messages=recovered,
+            total_calls=calls,
+            total_contacts=contacts,
+            messages_7d=msgs7,
+            calls_7d=calls7,
+            last_activities=last,
+        )
+
+    def _sparkline(self, case: Path | None) -> tuple[list[int], list[int]]:
+        """7 ngày gần nhất: số tin nhắn / cuộc gọi theo ngày của case mới nhất."""
+        from collections import Counter
+
+        empty = ([0] * 7, [0] * 7)
+        if case is None:
+            return empty
+        try:
+            store = CaseStore(case)
+        except Exception:  # noqa: BLE001
+            return empty
+        msgs: Counter[str] = Counter()
+        calls: Counter[str] = Counter()
+        try:
+            # tối đa 5000 dòng gần nhất cho biểu đồ; không phải dữ liệu chính thức
+            q = Query(sort_key="time", ascending=False)
+            for _id, row in store.page(q, 0, 5000, self.DEFAULT_TZ):
+                day = _day_of(row[1] if len(row) > 1 else "")
+                if day:
+                    msgs[day] += 1
+            for row in store.calls(self.DEFAULT_TZ, limit=5000):
+                day = _day_of(row[1])
+                if day:
+                    calls[day] += 1
+        except Exception:  # noqa: BLE001 - biểu đồ không được làm hỏng dashboard
+            return empty
+        finally:
+            store.close()
+        days = [d.date().isoformat() for d in _last_n_days(7)]
+        return [msgs.get(d, 0) for d in days], [calls.get(d, 0) for d in days]
+
+    # ------------------------------------------------------------------ paging
+    def labels(self, case: Path, tz_hours: float = DEFAULT_TZ_HOURS) -> list[str]:
+        """Nhãn cột bảng tin nhắn (chỉ các cột thật sự có dữ liệu trong case)."""
+        store = CaseStore(case)
+        try:
+            return store.labels(tz_hours)
+        finally:
+            store.close()
+
+    def messages_page(self, case: Path, offset: int, limit: int,
+                      text: str = "", status: str | None = None,
+                      tz_hours: float = DEFAULT_TZ_HOURS) -> PageResult:
+        store = CaseStore(case)
+        try:
+            q = Query(text=text, status=status,
+                      sort_key="time", ascending=True)
+            rows = store.page(q, offset, limit, tz_hours)
+            total = store.count(q, tz_hours)
+            keys = store.visible_keys()
+        finally:
+            store.close()
+        # CaseStore.page trả ((id, (id_text, <giá trị các cột visible>))): bỏ id_text
+        out: list[tuple] = []
+        for row_id, values in rows:
+            d = dict(zip(keys, values[1:]))
+            out.append((
+                row_id,
+                d.get("time", ""),
+                d.get("direction", ""),
+                d.get("status", ""),
+                d.get("sender_name", ""),
+                d.get("receiver_name", ""),
+                d.get("content", ""),
+                d.get("attachment", ""),
+                d.get("note", ""),
+                d.get("conversation_name", ""),
+                d.get("sender_id", ""),
+                d.get("origin", ""),
+            ))
+        return PageResult(rows=out, total=total, offset=offset)
+
+    def contacts_page(self, case: Path, offset: int, limit: int,
+                      text: str = "", tz_hours: float = DEFAULT_TZ_HOURS) -> PageResult:
+        store = CaseStore(case)
+        try:
+            # raw=True: số đếm giữ dạng int; UI tự định dạng
+            rows = store.contacts(tz_hours, text=text, limit=offset + limit, raw=True)
+            slice_ = rows[offset:offset + limit]
+            total = self._count_contacts(store, text)
+        finally:
+            store.close()
+        items = []
+        for row in slice_:
+            # row: (uid, name, phone, messages, sent, last_ts, source)
+            items.append(ContactRow(
+                uid=str(row[0]),
+                name=row[1] or "",
+                phone=row[2] or "",
+                messages=_int(row[3]),
+                sent=_int(row[4]),
+                last_ts=row[5] or "",
+                source=row[6] or "",
+            ))
+        return PageResult(rows=[(m.uid, m.name, m.phone, m.messages, m.sent,
+                                 m.last_ts, m.source) for m in items],
+                          total=total, offset=offset)
+
+    @staticmethod
+    def _count_contacts(store: CaseStore, text: str) -> int:
+        """Đếm liên hệ khớp bộ lọc — CaseStore chỉ có contact_count() tổng."""
+        needle = text.strip().lower()
+        try:
+            if not needle:
+                return int(store.con.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
+            return int(store.con.execute(
+                "SELECT COUNT(*) FROM contacts WHERE lower(name) LIKE ? OR CAST(uid AS TEXT) LIKE ?",
+                (f"%{needle}%", f"%{needle}%")).fetchone()[0])
+        except Exception:  # noqa: BLE001 - bảng contacts có thể không tồn tại
+            return 0
+
+    @staticmethod
+    def _count_calls(store: CaseStore, text: str) -> int:
+        """Đếm cuộc gọi khớp bộ lọc — call_count() không nhận tham số text."""
+        if not text.strip():
+            return store.call_count()
+        needle = f"%{text.strip().lower()}%"
+        if store._has_calls():
+            try:
+                return int(store.con.execute(
+                    "SELECT COUNT(*) FROM calls WHERE COALESCE(peer_name_l, '') LIKE ?"
+                    " OR COALESCE(peer_id, '') LIKE ? OR COALESCE(call_type_l, '') LIKE ?"
+                    " OR COALESCE(outcome_l, '') LIKE ?",
+                    (needle, needle, needle, needle)).fetchone()[0])
+            except Exception:  # noqa: BLE001
+                return 0
+        return store.call_count()
+
+    def calls_page(self, case: Path, offset: int, limit: int,
+                   text: str = "", tz_hours: float = DEFAULT_TZ_HOURS) -> PageResult:
+        store = CaseStore(case)
+        try:
+            rows = store.calls(tz_hours, text=text, limit=offset + limit)
+            slice_ = rows[offset:offset + limit]
+            total = self._count_calls(store, text)
+        finally:
+            store.close()
+        items = []
+        for row in slice_:
+            # (msg_id, thời gian, hướng, tên, Zalo ID, loại, thời lượng, kết quả, nguồn)
+            items.append(CallRow(
+                ts=row[1] or "",
+                direction=row[2] or "",
+                peer_name=row[3] or "",
+                peer_id=str(row[4]) if row[4] not in (None, "") else "",
+                call_type=row[5] or "",
+                duration=row[6] or "",
+                outcome=row[7] or "",
+                source=row[8] or "",
+            ))
+        return PageResult(rows=[(c.ts, c.direction, c.peer_name, c.peer_id,
+                                 c.call_type, c.duration, c.outcome, c.source)
+                                for c in items],
+                          total=total, offset=offset)
+
+    def message_count(self, case: Path, text: str = "",
+                      status: str | None = None,
+                      tz_hours: float = DEFAULT_TZ_HOURS) -> int:
+        store = CaseStore(case)
+        try:
+            return store.count(Query(text=text, status=status), tz_hours)
+        finally:
+            store.close()
+
+    def append_audit(self, case: Path, entries: list[dict]) -> None:
+        """Ghi tiếp các mục audit của lần xuất vào meta case DB."""
+        if not entries:
+            return
+        from zalo_analyzer.core.store.case_store import update_meta
+
+        current = list(self.meta(case).get("audit") or [])
+        current.extend(entries)
+        update_meta(case, {"audit": current})
+
+    def meta(self, case: Path) -> dict:
+        store = CaseStore(case)
+        try:
+            return store.meta()
+        finally:
+            store.close()
+
+    def open_case(self, path: Path) -> CaseSummary | None:
+        try:
+            store = CaseStore(path)
+            try:
+                return self._to_summary(path, store.meta())
+            finally:
+                store.close()
+        except Exception:  # noqa: BLE001
+            return None
+
+    # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _to_summary(path: Path, meta: dict) -> CaseSummary:
+        accounts = meta.get("accounts") or []
+        owners = ", ".join(a.get("name", "") for a in accounts if a.get("name"))
+        name = (meta.get("case_name") or owners or path.stem.replace("_", " "))
+        return CaseSummary(
+            case_path=path,
+            name=name,
+            platform=_platform_label(meta.get("platform", "")),
+            messages=_int(meta.get("message_count")),
+            recovered=_int(meta.get("recovered_total")),
+            conversations=_int(meta.get("conversation_count")),
+            contacts=_int(meta.get("contacts_total") or meta.get("contact_count")),
+            calls=_int(meta.get("call_total") or meta.get("call_count")),
+            sha256=meta.get("sha256") or "",
+            created_at=meta.get("created_utc") or meta.get("created_at") or "",
+            updated_at=meta.get("updated_at") or _file_time(path),
+            state=meta.get("state") or "active",
+        )
+
+
+def _file_time(path: Path) -> str:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
+    except OSError:
+        return _now_iso()
+
+
+def _day_of(value: str) -> str:
+    """Lấy YYYY-MM-DD từ chuỗi thời gian hiển thị (dd/mm/yyyy hoặc ISO)."""
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return s[:10]
+    if len(s) >= 10 and s[2] == "/" and s[5] == "/":
+        return f"{s[6:10]}-{s[3:5]}-{s[0:2]}"
+    return ""
+
+
+def _last_n_days(n: int) -> list[datetime]:
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    return [today - timedelta(days=n - 1 - i) for i in range(n)]
+
