@@ -186,6 +186,16 @@ class ITunesBackupTests(unittest.TestCase):
         self.assertTrue((work / "private/var/mobile/Library/FrontBoard/applicationState.db").is_file())
         self.assertTrue(list(work.rglob("Documents/chat_dbs/222.db")))
 
+    def test_folder_backup_without_frontboard_still_parses(self) -> None:
+        rows = [r for r in ios_source_files(self.root, "không có FrontBoard")
+                if "FrontBoard" not in r[1]]
+        backup = self.root / "backup"
+        backup.mkdir()
+        write_itunes_manifest(backup, rows)
+        result, work = AnalysisService().run_source(backup, self.root / "work")
+        self.assertEqual(result.platform, "ios")
+        self.assertEqual([m.content for m in result.messages], ["không có FrontBoard"])
+        self.assertTrue(list(work.rglob("Documents/chat_dbs/222.db")))
     def test_zip_backup_finds_zalo_messages(self) -> None:
         rows = ios_source_files(self.root, "trong zip")
         backup = self.root / "backup"

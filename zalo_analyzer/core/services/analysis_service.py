@@ -19,7 +19,8 @@ from zalo_analyzer.core.services.attachments import (
     build_directory_index, index_archive_names, keep_used_sources, referenced_basenames,
 )
 from zalo_analyzer.core.platforms.base import ParserError
-from zalo_analyzer.core.platforms.detector import detect_platform
+from zalo_analyzer.core.platforms.detector import PlatformInfo, detect_platform
+from zalo_analyzer.core.platforms.ios import IOSParser
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 
 
@@ -33,7 +34,9 @@ class AnalysisService:
         self.audit = audit or AuditLog()
         self.last_source_kind = ""
 
-    def run(self, folder: str | Path, recover: bool = False, sink=None) -> ParseResult:
+    def run(self, folder: str | Path, recover: bool = False, sink=None,
+            platform_hint: str | None = None,
+            base_dir: str | Path | None = None) -> ParseResult:
         """Phân tích thư mục. sink(messages): nếu có, tin nhắn được chuyển đi ngay theo từng hội thoại
         (ghi thẳng xuống case DB) thay vì giữ tất cả trong RAM."""
         folder = Path(folder)
@@ -46,6 +49,9 @@ class AnalysisService:
             self.audit.add("scan_folder", {"folder": str(folder), "files": index.file_count})
 
             info = detect_platform(index)
+            if info is None and platform_hint == "ios":
+                # Ảnh sao lưu iTunes có thể không có applicationState.db toàn cục: vẫn ép đúng parser iOS.
+                info = PlatformInfo("ios", Path(base_dir) if base_dir else folder, IOSParser)
             if info is None:
                 raise PlatformNotFoundError("Không tìm thấy dữ liệu ứng dụng Zalo (Android hoặc iOS) trong thư mục")
             self.reporter.log(f"Hệ điều hành: {info.name} - {info.base_dir}")
@@ -153,7 +159,8 @@ class AnalysisService:
                     "files": len(scan.files), "domains": scan.domains,
                 })
                 with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
-                    result = self.run(work, recover, sink)
+                    result = self.run(work, recover, sink, platform_hint="ios",
+                                      base_dir=work / "private/var/mobile/Library/FrontBoard")
                 self.last_source_kind = "itunes_backup"
                 return result, work
             self.last_source_kind = "folder"
@@ -187,7 +194,8 @@ class AnalysisService:
                 "files": len(scan.files), "domains": scan.domains,
             })
             with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
-                result = self.run(work, recover, sink)
+                result = self.run(work, recover, sink, platform_hint="ios",
+                                  base_dir=work / "private/var/mobile/Library/FrontBoard")
             self.last_source_kind = "itunes_backup"
             return result, work
 
