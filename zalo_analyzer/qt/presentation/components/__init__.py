@@ -1,6 +1,7 @@
-"""Reusable Qt widgets: cards, charts, inputs, table, sidebar, header, toast."""
+"""Reusable Qt widgets: cards, charts, detail, inputs, table, sidebar, header, toast."""
 
 from .cards import InfoBanner, Panel, StatCard
+from .case_detail import CaseDetailPanel, ElidedLabel, fmt_int
 from .charts import ActivityChart, BarChart, DonutChart
 from .header import AppHeader
 from .inputs import SearchInput, Switch, TagChip

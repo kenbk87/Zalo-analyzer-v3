@@ -1,24 +1,24 @@
-"""CasesPage: danh sách hồ sơ, bộ lọc trạng thái, panel chi tiết."""
+"""CasesPage: danh sách hồ sơ, bộ lọc trạng thái, panel chi tiết.
+
+Trang chỉ lo danh sách/lọc và điều phối hành động; phần hiển thị chi tiết nằm
+trong CaseDetailPanel để dễ bảo trì và mở rộng độc lập.
+"""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
-from ..components.cards import InfoBanner, Panel
+from ..components.cards import InfoBanner
+from ..components.case_detail import CaseDetailPanel, fmt_int
 from ..components.table import SimpleTable
-from ..components.inputs import TagChip
 from ..theme.icons import make_icon
 
 if TYPE_CHECKING:
     from ...context import AppContext
-
-
-def _fmt_int(n: int) -> str:
-    return f"{n:,}".replace(",", ".")
 
 
 class CasesPage(QWidget):
@@ -83,12 +83,11 @@ class CasesPage(QWidget):
         left.addWidget(self.table, 1)
         layout.addLayout(left, 2)
 
-        # Cột phải: panel chi tiết
-        self.detail_panel = Panel("Chi tiết hồ sơ")
-        self.detail_panel.setMinimumWidth(280)
-        self.detail_panel.setMaximumWidth(380)
+        # Cột phải: panel chi tiết tự cuộn, hành động cố định ở đáy.
+        self.detail_panel = CaseDetailPanel()
+        self.detail_panel.open_requested.connect(self.case_open_requested.emit)
+        self.detail_panel.delete_requested.connect(self._delete_case)
         layout.addWidget(self.detail_panel, 1)
-        self._show_placeholder()
 
         # signals
         self.btn_all.clicked.connect(lambda: self._set_filter("all"))
@@ -107,15 +106,21 @@ class CasesPage(QWidget):
             self.banner.setText(f"Không đọc được danh sách hồ sơ: {exc}")
             self.banner.setVisible(True)
             self._cases = []
+            self._current = None
+            self.table.set_rows([])
+            self.detail_panel.show_placeholder()
             return
         if not self._cases:
             self.banner.setText(
                 "Chưa có hồ sơ nào. Hãy phân tích một bằng chứng ở trang "
                 "Phân tích ảnh để tạo hồ sơ đầu tiên.")
             self.banner.setVisible(True)
+            self._current = None
+            self.table.set_rows([])
+            self.detail_panel.show_placeholder()
         else:
             self.banner.setVisible(False)
-        self._apply_filter()
+            self._apply_filter()
 
     def apply_search(self, text: str) -> None:
         self.table.search_input.setText(text)
@@ -147,7 +152,7 @@ class CasesPage(QWidget):
         return out
 
     def _visible_rows(self) -> list[tuple]:
-        return [(c.name, c.platform, _fmt_int(c.messages), _fmt_int(c.recovered),
+        return [(c.name, c.platform, fmt_int(c.messages), fmt_int(c.recovered),
                  c.updated_at, c.state or "active")
                 for c in self._visible_cases()]
 
@@ -159,71 +164,28 @@ class CasesPage(QWidget):
         for i, c in enumerate(visible):
             if str(c.case_path) == str(self._current):
                 self.table.table.selectRow(i)
-                self._show_detail(c)
+                self.detail_panel.show_case(c)
                 return
+        # Hồ sơ đang chọn bị lọc khỏi danh sách hoặc vừa bị xóa.
+        self._current = None
+        self.table.table.clearSelection()
+        self.detail_panel.show_placeholder()
 
     def _on_row_activated(self, row: int) -> None:
         visible = self._visible_cases()
         if 0 <= row < len(visible):
             c = visible[row]
             self._current = Path(c.case_path)
-            self._show_detail(c)
+            self.detail_panel.show_case(c)
             self.case_open_requested.emit(str(c.case_path))
 
-    def _clear_detail(self) -> None:
-        while self.detail_panel.body_layout.count():
-            item = self.detail_panel.body_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
-                w.deleteLater()
-
-    def _show_placeholder(self) -> None:
-        self._clear_detail()
-        hint = QLabel("Chọn một hồ sơ ở danh sách bên trái để xem chi tiết.")
-        hint.setObjectName("CardCaption")
-        hint.setWordWrap(True)
-        self.detail_panel.add(hint)
-        self.detail_panel.body_layout.addStretch(1)
-
-    def _show_detail(self, c) -> None:
-        self._clear_detail()
-        self.detail_panel.add(self._kv("Tên", c.name))
-        self.detail_panel.add(self._kv("Nền tảng", c.platform or "—"))
-        self.detail_panel.add(self._kv("Tin nhắn", _fmt_int(c.messages)))
-        self.detail_panel.add(self._kv("Phục hồi", _fmt_int(c.recovered)))
-        self.detail_panel.add(self._kv("Hội thoại", _fmt_int(c.conversations)))
-        self.detail_panel.add(self._kv("Danh bạ", _fmt_int(c.contacts)))
-        self.detail_panel.add(self._kv("Cuộc gọi", _fmt_int(c.calls)))
-        self.detail_panel.add(self._kv("SHA-256",
-                                       c.sha256[:16] + "..." if c.sha256 else "—"))
-        self.detail_panel.add(self._kv("Tệp hồ sơ", Path(c.case_path).name))
-        chip = TagChip("Đang mở" if c.state not in ("closed", "archived")
-                       else "Đã đóng",
-                       "success" if c.state not in ("closed", "archived")
-                       else "muted")
-        chip_row = QHBoxLayout()
-        chip_row.addWidget(chip)
-        chip_row.addStretch(1)
-        self.detail_panel.addLayout(chip_row)
-        btn_open = QPushButton("Mở trong trang Dữ liệu")
-        btn_open.setObjectName("PrimaryButton")
-        btn_open.clicked.connect(
-            lambda: self.case_open_requested.emit(str(c.case_path)))
-        self.detail_panel.add(btn_open)
-        btn_delete = QPushButton("Xóa hồ sơ…")
-        btn_delete.setObjectName("DangerButton")
-        btn_delete.clicked.connect(self._delete_current)
-        self.detail_panel.add(btn_delete)
-        self.detail_panel.body_layout.addStretch(1)
-
-    def _delete_current(self) -> None:
+    def _delete_case(self, path: str) -> None:
         """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""
-        if self._current is None:
-            return
-        current = Path(self._current)
-        case = next((c for c in self._cases if str(c.case_path) == str(current)), None)
+        current = Path(path)
+        case = next((c for c in self._cases
+                     if str(c.case_path) == str(current)), None)
         name = case.name if case is not None else current.stem
+
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Xóa hồ sơ")
@@ -244,24 +206,11 @@ class CasesPage(QWidget):
             return
         self._current = None
         self.refresh()
-        self._show_placeholder()
+        self.detail_panel.show_placeholder()
         errors = list(result.get("errors") or [])
         if errors:
-            self.notify.emit("Đã xóa hồ sơ nhưng còn lỗi: " + "; ".join(errors), "warning")
+            self.notify.emit(
+                "Đã xóa hồ sơ nhưng còn lỗi: " + "; ".join(errors), "warning")
         else:
             self.notify.emit("Đã xóa hồ sơ: " + name, "success")
         self.case_deleted.emit(str(current))
-
-    def _kv(self, label: str, value: str) -> QFrame:
-        row = QFrame()
-        layout = QVBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
-        l = QLabel(label)
-        l.setObjectName("CardCaption")
-        v = QLabel(value)
-        v.setWordWrap(True)
-        v.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        layout.addWidget(l)
-        layout.addWidget(v)
-        return row
