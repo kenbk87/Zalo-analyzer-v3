@@ -12,7 +12,7 @@ viết SQL trực tiếp — để giữ logic phân trang / lọc / sort ở co
 from __future__ import annotations
 
 import shutil
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS
@@ -26,6 +26,10 @@ from ..domain.entities import (
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def _platform_label(value: str) -> str:
@@ -284,6 +288,37 @@ class CaseRepository:
         finally:
             store.close()
 
+    def close_case(self, case: Path) -> CaseSummary:
+        # Đánh dấu hồ sơ đã hoàn tất; dữ liệu vẫn giữ nguyên để tra cứu/xuất.
+        return self._set_case_state(case, "closed")
+
+    def reopen_case(self, case: Path) -> CaseSummary:
+        # Đưa hồ sơ đã đóng trở lại nhóm đang mở (không phân tích lại).
+        return self._set_case_state(case, "active")
+
+    def _set_case_state(self, case: Path, state: str) -> CaseSummary:
+        if state not in ("active", "closed"):
+            raise ValueError("Trạng thái hồ sơ không hợp lệ: " + str(state))
+        path = Path(case)
+        if not path.is_file():
+            raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(path))
+        meta = self.meta(path)
+        old = meta.get("state") or "active"
+        if old == state:
+            return self._to_summary(path, meta)
+        action = "case_close" if state == "closed" else "case_reopen"
+        audit = list(meta.get("audit") or [])
+        audit.append({
+            "time_utc": _utc_iso(),
+            "action": action,
+            "detail": {"from": old, "to": state},
+        })
+        values = {"state": state, "updated_at": _now_iso(), "audit": audit}
+        from zalo_analyzer.core.store.case_store import update_meta
+        update_meta(path, values)
+        meta.update(values)
+        return self._to_summary(path, meta)
+
     def append_audit(self, case: Path, entries: list[dict]) -> None:
         """Ghi tiếp các mục audit của lần xuất vào meta case DB."""
         if not entries:
@@ -424,4 +459,3 @@ def _day_of(value: str) -> str:
 def _last_n_days(n: int) -> list[datetime]:
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     return [today - timedelta(days=n - 1 - i) for i in range(n)]
-

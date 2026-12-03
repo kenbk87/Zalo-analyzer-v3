@@ -40,6 +40,35 @@ class CaseDeletionTests(unittest.TestCase):
         self.assertEqual(len(cases), 1)
         self.assertEqual(cases[0].case_path, self.case_path)
         self.assertEqual(self.repo.dashboard_stats().total_cases, 1)
+
+    def test_close_case_marks_state_and_keeps_all_data(self) -> None:
+        extracted = Path(self.repo.meta(self.case_path)["extracted_dir"])
+        summary = self.repo.close_case(self.case_path)
+        self.assertEqual(summary.state, "closed")
+        self.assertTrue(summary.is_closed)
+        self.assertEqual(summary.state_label, "Đã đóng")
+        stats = self.repo.dashboard_stats()
+        self.assertEqual((stats.active_cases, stats.closed_cases), (0, 1))
+        meta = self.repo.meta(self.case_path)
+        self.assertEqual(meta["state"], "closed")
+        actions = [item.get("action") for item in meta.get("audit") or []]
+        self.assertIn("case_close", actions)
+        self.assertTrue(self.case_path.is_file())
+        self.assertTrue((extracted / EXTRACT_MARKER).is_file())
+
+    def test_reopen_case_restores_active_and_audits(self) -> None:
+        self.repo.close_case(self.case_path)
+        summary = self.repo.reopen_case(self.case_path)
+        self.assertEqual(summary.state, "active")
+        self.assertFalse(summary.is_closed)
+        self.assertEqual(summary.state_label, "Đang mở")
+        stats = self.repo.dashboard_stats()
+        self.assertEqual((stats.active_cases, stats.closed_cases), (1, 0))
+        actions = [item.get("action")
+                   for item in self.repo.meta(self.case_path).get("audit") or []]
+        self.assertIn("case_reopen", actions)
+        self.assertTrue(self.case_path.is_file())
+
     def test_delete_case_removes_db_sidecars_and_extracted_workdir(self) -> None:
         extracted = Path(self.repo.meta(self.case_path)["extracted_dir"])
         self.assertTrue((extracted / EXTRACT_MARKER).is_file())

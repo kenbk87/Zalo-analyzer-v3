@@ -45,6 +45,11 @@ class Evidence:
 # --------------------------------------------------------------------------- #
 # Hồ sơ vụ việc
 # --------------------------------------------------------------------------- #
+def case_state_label(state: str) -> str:
+    # Nhãn hiển thị thống nhất giữa dashboard, bảng hồ sơ và panel chi tiết.
+    return "Đã đóng" if state in ("closed", "archived") else "Đang mở"
+
+
 @dataclass(frozen=True)
 class CaseSummary:
     """Tóm tắt một vụ việc trên dashboard."""
@@ -59,7 +64,16 @@ class CaseSummary:
     sha256: str = ""
     created_at: str = ""
     updated_at: str = ""
-    state: str = ""          # 'active' | 'closed' | 'archived'
+    state: str = "" # 'active' | 'closed' | 'archived'
+
+    @property
+    def is_closed(self) -> bool:
+        # Hồ sơ đã kết thúc nhưng vẫn còn nguyên dữ liệu để tra cứu.
+        return self.state in ("closed", "archived")
+
+    @property
+    def state_label(self) -> str:
+        return case_state_label(self.state)
 
 
 @dataclass(frozen=True)

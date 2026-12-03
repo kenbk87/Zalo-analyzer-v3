@@ -27,6 +27,7 @@ class CasesPage(QWidget):
     case_selected = Signal(str)  # path
     case_open_requested = Signal(str)
     case_deleted = Signal(str)  # path đã xóa
+    case_state_changed = Signal(str, str)  # (path, trạng thái mới)
     notify = Signal(str, str)  # (thông điệp, loại)
 
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
@@ -87,6 +88,8 @@ class CasesPage(QWidget):
         # Cột phải: panel chi tiết tự cuộn, hành động cố định ở đáy.
         self.detail_panel = CaseDetailPanel()
         self.detail_panel.open_requested.connect(self.case_open_requested.emit)
+        self.detail_panel.close_requested.connect(self._close_case)
+        self.detail_panel.reopen_requested.connect(self._reopen_case)
         self.detail_panel.delete_requested.connect(self._delete_case)
         layout.addWidget(self.detail_panel, 1)
 
@@ -145,16 +148,16 @@ class CasesPage(QWidget):
     def _visible_cases(self) -> list:
         out = []
         for c in self._cases:
-            if self._filter == "active" and c.state in ("closed", "archived"):
+            if self._filter == "active" and c.is_closed:
                 continue
-            if self._filter == "closed" and c.state not in ("closed", "archived"):
+            if self._filter == "closed" and not c.is_closed:
                 continue
             out.append(c)
         return out
 
     def _visible_rows(self) -> list[tuple]:
         return [(c.name, c.platform, fmt_int(c.messages), fmt_int(c.recovered),
-                 c.updated_at, c.state or "active")
+                 c.updated_at, c.state_label)
                 for c in self._visible_cases()]
 
     def _apply_filter(self) -> None:
@@ -189,6 +192,59 @@ class CasesPage(QWidget):
         if 0 <= row < len(visible):
             self._on_row_selected(row)
             self.case_open_requested.emit(str(visible[row].case_path))
+
+    def _close_case(self, path: str) -> None:
+        """Xác nhận rồi đánh dấu hồ sơ đã hoàn tất; dữ liệu giữ nguyên."""
+        current = Path(path)
+        case = next((c for c in self._cases
+                     if str(c.case_path) == str(current)), None)
+        name = case.name if case is not None else current.stem
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Đóng hồ sơ")
+        box.setText(f"Đóng hồ sơ \"{name}\"?")
+        box.setInformativeText(
+            "Hồ sơ sẽ chuyển sang trạng thái Đã đóng. Toàn bộ dữ liệu, "
+            "tệp bằng chứng gốc và báo cáo vẫn được giữ nguyên; "
+            "bạn có thể mở lại bất cứ lúc nào.")
+        btn_close = box.addButton("Đóng hồ sơ", QMessageBox.AcceptRole)
+        btn_cancel = box.addButton("Hủy", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        if box.clickedButton() is not btn_close:
+            return
+        self._set_state(path, "closed")
+
+    def _reopen_case(self, path: str) -> None:
+        self._set_state(path, "active")
+
+    def _set_state(self, path: str, state: str) -> None:
+        current = Path(path)
+        case = next((c for c in self._cases
+                     if str(c.case_path) == str(current)), None)
+        name = case.name if case is not None else current.stem
+        try:
+            if state == "closed":
+                self._ctx.case_repo.close_case(current)
+            else:
+                self._ctx.case_repo.reopen_case(current)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit("Không đổi được trạng thái hồ sơ: %s" % exc,
+                             "danger")
+            return
+        self._current = current
+        # Giữ hồ sơ vừa đổi trạng thái trong tầm nhìn của bộ lọc hiện tại.
+        if state == "closed" and self._filter == "active":
+            self._set_filter("closed")
+        elif state == "active" and self._filter == "closed":
+            self._set_filter("active")
+        else:
+            self.refresh()
+        if state == "closed":
+            self.notify.emit("Đã đóng hồ sơ: " + name, "success")
+        else:
+            self.notify.emit("Đã mở lại hồ sơ: " + name, "success")
+        self.case_state_changed.emit(str(current), state)
 
     def _delete_case(self, path: str) -> None:
         """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""

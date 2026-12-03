@@ -85,9 +85,11 @@ class _InfoRow(QFrame):
 
 
 class CaseDetailPanel(Panel):
-    """Panel bên phải tab Hồ sơ: thông tin, mở hồ sơ và xóa hồ sơ."""
+    """Panel bên phải tab Hồ sơ: thông tin, mở/đóng/mở lại và xóa hồ sơ."""
 
     open_requested = Signal(str)
+    close_requested = Signal(str)
+    reopen_requested = Signal(str)
     delete_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -95,6 +97,7 @@ class CaseDetailPanel(Panel):
         self.setMinimumWidth(280)
         self.setMaximumWidth(380)
         self._case_path = ""
+        self._closed = False
 
         # Vùng thông tin cuộn được: nội dung dài không còn đè lên nút hành động.
         self._scroll = QScrollArea()
@@ -121,11 +124,16 @@ class CaseDetailPanel(Panel):
         self._btn_open.setObjectName("PrimaryButton")
         self._btn_open.clicked.connect(
             lambda: self.open_requested.emit(self._case_path))
+        self._btn_state = QPushButton("Đóng hồ sơ…")
+        self._btn_state.setObjectName("GhostButton")
+        self._btn_state.setToolTip("Đánh dấu hồ sơ đã hoàn tất; dữ liệu vẫn giữ nguyên để tra cứu và xuất báo cáo.")
+        self._btn_state.clicked.connect(self._on_state_clicked)
         self._btn_delete = QPushButton("Xóa hồ sơ…")
         self._btn_delete.setObjectName("DangerButton")
         self._btn_delete.clicked.connect(
             lambda: self.delete_requested.emit(self._case_path))
         actions.addWidget(self._btn_open)
+        actions.addWidget(self._btn_state)
         actions.addWidget(self._btn_delete)
         self.body_layout.addWidget(self._actions)
 
@@ -137,6 +145,7 @@ class CaseDetailPanel(Panel):
 
     def show_placeholder(self) -> None:
         self._case_path = ""
+        self._closed = False
         self._clear_content()
         hint = QLabel("Chọn một hồ sơ ở danh sách bên trái để xem chi tiết.")
         hint.setObjectName("CardCaption")
@@ -151,8 +160,8 @@ class CaseDetailPanel(Panel):
         self._clear_content()
 
         chip = TagChip(
-            "Đang mở" if case.state not in ("closed", "archived") else "Đã đóng",
-            "success" if case.state not in ("closed", "archived") else "muted")
+            case.state_label,
+            "muted" if case.is_closed else "success")
         chip_row = QHBoxLayout()
         chip_row.addWidget(chip)
         chip_row.addStretch(1)
@@ -175,10 +184,26 @@ class CaseDetailPanel(Panel):
             "Tệp hồ sơ", name, elide=True, tooltip=str(case.case_path)))
         self._content_layout.addStretch(1)
 
+        self._closed = case.is_closed
         self._actions.setVisible(True)
         self._btn_open.setEnabled(True)
+        self._btn_state.setEnabled(True)
         self._btn_delete.setEnabled(True)
+        if self._closed:
+            self._btn_state.setText("Mở lại hồ sơ")
+            self._btn_state.setToolTip("Đưa hồ sơ trở lại nhóm đang mở; không phân tích lại.")
+        else:
+            self._btn_state.setText("Đóng hồ sơ…")
+            self._btn_state.setToolTip("Đánh dấu hồ sơ đã hoàn tất; dữ liệu vẫn giữ nguyên để tra cứu và xuất báo cáo.")
         self._scroll.verticalScrollBar().setValue(0)
+
+    def _on_state_clicked(self) -> None:
+        if not self._case_path:
+            return
+        if self._closed:
+            self.reopen_requested.emit(self._case_path)
+        else:
+            self.close_requested.emit(self._case_path)
 
     # ---------------------------------------------------------- internals
     def _clear_content(self) -> None:

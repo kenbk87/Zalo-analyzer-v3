@@ -74,6 +74,30 @@ class CaseDetailPanelTest(unittest.TestCase):
             panel.deleteLater()
             self.app.processEvents()
 
+    def test_close_and_reopen_buttons_emit_their_signals(self) -> None:
+        from dataclasses import replace
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QSignalSpy, QTest
+        panel, case, _elided_cls = self._make_panel()
+        try:
+            closed = QSignalSpy(panel.close_requested)
+            self.assertEqual(panel._btn_state.text(), "Đóng hồ sơ…")
+            QTest.mouseClick(panel._btn_state, Qt.LeftButton)
+            self.assertEqual(closed.count(), 1)
+            self.assertEqual(closed.at(0)[0], str(case.case_path))
+
+            panel.show_case(replace(case, state="closed"))
+            self.app.processEvents()
+            self.assertEqual(panel._btn_state.text(), "Mở lại hồ sơ")
+            reopened = QSignalSpy(panel.reopen_requested)
+            QTest.mouseClick(panel._btn_state, Qt.LeftButton)
+            self.assertEqual(reopened.count(), 1)
+            self.assertEqual(reopened.at(0)[0], str(case.case_path))
+        finally:
+            panel.close()
+            panel.deleteLater()
+            self.app.processEvents()
+
     def test_placeholder_hides_actions(self) -> None:
         panel, _case, _elided_cls = self._make_panel()
         try:

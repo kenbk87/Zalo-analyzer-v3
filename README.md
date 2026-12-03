@@ -87,6 +87,7 @@ Vì vậy:
   giá trị trông như số điện thoại trong bảng danh bạ (`contact/friend/buddy/profile/user/phone...`), số lồng trong JSON của cột
   metadata, tệp `.bin` danh bạ (kể cả tệp bọc `{"data": [...]}` và số nằm trong dict con), và **CSDL danh bạ phụ** như
   `zalo.db`, `contact.db`, `friend.db`. Khi bật phục hồi, số của liên hệ đã xóa được lấy thêm từ WAL / journal / vùng trống.
+* **Đóng / mở lại hồ sơ**: trong tab Hồ sơ, chọn hồ sơ rồi bấm **Đóng hồ sơ…**. Đây chỉ là đổi trạng thái sang *Đã đóng* để đánh dấu vụ việc đã hoàn tất; case DB, dữ liệu đã phân tích, tệp bằng chứng gốc và báo cáo vẫn giữ nguyên, vẫn mở/xem/xuất được. Hồ sơ đã đóng hiện trong bộ lọc **Đã đóng** và có nút **Mở lại hồ sơ** để trả về *Đang mở* (không phân tích lại). Việc đóng không xóa, không mã hóa và không khóa quyền truy cập dữ liệu.
 * **Xóa hồ sơ**: trong tab Hồ sơ, chọn hồ sơ rồi bấm **Xóa hồ sơ…**. Công cụ chỉ xóa case DB (kèm `-wal`/`-shm`/`-journal`) và thư mục giải nén do chính công cụ tạo (có dấu `.zalo_analyzer_extracted` trong vùng làm việc); ảnh bằng chứng gốc và dữ liệu ngoài vùng làm việc không bị xóa.
 * Tab **Tổng quan**: các **thẻ chỉ số**, thông tin phân tích, SHA-256, thống kê theo hội thoại (nhấp đúp để lọc).
 * **Thanh tiến độ bo tròn hiển thị số %** ngay trên thanh; tác vụ chưa báo tiến độ hiện thanh chạy "Đang xử lý…".

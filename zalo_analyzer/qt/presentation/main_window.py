@@ -111,6 +111,7 @@ class MainWindow(QMainWindow):
         self.page_dashboard.case_open_requested.connect(self._open_case)
         self.page_cases.case_open_requested.connect(self._open_case)
         self.page_cases.case_deleted.connect(self._on_case_deleted)
+        self.page_cases.case_state_changed.connect(self._on_case_state_changed)
         self.page_cases.notify.connect(self.notify)
         self.page_evidence.analyze_requested.connect(self._on_analyze_requested)
         self.page_evidence.case_open_requested.connect(self._open_case)
@@ -228,6 +229,19 @@ class MainWindow(QMainWindow):
            page.refresh()
          except Exception as exc: # noqa: BLE001 - một trang lỗi không chặn các trang khác
           self.notify(f"Không làm mới được {name}: {exc}", "warning")
+
+    def _on_case_state_changed(self, path: str, state: str) -> None:
+        """Hồ sơ đổi trạng thái: cập nhật dashboard/báo cáo, giữ nguyên dữ liệu."""
+        self.page_dashboard.refresh()
+        try:
+            self.page_reports.refresh_cases()
+        except Exception as exc:  # noqa: BLE001 - báo cáo không chặn thao tác chính
+            self.notify(f"Không làm mới được báo cáo: {exc}", "warning")
+        name = Path(path).name
+        if state == "closed":
+            self.statusBar().showMessage("Đã đóng hồ sơ: " + name)
+        else:
+            self.statusBar().showMessage("Đã mở lại hồ sơ: " + name)
 
     def _on_case_opened(self, path: str) -> None:
         self.statusBar().showMessage("Đang mở: " + Path(path).name)

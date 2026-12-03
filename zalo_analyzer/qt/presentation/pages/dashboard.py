@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QHeaderView,
 from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.charts import ActivityChart, BarChart, DonutChart, _Slice
 from ..components.table import SimpleTable
+from ...domain.entities import case_state_label
 
 if TYPE_CHECKING:
     from ...context import AppContext
@@ -143,7 +144,7 @@ class DashboardPage(QWidget):
                 a.get("updated_at") or "",
                 _format_int(int(a.get("messages", 0) or 0)),
                 _format_int(int(a.get("recovered", 0) or 0)),
-                a.get("state") or "",
+                case_state_label(a.get("state") or ""),
             ))
         self.cases_table.set_rows(rows)
 
