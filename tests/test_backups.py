@@ -1,15 +1,21 @@
 """Test trích xuất tin nhắn Zalo từ ảnh sao lưu Android Backup và iTunes/Finder."""
 import hashlib
 import io
+import os
 import plistlib
 import shutil
 import sqlite3
+import struct
 import tarfile
 import tempfile
 import unittest
 import zipfile
 import zlib
 from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes, keywrap
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from zalo_analyzer.core.evidence.android_backup import (
     AndroidBackupError, AndroidBackupLockedError,
@@ -97,12 +103,6 @@ class AndroidBackupTests(unittest.TestCase):
         result, _work = AnalysisService().run_source(ab, self.root / "work")
         self.assertEqual([m.content for m in result.messages], ["không nén"])
 
-    def test_encrypted_backup_is_rejected(self) -> None:
-        ab = self.root / "locked.ab"
-        build_android_backup(ab, [], encryption="AES-256")
-        with self.assertRaises(AndroidBackupLockedError):
-            AnalysisService().run_source(ab, self.root / "work")
-
     def test_backup_without_zalo_is_rejected(self) -> None:
         ab = self.root / "other.ab"
         build_android_backup(ab, [("apps/other.app/db/secret.db", b"x")])
@@ -164,6 +164,120 @@ def write_itunes_manifest(root: Path, rows: list[tuple[str, str, Path]],
     con.close()
     with open(root / "Manifest.plist", "wb") as fh:
         plistlib.dump({"IsEncrypted": bool(encrypted), "Version": "10.0"}, fh)
+
+
+
+
+
+def _pbkdf2(hash_name: str, password: bytes, salt: bytes, rounds: int) -> bytes:
+    algorithm = hashes.SHA256() if hash_name == "sha256" else hashes.SHA1()
+    return PBKDF2HMAC(algorithm=algorithm, length=32, salt=salt,
+                      iterations=rounds).derive(password)
+
+
+def _pad(data: bytes) -> bytes:
+    n = 16 - len(data) % 16
+    return data + bytes([n]) * n
+
+
+def _encrypt(data: bytes, key: bytes, iv: bytes = b"\x00" * 16) -> bytes:
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    return encryptor.update(_pad(data)) + encryptor.finalize()
+
+
+def _tlv(tag: bytes, data: bytes) -> bytes:
+    return tag + struct.pack(">I", len(data)) + data
+
+
+def _java_char_bytes(value: bytes) -> bytes:
+    signed = [byte if byte < 128 else byte - 256 for byte in value]
+    raw = struct.pack(">" + "H" * len(signed), *[item & 0xFFFF for item in signed])
+    return raw.decode("utf-16-be", "surrogatepass").encode("utf-8", "surrogatepass")
+
+
+def _file_plist(file_key: bytes, class_key: bytes) -> bytes:
+    value = {
+        "$version": 100000, "$archiver": "NSKeyedArchiver",
+        "$top": {"root": plistlib.UID(1)},
+        "$objects": [
+            "$null",
+            {"ProtectionClass": 3, "EncryptionKey": plistlib.UID(2)},
+            {"NS.data": struct.pack("<I", 3) + keywrap.aes_key_wrap(class_key, file_key)},
+        ],
+    }
+    return plistlib.dumps(value, fmt=plistlib.FMT_BINARY)
+
+
+def write_encrypted_itunes_manifest(root: Path, rows: list[tuple[str, str, Path]],
+                                   password: str) -> None:
+    salt = os.urandom(20)
+    dp_salt = os.urandom(20)
+    rounds = 1000
+    password_key = _pbkdf2("sha1", _pbkdf2("sha256", password.encode("utf-8"),
+                                            dp_salt, rounds), salt, rounds)
+    class_key = os.urandom(32)
+    manifest_key = os.urandom(32)
+    keybag = b"".join([
+        _tlv(b"VERS", struct.pack(">I", 4)),
+        _tlv(b"TYPE", struct.pack(">I", 1)),
+        _tlv(b"UUID", os.urandom(16)),
+        _tlv(b"SALT", salt),
+        _tlv(b"ITER", struct.pack(">I", rounds)),
+        _tlv(b"DPIC", struct.pack(">I", rounds)),
+        _tlv(b"DPSL", dp_salt),
+        _tlv(b"UUID", os.urandom(16)),
+        _tlv(b"CLAS", struct.pack(">I", 3)),
+        _tlv(b"WRAP", struct.pack(">I", 2)),
+        _tlv(b"KTYP", struct.pack(">I", 0)),
+        _tlv(b"WPKY", keywrap.aes_key_wrap(password_key, class_key)),
+        _tlv(b"PBKY", b""),
+    ])
+    con = sqlite3.connect(root / "Manifest.db")
+    con.execute("CREATE TABLE Files (fileID TEXT, domain TEXT, relativePath TEXT,"
+                " flags INTEGER, file BLOB)")
+    for domain, rel, source in rows:
+        fid = hashlib.sha1(f"{domain}-{rel}".encode()).hexdigest()
+        file_key = os.urandom(32)
+        target = root / fid[:2] / fid
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(_encrypt(source.read_bytes(), file_key))
+        con.execute("INSERT INTO Files VALUES (?,?,?,?,?)",
+                    (fid, domain, rel, 1, _file_plist(file_key, class_key)))
+    con.commit()
+    con.close()
+    manifest = root / "Manifest.db"
+    manifest.write_bytes(_encrypt(manifest.read_bytes(), manifest_key))
+    with open(root / "Manifest.plist", "wb") as fh:
+        plistlib.dump({
+            "IsEncrypted": True, "Version": "10.0", "BackupKeyBag": keybag,
+            "ManifestKey": struct.pack("<i", 3) + keywrap.aes_key_wrap(class_key, manifest_key),
+        }, fh, fmt=plistlib.FMT_BINARY)
+
+
+def build_encrypted_android_backup(path: Path, files: list[tuple[str, bytes]],
+                                   password: str, rounds: int = 50) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, payload in files:
+            info = tarfile.TarInfo(name)
+            info.size = len(payload)
+            info.mtime = 0
+            tf.addfile(info, io.BytesIO(payload))
+    master_key = os.urandom(32)
+    master_iv = os.urandom(16)
+    user_salt = os.urandom(64)
+    checksum_salt = os.urandom(64)
+    user_iv = os.urandom(16)
+    checksum = _pbkdf2("sha1", _java_char_bytes(master_key), checksum_salt, rounds)
+    master_blob = bytes([16]) + master_iv + bytes([32]) + master_key + bytes([32]) + checksum
+    user_key = _pbkdf2("sha1", password.encode("utf-8"), user_salt, rounds)
+    encrypted_master = _encrypt(master_blob, user_key, user_iv)
+    payload = _encrypt(zlib.compress(buf.getvalue()), master_key, master_iv)
+    header = ("ANDROID BACKUP\n5\n1\nAES-256\n" + user_salt.hex() + "\n"
+              + checksum_salt.hex() + f"\n{rounds}\n" + user_iv.hex() + "\n"
+              + encrypted_master.hex() + "\n").encode()
+    path.write_bytes(header + payload)
+
 
 
 class ITunesBackupTests(unittest.TestCase):

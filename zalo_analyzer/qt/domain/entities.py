@@ -140,7 +140,8 @@ class AnalyzeRequest:
     work_dir: Path
     case_dir: Path
     recover: bool = True
-    full_extract: bool = False   # với archive: giải nén đầy đủ
+    full_extract: bool = False # với archive: giải nén đầy đủ
+    backup_password: str = "" # mật khẩu giải mã ảnh sao lưu; không ghi log/audit
 
 
 @dataclass(frozen=True)

@@ -93,7 +93,7 @@ class AnalysisService:
         return result
 
     def run_archive(self, archive: str | Path, work_root: str | Path,
-                    recover: bool = False, sink=None) -> tuple[ParseResult, Path]:
+                    recover: bool = False, sink=None, backup_password: str = "") -> tuple[ParseResult, Path]:
         """Phân tích trực tiếp từ file ảnh nén: chỉ trích xuất DB/file cần thiết, không giải nén cả ảnh.
 
         Trả về (kết quả, thư mục làm việc chứa các file đã trích xuất).
@@ -140,7 +140,7 @@ class AnalysisService:
     # ------------------------------------------------------------ mọi nguồn
     def run_source(self, source: str | Path, work_root: str | Path,
                    recover: bool = False, full_extract: bool = False,
-                   sink=None) -> tuple[ParseResult, Path]:
+                   sink=None, backup_password: str = "") -> tuple[ParseResult, Path]:
         """Phân tích mọi nguồn bằng chứng: thư mục, ảnh nén, Android Backup hoặc iTunes Backup.
 
         Với ảnh sao lưu, dữ liệu Zalo được trích xuất vào thư mục làm việc theo cấu trúc của ảnh
@@ -153,7 +153,8 @@ class AnalysisService:
             if is_backup_dir(source):
                 work = prepare_workdir(work_root, source, self.reporter)
                 with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
-                    scan = extract_itunes_backup(source, work, self.reporter)
+                    scan = extract_itunes_backup(source, work, self.reporter,
+ password=backup_password)
                 self.audit.add("itunes_backup", {
                     "source": str(source), "to": str(work),
                     "files": len(scan.files), "domains": scan.domains,
@@ -172,7 +173,8 @@ class AnalysisService:
         if is_android_backup(source):
             work = prepare_workdir(work_root, source, self.reporter)
             with self.reporter.stage("Trích xuất Android Backup", 0, 25):
-                stats = extract_android_backup(source, work, self.reporter)
+                stats = extract_android_backup(source, work, self.reporter,
+ password=backup_password)
             self.audit.add("android_backup", {
                 "source": str(source), "to": str(work),
                 "entries": stats["entries"], "files": stats["selected"],
@@ -188,7 +190,8 @@ class AnalysisService:
         if any(n == "manifest.db" or n.endswith("/manifest.db") for n in lower):
             work = prepare_workdir(work_root, source, self.reporter)
             with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
-                scan = extract_zalo_from_archive(reader, work, work, self.reporter)
+                scan = extract_zalo_from_archive(reader, work, work, self.reporter,
+ password=backup_password)
             self.audit.add("itunes_backup", {
                 "source": str(source), "to": str(work),
                 "files": len(scan.files), "domains": scan.domains,

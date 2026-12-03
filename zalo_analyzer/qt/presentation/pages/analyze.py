@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
                                 QLineEdit, QPlainTextEdit, QProgressBar,
                                 QPushButton, QVBoxLayout, QWidget)
 
@@ -146,13 +146,28 @@ class AnalyzePage(QWidget):
         if not source.exists():
             self.log_view.appendPlainText(f"Không tìm thấy: {source}")
             return
+        encrypted, kind = self._ctx.use_analyze.password_required(source)
+        password = ""
+        if encrypted:
+            password, ok = QInputDialog.getText(
+                self, "Mật khẩu giải mã",
+                f"Ảnh {kind} đã được mã hóa. Nhập mật khẩu đã đặt khi tạo bản sao lưu:",
+                QLineEdit.Password)
+            if not ok:
+                self.log_view.appendPlainText("[UI] Đã hủy: chưa nhập mật khẩu.")
+                return
+            if not password:
+                self.log_view.appendPlainText("Vui lòng nhập mật khẩu giải mã.")
+                return
+
         self.log_view.clear()
         self.progress.setValue(0)
         self._buffer_log.clear()
 
         req = _build_request(self._ctx, source,
                              full_extract=self.cb_full.isChecked(),
-                             recover=self.cb_recover.isChecked())
+                             recover=self.cb_recover.isChecked(),
+ backup_password=password)
         self._job_id = self._ctx.use_analyze.execute(req, self._listener)
         if self._job_id:
             self._started_at = time.monotonic()
@@ -210,7 +225,12 @@ class AnalyzePage(QWidget):
             self.btn_analyze.setEnabled(True)
             self.btn_cancel.setEnabled(False)
             self.status_lbl.setText("Lỗi")
-            self.log_view.appendPlainText("[ERROR]\n" + str(payload))
+            msg = str(payload)
+            if "Mật khẩu không đúng" in msg:
+                self.status_lbl.setText("Mật khẩu không đúng")
+                self.log_view.appendPlainText("[ERROR] Mật khẩu không đúng hoặc ảnh sao lưu bị hỏng. Hãy thử lại với mật khẩu khác.")
+            else:
+                self.log_view.appendPlainText("[ERROR]\n" + msg)
         elif event == "cancelled":
             self._timer.stop()
             self.btn_analyze.setEnabled(True)
@@ -219,7 +239,8 @@ class AnalyzePage(QWidget):
             self.log_view.appendPlainText("[UI] Đã hủy tác vụ.")
 
 
-def _build_request(ctx, source: Path, full_extract: bool, recover: bool):
+def _build_request(ctx, source: Path, full_extract: bool, recover: bool,
+ backup_password: str = ""):
     from ...domain.entities import AnalyzeRequest
     return AnalyzeRequest(
         source=source,
@@ -227,6 +248,7 @@ def _build_request(ctx, source: Path, full_extract: bool, recover: bool):
         case_dir=ctx.paths.case_dir,
         recover=recover,
         full_extract=full_extract,
+ backup_password=backup_password,
     )
 
 

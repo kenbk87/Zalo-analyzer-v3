@@ -59,6 +59,7 @@ def _hash_async(path: Path):
 def analyze_job(rp: Reporter, p: dict) -> dict:
     """p: source, work_dir, case_dir, full_extract, recover."""
     source, recover = Path(p["source"]), bool(p.get("recover"))
+    backup_password = str(p.get("backup_password") or "")
     audit = AuditLog()
     hasher = box = None
     extracted: str | None = None
@@ -70,7 +71,8 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
     try:
         svc = AnalysisService(rp, audit)
         result, folder = svc.run_source(source, p["work_dir"], recover,
-                                        bool(p.get("full_extract")), sink=writer.add)
+                                        bool(p.get("full_extract")), sink=writer.add,
+    backup_password=backup_password)
         if svc.last_source_kind in ("archive", "android_backup", "itunes_backup"):
             extracted = str(folder)
         rp.log("Đang sắp xếp tin nhắn theo thời gian và tạo chỉ mục tra cứu...")

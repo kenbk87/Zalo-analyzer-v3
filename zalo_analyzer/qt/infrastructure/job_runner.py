@@ -156,6 +156,7 @@ class JobRunner:
             "case_dir": str(req.case_dir),
             "recover": bool(req.recover),
             "full_extract": bool(req.full_extract),
+ "backup_password": req.backup_password,
         }
         result = self._invoke(jobs.analyze_job, params, listener, job_id)
         if result:

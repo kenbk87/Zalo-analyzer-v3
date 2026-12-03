@@ -1,4 +1,5 @@
 Pillow>=10
+cryptography>=41 # giải mã ảnh sao lưu Android Backup / iTunes
 docxtpl>=0.16
 nska_deserialize>=1.4
 numpy>=1.24
