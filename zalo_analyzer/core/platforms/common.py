@@ -11,6 +11,7 @@ from pathlib import Path
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource
 from zalo_analyzer.core.models import Message
 from zalo_analyzer.core.parsers.binnet import binnet_views
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.recovery.labels import describe
 from zalo_analyzer.core.recovery.recover import recover_deleted
 from zalo_analyzer.core.reporter import Reporter
@@ -223,15 +224,20 @@ def _contact_layout(cols: list[str]) -> tuple[int, int | None, list[int]] | None
     return cols.index(uid), name_i, phone_i
 
 
-def recover_contacts(path: Path, reporter: Reporter, max_rows: int = 200_000) -> list[tuple[int, str, str]]:
+def recover_contacts(path: Path, reporter: Reporter, max_rows: int = 200_000,
+    coverage: RecoveryCoverage | None = None) -> list[tuple[int, str, str]]:
     '''[(uid, tên, số điện thoại)] của liên hệ đã bị xóa, phục hồi từ WAL / journal / vùng trống.
 
     Chỉ nhận bản ghi có uid hợp lệ và số điện thoại trông hợp lý, nên kết quả rác từ vùng chưa cấp phát
     (vốn không có schema) bị loại.
     '''
+    if coverage is not None:
+        coverage.scanned(str(path))
     try:
         if path.stat().st_size > 512 * 1024 * 1024:
             reporter.log(f'Bỏ qua phục hồi danh bạ {path.name}: file quá lớn')
+            if coverage is not None:
+                coverage.skipped_source(path.name, 'file danh bạ quá lớn')
             return []
         with SQLiteSource(path) as db:
             tables = [t for t in db.tables() if _is_contact_table(t)]
@@ -246,7 +252,9 @@ def recover_contacts(path: Path, reporter: Reporter, max_rows: int = 200_000) ->
             layout = _contact_layout(cols)
             if layout is None or len(live) > max_rows:
                 continue
-            rows, _stats = recover_deleted(path, info, None, live, reporter, key_column=cols[layout[0]])
+            rows, stats = recover_deleted(path, info, None, live, reporter, key_column=cols[layout[0]])
+            if coverage is not None:
+                coverage.add(stats, path.name)
         except Exception as exc:          # DB hỏng / bảng đổi schema giữa chừng: bỏ qua bảng này
             reporter.log(f'Không phục hồi được danh bạ {table}: {exc}')
             continue
@@ -372,12 +380,17 @@ def convert_rows(rows: list[tuple], pick, make) -> list:
 
 
 def recovered_messages(path: Path, table: TableData, ts_column: str, reporter: Reporter, make,
-                       content_col: str, labels: dict[str, str]) -> list[Message]:
+                       content_col: str, labels: dict[str, str],
+                       coverage: RecoveryCoverage | None = None) -> list[Message]:
     """Phục hồi tin nhắn đã xóa/sửa của một bảng và đổi sang Message bằng hàm `make(vals, status, origin, note)`."""
     try:
-        rows, _stats = recover_deleted(path, table.info, ts_column, table.live_rows, reporter)
+        rows, stats = recover_deleted(path, table.info, ts_column, table.live_rows, reporter)
+        if coverage is not None:
+            coverage.add(stats, path.name)
     except Exception as exc:  # lỗi phục hồi không được làm hỏng phần phân tích chính
         reporter.log(f"Không phục hồi được dữ liệu từ {path.name}: {exc}")
+        if coverage is not None:
+            coverage.skipped_source(path.name, f"lỗi phục hồi: {exc}")
         return []
     out = []
     for r in rows:
@@ -396,7 +409,8 @@ def emit_messages(result, msgs: list[Message], sink) -> None:
 
 
 def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: Reporter,
-                        recover: bool = False) -> list[Message] | None:
+                        recover: bool = False,
+                        coverage: RecoveryCoverage | None = None) -> list[Message] | None:
     """Đọc bảng ChatContent của một DB hội thoại (Android và iOS dùng cùng schema).
 
     Trả về None nếu file không phải DB hội thoại (để không tính vào số hội thoại).
@@ -404,6 +418,8 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
     """
     conv_id = conversation_id_from_filename(path)
     src = relative_source(path, root)
+    if coverage is not None:
+        coverage.scanned(str(path))
 
     def make(vals, status: str = "", origin: str = "", note: str = "") -> Message:
         sender, ts, content, local_path, binnet = vals
@@ -421,6 +437,8 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
         with SQLiteSource(path) as db:
             if not db.has_table("ChatContent"):
                 reporter.log(f"Bỏ qua {path.name}: không có bảng ChatContent")
+                if coverage is not None:
+                    coverage.skipped_source(src, "không có bảng ChatContent")
                 return None
             if recover:
                 # Phục hồi cần đối chiếu với toàn bộ dòng hiện hành: giữ bảng (chỉ khi người dùng bật phục hồi).
@@ -432,10 +450,13 @@ def read_chatcontent_db(path: Path, owner_id: int | None, root: Path, reporter: 
                 out, table = read_table_messages(db, "ChatContent", CHATCONTENT_COLUMNS, make)
     except SQLiteReadError as exc:
         reporter.log(f"Lỗi đọc {path.name}: {exc}")
+        if coverage is not None:
+            coverage.skipped_source(src, f"lỗi đọc: {exc}")
         return None
 
     if recover:
-        recovered = recovered_messages(path, table, "TimeStamp", reporter, make, "MsgContent", CHATCONTENT_LABELS)
+        recovered = recovered_messages(path, table, "TimeStamp", reporter, make, "MsgContent",
+                                       CHATCONTENT_LABELS, coverage=coverage)
         out.extend(convert_rows(table.live_rows, table.pick, make))
         out.extend(recovered)
     return out
@@ -480,7 +501,8 @@ def worker_count(n_jobs: int) -> int:
 
 
 def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path, reporter: Reporter,
-                          recover: bool = False, sink=None) -> tuple[list[Message], int]:
+                          recover: bool = False, sink=None,
+                          coverage: RecoveryCoverage | None = None) -> tuple[list[Message], int]:
     """Đọc song song nhiều DB hội thoại (I/O là chính nên thread phát huy hiệu quả).
 
     Kết quả giữ nguyên thứ tự `jobs` để đầu ra ổn định giữa các lần chạy.
@@ -495,7 +517,7 @@ def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path, repor
 
     def work(i: int) -> int:
         owner, path = jobs[i]
-        msgs = read_chatcontent_db(path, owner, root, reporter, recover)
+        msgs = read_chatcontent_db(path, owner, root, reporter, recover, coverage=coverage)
         if msgs is None:
             return i
         has_data[i] = True

@@ -13,6 +13,7 @@ from pathlib import Path
 from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.extractor import extract_archive
 from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.reporter import Reporter
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.export_service import ExportService
@@ -123,6 +124,8 @@ def export_job(rp: Reporter, p: dict) -> dict:
             "Số hội thoại": meta.get("conversation_count", 0),
             "Người xuất": p.get("user") or "(chưa đăng nhập)",
         }
+        if meta.get("recovery"):
+            common.update(RecoveryCoverage.from_meta(meta["recovery"]).info_pairs())
         if dataset == "messages":
             rp.log("Đang đếm bản ghi trong cơ sở dữ liệu kết quả...")
             total = store.count(Query(), tz)

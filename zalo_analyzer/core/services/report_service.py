@@ -6,6 +6,7 @@ from pathlib import Path
 
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION
 from zalo_analyzer.core.models import ParseResult
+from zalo_analyzer.core.recovery.coverage import RECOVERY_LIMITATIONS, RecoveryCoverage
 from zalo_analyzer.core.timeutil import format_tz
 
 
@@ -24,6 +25,9 @@ class ReportService:
             "nen_tang": result.platform,
             "so_hoi_thoai": str(result.conversation_count),
             "so_tin_nhan": str(len(result.messages)),
+        "phuc_hoi_tom_tat": RecoveryCoverage.from_meta(result.recovery).summary_line(),
+        "phuc_hoi_ghi_chu": RecoveryCoverage.from_meta(result.recovery).notes_line(),
+        "phuc_hoi_gioi_han": " ".join(RECOVERY_LIMITATIONS),
             "mui_gio": format_tz(tz_hours),
             "sha256_anh": evidence_sha256,
             "phien_ban_tool": f"{APP_NAME} {APP_VERSION}",
@@ -40,6 +44,9 @@ class ReportService:
             "nen_tang": meta.get("platform", ""),
             "so_hoi_thoai": str(meta.get("conversation_count", 0)),
             "so_tin_nhan": str(meta.get("message_count", 0)),
+        "phuc_hoi_tom_tat": RecoveryCoverage.from_meta(meta.get("recovery")).summary_line(),
+        "phuc_hoi_ghi_chu": RecoveryCoverage.from_meta(meta.get("recovery")).notes_line(),
+        "phuc_hoi_gioi_han": " ".join(RECOVERY_LIMITATIONS),
             "mui_gio": format_tz(tz_hours),
             "sha256_anh": evidence_sha256 or meta.get("sha256", ""),
             "phien_ban_tool": f"{APP_NAME} {APP_VERSION}",

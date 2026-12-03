@@ -8,10 +8,11 @@ from collections import Counter
 from pathlib import Path
 
 from zalo_analyzer.core.db.sqlite_reader import SQLiteSource
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.recovery.journal import MAGIC, page_checksum
 from zalo_analyzer.core.recovery.labels import (STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT,
                                                 VALUE_LABELS, column_kind, describe)
-from zalo_analyzer.core.recovery.recover import recover_deleted
+from zalo_analyzer.core.recovery.recover import RecoveryStats, recover_deleted
 from zalo_analyzer.core.recovery.wal import WalError, WalFile
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.dataframe import build_dataframe
@@ -270,6 +271,10 @@ class RecoveryIntegrationTests(unittest.TestCase):
             result, work = AnalysisService().run_archive(archive, root / "work", recover=True)
             self.assertTrue(any(p.name == "222.db-wal" for p in work.rglob("*")))   # WAL được trích xuất kèm DB
             self.assertEqual(sum(1 for m in result.messages if m.status), 5)
+        # Bản kê phục hồi phải đi kèm kết quả phân tích (không chỉ nằm trong DB kết quả)
+        self.assertGreaterEqual(result.recovery.get("recovered_total", 0), 5)
+        self.assertGreaterEqual(result.recovery.get("databases", 0), 1)
+        self.assertIn("wal_frames", result.recovery)
 
 
 class RecoveryClassificationTests(unittest.TestCase):
@@ -380,6 +385,52 @@ class DeliveryStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             got = self._recover(self._make(Path(d)))
         self.assertEqual(sorted(got), [10, 20, 30])                    # 77 dòng còn lại không phát sinh bản ghi thừa
+
+
+
+
+class CoverageTests(unittest.TestCase):
+    """Bản kê phục hồi: gộp số liệu, tự mô tả, đọc lại được từ metadata case DB."""
+
+    def test_add_and_roundtrip(self):
+        cov = RecoveryCoverage()
+        stats = RecoveryStats(db_pages_scanned=12, wal_frames=7, wal_stale=2, wal_uncommitted=1,
+                              journal_pages=3, journal_valid=2, freelist_trunks=1,
+                              deleted=5, modified=2, notes=['trang 4: không có cột ngày'])
+        cov.scanned('a.db')
+        cov.add(stats, 'a.db')
+        cov.add(stats, 'a.db')  # cùng một DB không được đếm hai lần
+        self.assertEqual(cov.databases, 1)
+        self.assertEqual((cov.deleted, cov.modified, cov.recovered), (10, 4, 14))
+        back = RecoveryCoverage.from_meta(cov.to_meta())
+        self.assertEqual(back.to_meta(), cov.to_meta())
+
+    def test_legacy_meta_has_zeroes_and_limitations(self):
+        cov = RecoveryCoverage.from_meta(None)
+        self.assertEqual((cov.databases, cov.recovered, cov.notes), (0, 0, []))
+        pairs = cov.info_pairs()
+        self.assertIn('Giới hạn phục hồi', pairs)
+        self.assertTrue(any('secure_delete' in line for line in cov.ui_lines()))
+
+    def test_skipped_sources_are_reported(self):
+        cov = RecoveryCoverage()
+        cov.scanned('a.db')
+        cov.skipped_source('big.db', 'quá lớn')
+        self.assertEqual(cov.skipped, 1)
+        self.assertIn('big.db', cov.notes_line())
+        self.assertIn('DB bỏ qua khi phục hồi', cov.info_pairs())
+
+    def test_duplicate_notes_are_collapsed(self):
+        cov = RecoveryCoverage()
+        stats = RecoveryStats(notes=['lỗi đọc'])
+        cov.add(stats, 'x.db')
+        cov.add(stats, 'x.db')
+        self.assertEqual(len([n for n in cov.notes if 'lỗi đọc' in n]), 1)
+
+    def test_parse_result_defaults_to_empty_manifest(self):
+        from pathlib import Path
+        from zalo_analyzer.core.models import ParseResult
+        self.assertEqual(ParseResult(platform='android', source_dir=Path('.')).recovery, {})
 
 
 if __name__ == "__main__":

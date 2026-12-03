@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
 from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.table import SimpleTable
 from ..dialogs.detail import RecordDetailDialog
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 
 if TYPE_CHECKING:
     from ...context import AppContext
@@ -83,6 +84,13 @@ class RecoveryPage(QWidget):
                      self.card_sent, self.card_attr):
             cards.addWidget(card)
         layout.addLayout(cards)
+
+        coverage_panel = Panel("Bản kê phục hồi")
+        self.coverage_lbl = QLabel("")
+        self.coverage_lbl.setWordWrap(True)
+        self.coverage_lbl.setObjectName("AppBreadcrumb")
+        coverage_panel.body_layout.addWidget(self.coverage_lbl)
+        layout.addWidget(coverage_panel)
 
         self.count_lbl = QLabel("")
         self.count_lbl.setObjectName("AppBreadcrumb")
@@ -155,6 +163,13 @@ class RecoveryPage(QWidget):
         self.card_deleted.set_value(_fmt_int(meta.get("recovered_deleted", 0)))
         self.card_sent.set_value(_fmt_int(meta.get("recovered_sent", 0)))
         self.card_attr.set_value(_fmt_int(meta.get("recovered_attr", 0)))
+        raw_cov = meta.get("recovery")
+        if raw_cov:
+            self.coverage_lbl.setText(
+                chr(10).join(RecoveryCoverage.from_meta(raw_cov).ui_lines()))
+        else:
+            self.coverage_lbl.setText(
+                "Case được tạo bởi phiên bản cũ: chưa có bản kê phục hồi. Hãy phân tích lại để có số liệu.")
 
         self._rows = list(page.rows)
         table_rows = []

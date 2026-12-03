@@ -280,6 +280,7 @@ class CaseWriter:
             "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
             "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
             "recovered_attr": by_status.get(STATUS_ATTR, 0),
+        "recovery": result.recovery,
             "attachment_total": att_total, "attachment_found": att_found,
             "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
             "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,

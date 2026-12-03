@@ -9,6 +9,7 @@ from zalo_analyzer.config.constants import (
 )
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
@@ -38,8 +39,9 @@ class IOSParser(ZaloParser):
         app_dir = self._locate_app_dir()
         self.reporter.log(f"Thư mục ứng dụng Zalo: {app_dir}")
         result = ParseResult(platform=self.platform, source_dir=app_dir)
+        coverage = RecoveryCoverage()
         with self.reporter.stage("Đọc danh bạ Zalo", 0, 10):
-            result.contacts, result.group_ids, result.phones = self._load_contacts(app_dir)
+            result.contacts, result.group_ids, result.phones = self._load_contacts(app_dir, coverage)
         self.reporter.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)"
                          + (f", {len(result.phones):,} số điện thoại" if result.phones else ""))
 
@@ -47,17 +49,18 @@ class IOSParser(ZaloParser):
         loose = self._loose_conversation_dbs(app_dir)
         with self.reporter.stage("Đọc tin nhắn Zalo", 10, 92):
             if account_dirs or loose:
-                self._parse_per_conversation(result, app_dir, account_dirs, loose)
+                self._parse_per_conversation(result, app_dir, account_dirs, loose, coverage)
             # Có ảnh vừa có chat_dbs vừa có chat.sqlite: chỉ đọc tiếp bản một-file khi bản kia không cho tin nhắn
             if result.message_count == 0 and (not account_dirs or self._has_single_db(app_dir)):
                 self.reporter.log("Đọc từ chat.sqlite / chatgroup.sqlite")
-                self._parse_single_db(result, app_dir)
+                self._parse_single_db(result, app_dir, coverage)
 
         with self.reporter.stage("Tìm thư mục tệp đính kèm", 92, 100):
             for acct in result.accounts:
                 for d in self.index.dirs_ending(f"documents/{acct.id}", under=app_dir):
                     result.attachments.append(AttachmentSource(f"Documents/{acct.id}", d))
                     self.reporter.log(f"Thư mục tệp đính kèm: Documents/{acct.id} -> {d}")
+        result.recovery = coverage.to_meta()
         return result
 
     def _has_single_db(self, app_dir: Path) -> bool:
@@ -164,7 +167,8 @@ class IOSParser(ZaloParser):
                     out.append(path)
         return sorted(set(out), key=lambda p: str(p).lower())[:20]
 
-    def _load_contacts(self, app_dir: Path) -> tuple[dict[int, str], set[int], dict[int, str]]:
+    def _load_contacts(self, app_dir: Path,
+                       coverage: RecoveryCoverage | None = None) -> tuple[dict[int, str], set[int], dict[int, str]]:
         contacts: dict[int, str] = {}
         groups: set[int] = set()
         phones: dict[int, str] = {}
@@ -194,7 +198,7 @@ class IOSParser(ZaloParser):
                     add_phone(uid, phone)
             # Liên hệ đã xóa: số còn trong WAL / journal / vùng trống của trang
             if self.recover:
-                for uid, name, phone in recover_contacts(path, self.reporter):
+                for uid, name, phone in recover_contacts(path, self.reporter, coverage=coverage):
                     add(uid, name)
                     add_phone(uid, phone)
 
@@ -208,7 +212,7 @@ class IOSParser(ZaloParser):
             except (SQLiteReadError, OSError, ValueError) as exc:
                 self.reporter.log(f"Không đọc được danh bạ trong {path.name}: {exc}")
             if self.recover:
-                for uid, name, phone in recover_contacts(path, self.reporter):
+                for uid, name, phone in recover_contacts(path, self.reporter, coverage=coverage):
                     add(uid, name)
                     add_phone(uid, phone)
 
@@ -247,7 +251,8 @@ class IOSParser(ZaloParser):
         return sorted(set(out), key=lambda job: str(job[1]).lower())
 
     def _parse_per_conversation(self, result: ParseResult, app_dir: Path, account_dirs: list[Path],
-                                loose: list[tuple[int | None, Path]]) -> None:
+                                loose: list[tuple[int | None, Path]],
+                                coverage: RecoveryCoverage | None = None) -> None:
         jobs = list(loose)
         for acct_dir in account_dirs:
             owner = to_int(acct_dir.name)
@@ -255,11 +260,12 @@ class IOSParser(ZaloParser):
             for suffix in SQLITE_SUFFIXES:
                 jobs += [(owner, p) for p in self.index.files_ending(suffix, under=acct_dir) if is_sqlite_file(p)]
         msgs, result.conversation_count = read_conversation_dbs(jobs, app_dir, self.reporter, self.recover,
-                                                               sink=self.sink)
+                                                               sink=self.sink, coverage=coverage)
         emit_messages(result, msgs, self.sink)
 
     # -- biến thể 2 -----------------------------------------------------------
-    def _parse_single_db(self, result: ParseResult, app_dir: Path) -> None:
+    def _parse_single_db(self, result: ParseResult, app_dir: Path,
+                         coverage: RecoveryCoverage | None = None) -> None:
         chat = next(iter(self.index.files_ending(f"documents/{IOS_CHAT_DB}", under=app_dir)), None)
         group = next(iter(self.index.files_ending(f"documents/{IOS_CHATGROUP_DB}", under=app_dir)), None)
         if chat is None and group is None:
@@ -279,6 +285,8 @@ class IOSParser(ZaloParser):
             if path is None:
                 continue
             src = relative_source(path, app_dir)
+            if coverage is not None:
+                coverage.scanned(src)
             try:
                 with SQLiteSource(path) as db:
                     data = load_table(db, table, cols)
@@ -298,7 +306,7 @@ class IOSParser(ZaloParser):
 
             recovered = (recovered_messages(path, data, "ts", self.reporter, make, "message", {
                 "fuid": "Người gửi", "tuid": "Người nhận", "message": "Nội dung", "ts": "Thời gian",
-                "metadata": "Metadata"}) if self.recover else [])
+                "metadata": "Metadata"}, coverage=coverage) if self.recover else [])
             msgs = convert_rows(data.live_rows, data.pick, make)
             msgs.extend(recovered)
             emit_messages(result, msgs, self.sink)

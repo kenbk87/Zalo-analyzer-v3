@@ -9,6 +9,7 @@ from zalo_analyzer.config.constants import (
 )
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
     conversation_id_from_filename, convert_rows, discover_phones, emit_messages, load_table, normalize_phone,
@@ -70,6 +71,7 @@ class AndroidParser(ZaloParser):
     def parse(self) -> ParseResult:
         rp = self.reporter
         result = ParseResult(platform=self.platform, source_dir=self.base_dir)
+        coverage = RecoveryCoverage()
 
         main_db = self._find_main_db()
         bin_files = [p for name in ANDROID_CONTACT_BIN_FILES
@@ -79,7 +81,8 @@ class AndroidParser(ZaloParser):
                       if p not in bin_files and any(k in p.name.lower() for k in ("phone", "contact"))]
         bin_files = list(dict.fromkeys(bin_files))
         with rp.stage("Đọc danh bạ Zalo", 0, 10):
-            result.contacts, result.group_ids, result.phones = self._load_contacts(main_db, bin_files)
+            result.contacts, result.group_ids, result.phones = self._load_contacts(
+                main_db, bin_files, coverage)
         rp.log(f"Danh bạ: {len(result.contacts):,} mục ({len(result.group_ids):,} nhóm)"
                + (f", {len(result.phones):,} số điện thoại" if result.phones else "")
                + (f", {len(bin_files)} tệp .bin" if bin_files else ""))
@@ -91,16 +94,17 @@ class AndroidParser(ZaloParser):
                 rp.log(f"Có {len(account_dirs)} tài khoản Zalo (thư mục databases/<id>)")
             if loose:
                 rp.log(f"Đọc thêm {len(loose)} DB hội thoại rời trong thư mục databases")
-            self._parse_per_conversation(result, account_dirs, loose)
+            self._parse_per_conversation(result, account_dirs, loose, coverage)
             if result.message_count == 0:
                 rp.log("Đọc tin nhắn từ bảng chat_content của DB 'zalo'")
-                if not self._parse_single_db(result, main_db) and not (account_dirs or loose):
+                if not self._parse_single_db(result, main_db, coverage) and not (account_dirs or loose):
                     raise ParserError("DB 'zalo' không có bảng chat_content và cũng không có DB hội thoại")
 
         with rp.stage("Tìm thư mục tệp đính kèm", 92, 100):
             for label, path in self._media_dirs():
                 result.attachments.append(AttachmentSource(label, path))
                 rp.log(f"Thư mục tệp đính kèm: {label} -> {path}")
+        result.recovery = coverage.to_meta()
         return result
 
     # -- tìm file ------------------------------------------------------------
@@ -177,7 +181,8 @@ class AndroidParser(ZaloParser):
         return out
 
     # -- danh bạ -------------------------------------------------------------
-    def _load_contacts(self, main_db: Path, bin_files: list[Path]) -> tuple[dict[int, str], set[int], dict[int, str]]:
+    def _load_contacts(self, main_db: Path, bin_files: list[Path],
+                       coverage: RecoveryCoverage | None = None) -> tuple[dict[int, str], set[int], dict[int, str]]:
         contacts: dict[int, str] = {}
         groups: set[int] = set()
         phones: dict[int, str] = {}
@@ -242,14 +247,15 @@ class AndroidParser(ZaloParser):
         # 5) liên hệ đã xóa: số điện thoại có thể còn trong WAL, journal hoặc vùng trống của trang
         if self.recover:
             for path in [main_db, *extra_dbs]:
-                for uid, name, phone in recover_contacts(path, self.reporter):
+                for uid, name, phone in recover_contacts(path, self.reporter, coverage=coverage):
                     add(uid, name)
                     add_phone(uid, phone)
         return contacts, groups, phones
 
     # -- biến thể 1: mỗi hội thoại một DB ----------------------------------
     def _parse_per_conversation(self, result: ParseResult, account_dirs: list[Path],
-                                extra_jobs: list[tuple[int | None, Path]] | None = None) -> None:
+                                extra_jobs: list[tuple[int | None, Path]] | None = None,
+                                coverage: RecoveryCoverage | None = None) -> None:
         jobs: list[tuple[int | None, Path]] = list(extra_jobs or [])
         for acct_dir in account_dirs:
             owner = int(acct_dir.name)
@@ -259,11 +265,12 @@ class AndroidParser(ZaloParser):
         if not jobs:
             return
         msgs, result.conversation_count = read_conversation_dbs(jobs, self.base_dir, self.reporter, self.recover,
-                                                               sink=self.sink)
+                                                               sink=self.sink, coverage=coverage)
         emit_messages(result, msgs, self.sink)
 
     # -- biến thể 2: một DB duy nhất ---------------------------------------
-    def _parse_single_db(self, result: ParseResult, main_db: Path) -> bool:
+    def _parse_single_db(self, result: ParseResult, main_db: Path,
+                         coverage: RecoveryCoverage | None = None) -> bool:
         rp = self.reporter
         with SQLiteSource(main_db) as db:
             if not db.has_table("chat_content"):
@@ -276,6 +283,8 @@ class AndroidParser(ZaloParser):
         if owner is not None and all(a.id != owner for a in result.accounts):
             result.accounts.append(Account(owner, result.name_of(owner), main_db.parent))
         src = relative_source(main_db, self.base_dir)
+        if coverage is not None:
+            coverage.scanned(str(main_db))
 
         def make(vals, status: str = "", origin: str = "", note: str = "") -> Message:
             sender, content, owner_ref, ts, local_path = vals
@@ -290,7 +299,8 @@ class AndroidParser(ZaloParser):
 
         recovered = (recovered_messages(main_db, table, "timestamp", rp, make, "message", {
             "senderUid": "Người gửi", "message": "Nội dung", "ownerId": "Hội thoại",
-            "timestamp": "Thời gian", "localpath": "Đường dẫn"}) if self.recover else [])
+            "timestamp": "Thời gian", "localpath": "Đường dẫn"},
+            coverage=coverage) if self.recover else [])
         msgs = convert_rows(table.live_rows, table.pick, make)
         msgs.extend(recovered)
         emit_messages(result, msgs, self.sink)
