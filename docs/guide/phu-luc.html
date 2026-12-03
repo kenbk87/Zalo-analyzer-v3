@@ -1,0 +1,119 @@
+<section class='chapter-opener' data-title='Phụ lục · Tra cứu, checklist và bài tập'>
+  <div class='ghost'>A</div>
+  <div class='kicker'>Phụ lục · Dùng khi đang làm việc</div>
+  <h1>Tra nhanh, kiểm tra nhanh, làm thử.</h1>
+  <p class='lede'>Phần này không dạy thêm khái niệm mới. Nó gom thuật ngữ, checklist đọc mã, bài tập và nguồn tham khảo vào một chỗ để bạn dùng trong lúc code hoặc trước khi phát hành.</p>
+  <div class='chapter-tag'>Glossary · Checklist · Exercises · References</div>
+</section>
+
+<h2><span class='num'>A</span>Thuật ngữ cốt lõi</h2>
+
+<table>
+  <thead><tr><th style='width:22%'>Thuật ngữ</th><th>Giải thích ngắn</th></tr></thead>
+  <tbody>
+    <tr><td><b>Case DB</b></td><td>File SQLite do phần mềm tạo, chứa dữ liệu đã chuẩn hóa của một vụ việc. Không phải chứng cứ gốc.</td></tr>
+    <tr><td><b>Bản ghi / row</b></td><td>Một dòng trong bảng; trong SQLite là một record trong cell của trang b-tree.</td></tr>
+    <tr><td><b>Trang / page</b></td><td>Đơn vị lưu trữ cố định của SQLite (thường 4.096 byte).</td></tr>
+    <tr><td><b>Cell</b></td><td>Phần tử trong trang lá, chứa rowid và payload của một bản ghi.</td></tr>
+    <tr><td><b>Freeblock</b></td><td>Vùng trống bên trong trang, hình thành khi xóa/sửa; còn chứa byte cũ.</td></tr>
+    <tr><td><b>Freelist</b></td><td>Danh sách các trang SQLite đã trả về, chưa cấp phát lại.</td></tr>
+    <tr><td><b>WAL</b></td><td>Write-ahead log: file ghi thay đổi trước khi checkpoint vào DB chính.</td></tr>
+    <tr><td><b>Journal</b></td><td>Rollback journal: bản cũ của trang, dùng để hoàn tác transaction.</td></tr>
+    <tr><td><b>Checkpoint</b></td><td>Quá trình chuyển frame WAL vào DB chính; có thể làm mất khung cũ.</td></tr>
+    <tr><td><b>Carving</b></td><td>Dò cấu trúc bản ghi trong vùng không còn header/schema đầy đủ.</td></tr>
+    <tr><td><b>Varint</b></td><td>Số nguyên biến độ dài 1–9 byte của SQLite.</td></tr>
+    <tr><td><b>Serial type</b></td><td>Mã kiểu/kích thước của từng giá trị trong bản ghi.</td></tr>
+    <tr><td><b>Rowid</b></td><td>Khóa ẩn của bảng SQLite; dùng để phân biệt dòng.</td></tr>
+    <tr><td><b>Hash</b></td><td>Giá trị băm mật mã (ở đây SHA-256) để kiểm tra toàn vẹn.</td></tr>
+    <tr><td><b>Chain of custody</b></td><td>Hồ sơ ai tiếp xúc chứng cứ, khi nào, làm gì.</td></tr>
+    <tr><td><b>Dương tính giả</b></td><td>Kết quả được báo là dữ liệu phục hồi nhưng thực ra là rác/nhầm bảng.</td></tr>
+    <tr><td><b>Đổi thuộc tính</b></td><td>Nhãn nội bộ của phần mềm: bản ghi cũ khác bản hiện hành ở cột không phải nội dung/trạng thái gửi/xem.</td></tr>
+    <tr><td><b>Detect → Parse</b></td><td>Chuỗi phát hiện nền tảng, xác định DB, đọc và chuẩn hóa dữ liệu.</td></tr>
+  </tbody>
+</table>
+
+<h2><span class='num'>B</span>Checklist đọc và bảo trì mã</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Khi tiếp nhận một dự án, đừng đọc tuần tự từ dòng 1. Hãy đi theo <b>luồng dữ liệu</b>: điểm vào → nơi đọc dữ liệu → nơi ghi → nơi hiển thị. Với mỗi điểm, hỏi ba câu: dữ liệu vào đâu, ra đâu, lỗi thì sao? Checklist dưới giúp không bỏ sót các điểm thường gây lỗi.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <ul class='checklist'>
+    <li><b>Điểm vào:</b> <code>main.py</code> có <code>freeze_support()</code>, crash log, theme; không có logic nghiệp vụ.</li>
+    <li><b>Đọc chứng cứ:</b> chỉ đọc; có snapshot; không để SQLite tự checkpoint/rollback trên file gốc.</li>
+    <li><b>Chuẩn hóa:</b> mọi thời gian là UTC ms; tên cột/schema khác nhau được xử lý trong parser.</li>
+    <li><b>Ghi case:</b> một <code>CaseWriter</code>; bảng tạm; index; metadata phiên bản.</li>
+    <li><b>Truy vấn:</b> tham số hóa; <code>ORDER BY</code> xác định; có giới hạn; một connection một thread.</li>
+    <li><b>UI:</b> không I/O nặng; cập nhật qua <code>after/pump</code>; có trạng thái lọc và tiến độ.</li>
+    <li><b>Tiến trình:</b> chỉ truyền dict nhỏ; có timeout; có hủy; xử lý process chết.</li>
+    <li><b>Phục hồi:</b> có nhãn/nguồn; không trùng; không làm hỏng parse chính; có giới hạn.</li>
+    <li><b>Xuất:</b> đúng phạm vi; UTF-8 BOM; hash; audit; không copy mặc định.</li>
+    <li><b>Test:</b> fixture thật; không mock SQLite; tên test mô tả hành vi; dọn tài nguyên.</li>
+    <li><b>Đóng gói:</b> tài nguyên cạnh .exe; import động; chạy trên máy sạch.</li>
+    <li><b>Dữ liệu:</b> không có ảnh thật trong repo; log không chứa nội dung; case DB được bảo vệ.</li>
+  </ul>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Đừng sửa code mà chưa đọc test.</b> Test là đặc tả hành vi; sửa mà không chạy test dễ phá hợp đồng ngầm.</li>
+    <li><b>Đừng thêm try/except để “hết lỗi”.</b> Hãy tìm nguyên nhân; bắt rộng chỉ hợp lệ ở biên và phải log.</li>
+    <li><b>Đừng tối ưu trước khi có số đo.</b> Đọc <code>EXPLAIN QUERY PLAN</code> trước khi thêm index tràn lan.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>C</span>Bài tập thực hành</h2>
+
+<div class='exercise'>
+  <div class='ex-head'><span>01</span>Đếm tin nhắn theo tháng</div>
+  <p><b>Đề bài:</b> viết hàm thuần nhận danh sách <code class='inline'>Message</code> và trả về <code class='inline'>dict[str, int]</code> theo tháng UTC. Không dùng pandas.</p>
+  <p><b>Gợi ý:</b> dùng <code class='inline'>datetime.fromtimestamp(ms/1000, tz=timezone.utc).strftime('%Y-%m')</code>; bỏ qua <code>timestamp_ms &lt;= 0</code>.</p>
+  <p><b>Tiêu chí đạt:</b> có test cho tháng rỗng, thời gian 0, và múi giờ; kết quả không phụ thuộc máy.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>02</span>Thêm bộ lọc “chỉ tin phục hồi”</div>
+  <p><b>Đề bài:</b> thêm trạng thái lọc vào <code>Query</code> và UI, sao cho kết quả đếm/phân trang/xuất nhất quán.</p>
+  <p><b>Gợi ý:</b> dùng <code>status='*'</code> cho “có nhãn”; kiểm tra <code>count()</code> và <code>page()</code> dùng cùng <code>_where()</code>.</p>
+  <p><b>Tiêu chí đạt:</b> chuyển trang không mất/trùng dòng; xuất tôn trọng bộ lọc; có test.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>03</span>Đo và giảm RAM khi phục hồi</div>
+  <p><b>Đề bài:</b> tạo DB 200.000 dòng, đo RAM trước/sau <code>recover_deleted()</code>, tìm điểm tốn nhất.</p>
+  <p><b>Gợi ý:</b> dùng <code>tracemalloc</code>; thử <code>_LIVE_INDEX_ROWS</code>; kiểm tra xem có giữ <code>live_rows</code> quá lâu không.</p>
+  <p><b>Tiêu chí đạt:</b> RAM đỉnh giảm, kết quả không đổi; ghi lại số đo trước/sau.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>04</span>Tái hiện một dòng “Đổi thuộc tính”</div>
+  <p><b>Đề bài:</b> tạo DB có bảng 5 cột, sửa chỉ cột <code>BinNet</code> của một dòng, chạy phục hồi và kiểm tra nhãn.</p>
+  <p><b>Gợi ý:</b> dùng <code>describe()</code> trực tiếp; đảm bảo cột nội dung không đổi; thử cả trường hợp đổi <code>Status</code>.</p>
+  <p><b>Tiêu chí đạt:</b> nhãn là “Đổi thuộc tính”, note nêu rõ cột thay đổi, không gọi là “sửa nội dung”.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>05</span>Đóng gói và kiểm tra trên máy sạch</div>
+  <p><b>Đề bài:</b> đóng gói bằng PyInstaller, chạy trên máy không cài Python; phân tích một ảnh mẫu, phục hồi, xuất CSV.</p>
+  <p><b>Gợi ý:</b> dùng <code>--onedir</code>; copy <code>Report.docx</code>/<code>themes</code>; kiểm tra <code>freeze_support()</code>.</p>
+  <p><b>Tiêu chí đạt:</b> cả ba luồng chạy được; log không lỗi import; ghi lại hash gói.</p>
+</div>
+
+<h2><span class='num'>D</span>Nguồn tham khảo</h2>
+
+<ul class='refs'>
+  <li>SQLite. <i>Database File Format</i>. https://www.sqlite.org/fileformat2.html — đặc tả trang, cell, bản ghi, varint, serial type.</li>
+  <li>SQLite. <i>Write-Ahead Logging</i>. https://www.sqlite.org/wal.html — cơ chế WAL, checkpoint và giới hạn.</li>
+  <li>SQLite. <i>Rollback Journal</i>. https://www.sqlite.org/lockingv3.html — định dạng journal và transaction.</li>
+  <li>Python Software Foundation. <i>sqlite3 — DB-API 2.0 interface</i>. https://docs.python.org/3/library/sqlite3.html</li>
+  <li>Python Software Foundation. <i>tkinter — Python interface to Tcl/Tk</i>. https://docs.python.org/3/library/tkinter.html</li>
+  <li>PyInstaller. <i>Manual</i>. https://pyinstaller.org/en/stable/ — đóng gói, hidden import, tài nguyên.</li>
+  <li>NIST. <i>SP 800-86: Guide to Integrating Forensic Techniques into Incident Response</i>. https://csrc.nist.gov/pubs/sp/800/86/final</li>
+  <li>SWGDE. <i>Best Practices for Computer Forensic Acquisitions</i>. https://www.swgde.org/</li>
+</ul>
+
+<div class='note ok'><b>Lời kết:</b> điều làm nên một công cụ giám định không phải số tính năng, mà là sự trung thực với dữ liệu: không sửa chứng cứ, không che giấu giới hạn, không biến suy luận thành kết luận. Code tốt là code người khác có thể kiểm chứng.</div>

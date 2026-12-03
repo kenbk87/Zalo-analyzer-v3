@@ -1,0 +1,236 @@
+<section class='chapter-opener' data-title='Chương 4 · Giao diện và các chức năng tra cứu'>
+  <div class='ghost'>04</div>
+  <div class='kicker'>Chương 04 · Giao diện &amp; tra cứu</div>
+  <h1>Biến dữ liệu thành câu trả lời mà người điều tra có thể đọc.</h1>
+  <p class='lede'>Một parser tốt vẫn vô dụng nếu người dùng không tìm được tin nhắn mình cần. Chương này đi qua từng tab, từ bảng tin nhắn, danh bạ, cuộc gọi đến hồ sơ 360°, và giải thích cách phân trang, tìm kiếm, ảnh thu nhỏ, xuất dữ liệu được thiết kế để vừa nhanh vừa đúng.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Mô tả bố cục MainView và trách nhiệm của từng tab.</li>
+      <li>Viết bộ lọc có phân trang, sắp xếp và debounce an toàn.</li>
+      <li>Giải thích cách ảnh thu nhỏ và chi tiết dòng được tải theo nhu cầu.</li>
+      <li>Xây dựng hồ sơ liên hệ 360° từ nhiều nguồn dữ liệu.</li>
+      <li>Xuất đúng phạm vi dữ liệu và bảo vệ tệp đính kèm.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>Treeview · Query · 360° · Export</div>
+</section>
+
+<h2><span class='num'>4.1</span> Bố cục MainView và các tab</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Giao diện desktop nên được tổ chức theo <b>mục tiêu của người dùng</b>, không theo cấu trúc bảng dữ liệu. Người điều tra thường bắt đầu bằng “ai, khi nào, nói gì”, sau đó mới đi sâu vào một liên hệ. Vì vậy các tab tự nhiên là: Tin nhắn, Danh bạ, Hồ sơ liên hệ, Cuộc gọi, Tổng quan, Nhật ký. Mỗi tab trả lời một câu hỏi khác nhau.</p>
+  <p>Bố cục cần có <b>trạng thái</b>: đang mở case nào, đang lọc gì, đang chạy tác vụ gì. Nếu người dùng không biết dữ liệu đang được lọc, họ dễ kết luận sai rằng “không có tin nhắn”. Do đó, thanh trạng thái, số đếm và nhãn bộ lọc phải luôn hiển thị.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>MainView</code> gồm vùng chọn nguồn (file ảnh/thư mục/case), các nút hành động, <code>ttk.Notebook</code> chứa tab, thanh tiến trình và tab Nhật ký. Khi chưa có dữ liệu, một màn hình “Chào mừng” với ba nút được hiện thay cho bảng; sau khi phân tích, vùng chọn nguồn thu gọn để nhường chỗ cho dữ liệu.</p>
+  <table>
+    <thead><tr><th>Tab</th><th>Câu hỏi trả lời</th><th>Nguồn dữ liệu</th></tr></thead>
+    <tbody>
+      <tr><td>Tin nhắn</td><td>Ai nói gì, khi nào, theo thứ tự nào?</td><td><code>messages</code> + bộ lọc</td></tr>
+      <tr><td>Danh bạ</td><td>Những liên hệ nào xuất hiện, ai nhắn nhiều nhất?</td><td><code>contacts</code></td></tr>
+      <tr><td>Hồ sơ liên hệ</td><td>Toàn cảnh một người: tin nhắn, cuộc gọi, tệp.</td><td><code>messages</code> + <code>calls</code></td></tr>
+      <tr><td>Lịch sử cuộc gọi</td><td>Gọi ai, lúc nào, bao lâu, kết quả?</td><td><code>calls</code> (hoặc BinNet cũ)</td></tr>
+      <tr><td>Tổng quan</td><td>Vụ việc có bao nhiêu dữ liệu, khoảng thời gian nào?</td><td><code>meta</code> + tổng hợp</td></tr>
+      <tr><td>Nhật ký</td><td>Phần mềm đã làm gì, lỗi gì, xuất gì?</td><td>log + audit</td></tr>
+    </tbody>
+  </table>
+  <p>Các tab dùng chung <code>ResultTable</code> (Treeview + scrollbar + phân trang). Controller giữ <code>profile_uid</code> khi người dùng double-click một liên hệ; tab Hồ sơ đọc UID này và tải dữ liệu. Nhờ vậy không cần truyền cả đối tượng contact qua các tab.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không nhồi mọi thứ vào một bảng.</b> Tab giúp giảm tải nhận thức và cho phép mỗi màn hình có cột/bộ lọc phù hợp.</li>
+    <li><b>Không để trạng thái lọc “ẩn”.</b> Luôn hiển thị bộ lọc đang áp dụng và số kết quả; nếu không, người dùng dễ báo sai “mất dữ liệu”.</li>
+    <li><b>Không dựng lại toàn bộ tab khi đổi case.</b> Reset model, hủy callback cũ, đóng store cũ; nếu không sẽ rò rỉ bộ nhớ và hiện dữ liệu vụ trước.</li>
+    <li><b>Không dùng màu làm tín hiệu duy nhất.</b> Nhãn trạng thái phải có chữ; người mù màu vẫn đọc được.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.2</span> Tìm kiếm, lọc, sắp xếp và phân trang</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Ba thao tác tưởng như đơn giản — tìm, lọc, sắp xếp — lại là nơi dễ sinh lỗi nhất. Các vấn đề thường gặp: tìm kiếm phân biệt hoa/thường, không escape ký tự đại diện, sắp xếp không ổn định, phân trang không có thứ tự xác định, và truy vấn lại quá nhiều khi người dùng đang gõ. Mỗi vấn đề đều có cách xử lý chuẩn.</p>
+  <p><b>Debounce</b> là trì hoãn hành động cho đến khi người dùng ngừng gõ một khoảng ngắn (ở đây 250 ms). Nó giảm số truy vấn từ “mỗi ký tự” xuống “mỗi lần dừng”. <b>Phân trang</b> dùng <code class='inline'>LIMIT/OFFSET</code> với <code class='inline'>ORDER BY</code> xác định; nếu dữ liệu thay đổi giữa các trang, cần khóa snapshot hoặc chấp nhận sai lệch nhỏ.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>Query</code> giữ <code class='inline'>text</code>, <code class='inline'>column</code>, <code class='inline'>exact</code>, <code class='inline'>status</code>, <code class='inline'>sort_key</code>, <code class='inline'>ascending</code>. <code class='inline'>_where()</code> tìm trên các cột shadow chữ thường bằng <code class='inline'>instr()</code>, tránh wildcard; riêng cột thời gian được chuyển múi giờ trong SQL. <code class='inline'>_order()</code> đặt <code class='inline'>ts IS NULL</code> lên cuối và thêm <code class='inline'>id</code> làm khóa phụ để thứ tự ổn định.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · tìm không phân biệt hoa/thường</div>
+<pre>needle = text.lower()
+keys = [q.column] if q.column else ['time'] + [k for k in TEXT_KEYS if k in self.visible_keys()]
+parts = []
+for k in keys:
+    if k == 'time':
+        expr = "strftime('%Y-%m-%d %H:%M:%S', ts / 1000 + ?, 'unixepoch')"
+        params.append(int(round(tz_hours * 3600)))
+    else:
+        expr = SHADOW.get(k) or f'lower({k})'
+    parts.append(f'instr({expr}, ?) &gt; 0')
+    params.append(needle)
+clauses.append('(' + ' OR '.join(parts) + ')')</pre>
+  </figure>
+  <p>UI dùng <code class='inline'>trace_add('write', ...)</code> để hẹn giờ 250 ms; mỗi lần gõ lại hủy hẹn cũ bằng <code class='inline'>after_cancel</code>. Khi người dùng nhấn Enter, truy vấn chạy ngay. Số trang được tính từ <code class='inline'>count()</code>; nút trước/sau bị vô hiệu ở biên.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code class='inline'>LIKE '%...%'</code> mà không escape.</b> <code class='inline'>%</code> và <code class='inline'>_</code> là wildcard; <code class='inline'>instr()</code> tránh vấn đề này và phù hợp tìm chuỗi con.</li>
+    <li><b>Không truy vấn mỗi ký tự.</b> Debounce 200–300 ms; hủy timer cũ; không chạy song song nhiều truy vấn giống nhau.</li>
+    <li><b>Không dùng <code class='inline'>OFFSET</code> lớn trên bảng triệu dòng.</b> Càng về sau càng chậm; với dữ liệu rất lớn, dùng keyset pagination (<code class='inline'>WHERE (ts,id) &lt; (?,?)</code>).</li>
+    <li><b>Không sắp xếp theo cột không có trong danh sách cho phép.</b> Kiểm tra <code class='inline'>SORTABLE</code> trước khi nội suy tên cột vào SQL.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.3</span> Bảng tin nhắn, ảnh thu nhỏ và chi tiết dòng</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Bảng dữ liệu lớn không nên hiển thị tất cả cùng lúc. <b>Ảo hóa</b> hoặc <b>phân trang</b> chỉ vẽ những dòng người dùng đang thấy. Với ảnh, càng phải trì hoãn: đọc và giải mã ảnh rất tốn CPU/RAM; chỉ tạo thumbnail cho dòng hiện tại và cache theo khóa nội dung. <b>Chi tiết dòng</b> là nơi hiển thị đầy đủ nội dung dài, metadata BinNet, đường dẫn, nguồn và trạng thái phục hồi.</p>
+  <p>An toàn tệp là bắt buộc: không mở đường dẫn tùy ý từ dữ liệu; phải kiểm tra tệp nằm trong thư mục đính kèm đã biết, tránh path traversal và tránh chạy file thực thi. Với ảnh, xử lý EXIF orientation và fallback khi thiếu Pillow.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>ResultTable</code> nhận danh sách cột và một callback tải trang; nó không biết SQL. Mỗi dòng có iid là <code class='inline'>id</code> trong case DB. Double-click mở <code>RowDetailDialog</code>, nạp chi tiết từ dòng đã có và (nếu cần) đọc thêm <code class='inline'>binnet_raw</code>. Ảnh thu nhỏ dùng <code class='inline'>make_thumbnail()</code>, khóa cache theo <code class='inline'>source_identity()</code> và <code class='inline'>thumb_key()</code>; ảnh lỗi hiện placeholder, không làm sập bảng.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/thumbnails.py</b> · khóa cache ổn định</div>
+<pre>def thumb_key(path: Path) -&gt; str:
+    st = path.stat()
+    raw = f'{source_identity(path)}|{st.st_size}|{st.st_mtime_ns}'
+    return hashlib.sha1(raw.encode('utf-8')).hexdigest()</pre>
+  </figure>
+  <p>Khi mở tệp đính kèm, controller kiểm tra đường dẫn đã resolve nằm dưới một <code class='inline'>AttachmentSource</code> hợp lệ. Nếu không, nó từ chối và ghi log. Với archive, tệp được trích xuất vào thư mục làm việc trước khi mở; không chạy trực tiếp từ đường dẫn trong ZIP.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không tạo thumbnail cho toàn bộ 100.000 dòng.</b> Chỉ dòng hiển thị; cache có giới hạn; hủy yêu cầu cũ khi cuộn nhanh.</li>
+    <li><b>Không mở đường dẫn trực tiếp từ cột <code>local_path</code>.</b> Kiểm tra resolve + prefix; dữ liệu có thể bị sửa để trỏ ra ngoài.</li>
+    <li><b>Không hiển thị HTML trong Tk.</b> Nội dung tin nhắn là văn bản thuần; nếu cần link, tách và dùng <code>webbrowser</code> có kiểm soát.</li>
+    <li><b>Không chặn UI khi đọc ảnh lớn.</b> Dùng hàng đợi/worker và giới hạn kích thước; ảnh vài chục MB có thể treo vài giây.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.4</span> Danh bạ và lịch sử cuộc gọi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Danh bạ trong ứng dụng chat không chỉ là danh sách tên. Nó là <b>tổng hợp theo UID</b>: số tin nhắn, số tin đã gửi, tin cuối, tên hiển thị, số điện thoại, nguồn. Tổng hợp sẵn khi phân tích giúp tab Danh bạ mở nhanh, nhưng phải định nghĩa rõ “tin nhắn” là tin 1-1 hay gồm cả nhóm, và “đã gửi” đếm theo chiều nào.</p>
+  <p>Cuộc gọi thường không nằm trong bảng riêng của Zalo cũ; chúng là bản ghi đặc biệt trong luồng tin nhắn hoặc metadata BinNet. Parser phải nhận diện loại, thời lượng, kết quả (đã kết nối/không trả lời/bận), hướng (đi/đến) và liên kết với liên hệ. Nếu không, tab cuộc gọi sẽ rỗng dù dữ liệu vẫn còn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>CaseWriter.finish()</code> tổng hợp <code class='inline'>contacts</code> từ messages, lấy tên từ danh bạ và số điện thoại từ <code class='inline'>phones</code>. <code class='inline'>CaseStore.contacts()</code> hỗ trợ tìm theo tên/UID/điện thoại, giới hạn 5.000 dòng; nếu case cũ thiếu cột <code class='inline'>phone</code>, nó trả chuỗi rỗng thay vì lỗi. Tab Cuộc gọi đọc bảng <code class='inline'>calls</code>; nếu case cũ chưa có bảng này, <code class='inline'>_call_rows_for()</code> quét BinNet để dựng lại.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · tương thích case cũ</div>
+<pre>def _contact_columns(self) -&gt; set[str]:
+    try:
+        return {r[1].lower() for r in self.con.execute('PRAGMA table_info(contacts)')}
+    except sqlite3.Error:
+        return set()
+
+phone = 'phone' if 'phone' in self._contact_columns() else 'NULL'
+sql = f'SELECT uid, name, {phone}, messages, sent, last_ts, source FROM contacts'</pre>
+  </figure>
+  <p>Double-click một liên hệ đặt <code class='inline'>profile_uid</code> và chuyển sang tab Hồ sơ. Tab Cuộc gọi có bộ lọc riêng, debounce 250 ms, và nút xuất dataset <code class='inline'>calls</code>. Cả hai tab đều giới hạn 5.000 dòng hiển thị; muốn xem đủ, dùng tìm kiếm hoặc xuất.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không đếm tin nhóm như tin 1-1</b> khi hiển thị “tin nhắn với liên hệ”. Ghi rõ định nghĩa trong tooltip/báo cáo.</li>
+    <li><b>Không coi UID là số điện thoại.</b> UID có thể là số nội bộ; số điện thoại là trường riêng, có thể thiếu.</li>
+    <li><b>Không bỏ qua case cũ.</b> Kiểm tra schema trước khi truy vấn; thiếu bảng/cột thì fallback, không để tab trắng.</li>
+    <li><b>Không hiển thị 20.000 liên hệ cùng lúc.</b> Giới hạn + tìm kiếm; nếu cần toàn bộ, dùng xuất CSV.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.5</span> Hồ sơ liên hệ 360° và timeline</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Hồ sơ 360°</b> là góc nhìn tổng hợp về một chủ thể: ai, liên hệ thế nào, nói gì, gọi khi nào, gửi tệp gì, trong khoảng thời gian nào. Giá trị của nó nằm ở việc <b>hợp nhất nhiều nguồn</b> và <b>giữ thứ tự thời gian</b>. Một timeline tốt giúp phát hiện mẫu hành vi mà bảng tin nhắn đơn lẻ khó thấy.</p>
+  <p>Thiết kế cần tránh hai cực đoan: chỉ hiện tin nhắn (bỏ sót cuộc gọi/tệp) hoặc trộn mọi thứ không phân loại (quá tải). Cách tốt là có bộ lọc theo loại sự kiện, khoảng ngày, và các thẻ tổng quan (số tin, số cuộc gọi, tệp, lần đầu/cuối).</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>CaseStore.contact_profile()</code> trả thống kê và thông tin định danh; <code class='inline'>contact_timeline()</code> hợp nhất message, call và attachment thành danh sách sự kiện, sắp xếp mới nhất trước. Tab Hồ sơ hiển thị thẻ tổng quan, bộ lọc loại/ngày, bảng timeline và nút xuất riêng cho UID đang chọn.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/app/main_view.py</b> · nạp hồ sơ theo lô</div>
+<pre>PROFILE_LIMIT = 5000     # số sự kiện mới nhất nạp cho một hồ sơ
+PROFILE_CHUNK = 300      # chèn dần để hồ sơ lớn không chặn giao diện
+
+for start in range(0, len(rows), PROFILE_CHUNK):
+    chunk = rows[start:start + PROFILE_CHUNK]
+    self.profile_tree.insert('', 'end', values=chunk)
+    self.after(1, ...)   # nhường vòng lặp sự kiện giữa các lô</pre>
+  </figure>
+  <p>Khi xuất hồ sơ, <code class='inline'>profile_uid</code> được truyền vào job; export lấy đủ dữ liệu của UID đó, không bị giới hạn 5.000 dòng hiển thị. Đây là điểm quan trọng: <b>giới hạn hiển thị không được cắt dữ liệu xuất</b>.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không trộn sự kiện không có thời gian vào timeline mà không đánh dấu.</b> Đặt chúng ở cuối hoặc tab riêng; đừng để <code>None</code> thành 1970.</li>
+    <li><b>Không tải toàn bộ hồ sơ rồi mới vẽ.</b> Chèn theo lô 300 và <code>after(1)</code> để UI vẫn phản hồi.</li>
+    <li><b>Không giới hạn dữ liệu xuất theo số dòng hiển thị.</b> Tham số <code>profile_uid</code> phải được xử lý riêng trong export.</li>
+    <li><b>Không suy đoán quan hệ từ tên trùng.</b> Liên kết bằng UID; tên có thể trùng hoặc đổi.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.6</span> Xuất dữ liệu, báo cáo và tệp đính kèm</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Xuất dữ liệu là thao tác <b>nhạy cảm</b>: nó tạo bản sao ngoài case DB, có thể bị thất lạc hoặc sửa. Vì vậy cần ghi audit, đặt tên rõ, chọn đúng phạm vi, và cảnh báo khi xuất dữ liệu nhạy cảm. Với tệp đính kèm, cần quyết định có copy hay chỉ giữ đường dẫn; copy làm bộ xuất lớn hơn nhưng tự chứa.</p>
+  <p>Định dạng có giới hạn kỹ thuật: Excel tối đa 1.048.576 dòng/trang tính; CSV không giữ định dạng; HTML nhẹ nhưng không phù hợp dữ liệu cực lớn. Phần mềm nên tự chọn chiến lược và thông báo, thay vì để người dùng phát hiện lỗi sau khi chờ lâu.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Menu xuất ánh xạ tab hiện tại sang dataset: Tin nhắn → <code class='inline'>messages</code>, Danh bạ → <code class='inline'>contacts</code>, Hồ sơ → <code class='inline'>profile</code>, Cuộc gọi → <code class='inline'>calls</code>, Tổng quan → <code class='inline'>conversations</code>, Nhật ký → <code class='inline'>logs</code>. Hộp thoại cho chọn định dạng (XLSX/CSV/HTML), thư mục đích, có copy tệp đính kèm hay không.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/services/export_service.py</b> · ghi CSV an toàn cho tiếng Việt</div>
+<pre>with open(out, 'w', encoding='utf-8-sig', newline='') as fd:
+    writer = csv.writer(fd)
+    writer.writerow(headers)
+    for batch in batches:
+        writer.writerows([self._excel_safe(v) for v in row] for row in batch)
+        rows += len(batch)</pre>
+  </figure>
+  <p>Sau khi ghi xong, <code class='inline'>ExportService</code> tính SHA-256 của file xuất và thêm mục <code class='inline'>export</code> vào audit. Với tệp đính kèm, <code class='inline'>copy_attachments()</code> copy từ thư mục đã trích xuất hoặc trích tiếp từ archive; mỗi nguồn được ghi audit. Tùy chọn xóa thư mục giải nén chỉ được bật khi có marker <code class='inline'>.zalo_extracted</code> và sau khi xuất thành công.</p>
+  <div class='note warn'><b>Cảnh báo:</b> CSV/Excel có thể bị <b>formula injection</b> nếu nội dung bắt đầu bằng <code class='inline'>=</code>, <code class='inline'>+</code>, <code class='inline'>-</code>, <code class='inline'>@</code>. Phiên bản hiện tại mới xử lý số 0 đầu; khi mở file từ nguồn không tin cậy, hãy thêm bước vô hiệu hóa công thức hoặc mở ở chế độ Protected View.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không xuất toàn bộ vụ việc khi người dùng chỉ muốn một liên hệ.</b> Dùng <code>profile_uid</code>; xác nhận phạm vi trước khi chạy.</li>
+    <li><b>Không copy tệp đính kèm nếu không cần.</b> Có thể rất lớn; chỉ copy khi người dùng chọn, và hiển thị dung lượng ước tính.</li>
+    <li><b>Không xóa thư mục giải nén trước khi kiểm tra xuất xong.</b> Chỉ xóa sau khi file đích tồn tại và hash đã ghi audit.</li>
+    <li><b>Không bỏ qua kiểm tra công thức.</b> Với CSV/Excel, prefix <code>'</code> hoặc escape các ký tự nguy hiểm trước khi ghi.</li>
+  </ul>
+</div>
+
+<div class='note ok'>
+  <b>Tóm tắt chương 4 — giao diện không được làm hỏng dữ liệu</b>
+  <ul>
+    <li><b>UI chỉ đọc qua store.</b> Không mở DB bằng chế độ ghi, không sửa trực tiếp widget để thay dữ liệu.</li>
+    <li><b>Mọi truy vấn nặng đi qua worker.</b> Một thread sở hữu connection; UI chỉ nhận kết quả kèm token.</li>
+    <li><b>Phân trang ở SQL, không ở Python.</b> Chỉ lấy đúng trang cần hiển thị; đếm tổng bằng truy vấn riêng.</li>
+    <li><b>Xuất dữ liệu phải có audit và hash.</b> Ghi rõ phạm vi, thời gian, định dạng và cảnh báo formula injection.</li>
+    <li><b>Tệp đính kèm là tùy chọn.</b> Không copy hàng loạt; hiển thị dung lượng và xác nhận trước khi chạy.</li>
+  </ul>
+</div>

@@ -1,0 +1,309 @@
+<section class='chapter-opener' data-title='Chương 3 · Kiến trúc và các luồng dữ liệu'>
+  <div class='ghost'>03</div>
+  <div class='kicker'>Chương 03 · Kiến trúc</div>
+  <h1>Dữ liệu đi từ ảnh trích xuất đến màn hình như thế nào?</h1>
+  <p class='lede'>Đây là chương “bản đồ giao thông” của phần mềm. Ta sẽ lần theo một tin nhắn từ lúc còn nằm trong file SQLite của Zalo, qua parser, qua tiến trình nền, vào case DB, rồi được truy vấn để hiện lên bảng. Cùng với đó là các quyết định kiến trúc giữ cho giao diện không treo.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Vẽ sơ đồ tuần tự của luồng phân tích và luồng mở case.</li>
+      <li>Giải thích vai trò của <code>Message</code>, <code>ParseResult</code>, <code>CaseWriter</code>, <code>CaseStore</code>.</li>
+      <li>Mô tả cách bảng tạm <code>_stage</code> giúp sắp xếp dữ liệu lớn mà không tràn RAM.</li>
+      <li>Hiểu mô hình tiến trình nền, hàng đợi sự kiện và hủy tác vụ.</li>
+      <li>Chỉ ra điểm chèn khi muốn thêm một định dạng xuất mới.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>Detect → Locate → Parse → Normalize → Present</div>
+</section>
+
+<h2><span class='num'>3.1</span> Phân tầng: UI, controller, core, store</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Phân tầng (layering) là chia hệ thống thành các lớp có trách nhiệm rõ ràng, phụ thuộc một chiều. Lợi ích không chỉ là “đẹp”: nó cho phép thay đổi một lớp mà không phá lớp khác, và cho phép test từng lớp độc lập. Một dấu hiệu phân tầng kém là giao diện chứa SQL, hoặc parser gọi trực tiếp widget.</p>
+  <p>Trong ứng dụng desktop, lớp điều khiển (controller) thường bị lẫn với lớp giao diện. Cách tách tốt là controller chỉ nhận <b>ý định</b> (“phân tích đường dẫn này”), kiểm tra tiền điều kiện, gọi service, rồi cập nhật view qua các phương thức trừu tượng. View có thể là Tk thật hoặc một đối tượng giả trong test.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>app/main_view.py</code> dựng widget và gọi controller. <code class='inline'>AppController</code> giữ trạng thái phiên (case_path, meta, timezone, audit), khởi động <code class='inline'>TaskRunner</code>, và cập nhật view. <code class='inline'>core/jobs.py</code> là biên của tiến trình nền: nhận dict tham số nhỏ, trả dict kết quả nhỏ. <code class='inline'>core/services/</code> chứa nghiệp vụ; <code class='inline'>core/store/</code> chứa SQL.</p>
+  <table>
+    <thead><tr><th>Lớp</th><th>Biết gì</th><th>Không được biết</th></tr></thead>
+    <tbody>
+      <tr><td><code>app/</code></td><td>Widget, sự kiện, controller, định dạng hiển thị</td><td>Schema SQLite, thuật toán phục hồi</td></tr>
+      <tr><td><code>core/jobs.py</code></td><td>Tham số job, reporter, service, case path</td><td>Widget, Tk, trạng thái phiên UI</td></tr>
+      <tr><td><code>core/services/</code></td><td>Quy trình phân tích/xuất/báo cáo</td><td>Tk, đường dẫn hiển thị cụ thể</td></tr>
+      <tr><td><code>core/platforms/</code></td><td>Schema Zalo, tên bảng, kiểu dữ liệu</td><td>Case DB, giao diện</td></tr>
+      <tr><td><code>core/store/</code></td><td>SQL, index, metadata case</td><td>Parser, widget</td></tr>
+    </tbody>
+  </table>
+  <p>Một ngoại lệ có chủ đích: <code class='inline'>core/jobs.py</code> biết cả <code class='inline'>CaseWriter</code> và <code class='inline'>AnalysisService</code>. Nó là “composition root” của tiến trình nền, nơi ráp các thành phần; không phải nơi chứa thuật toán.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không để view gọi thẳng parser.</b> Nếu view cần dữ liệu, hãy gọi controller → store/service; nếu không, mọi thay đổi UI sẽ kéo theo thay đổi parser.</li>
+    <li><b>Không để service trả về widget hoặc chuỗi HTML.</b> Service trả dữ liệu có cấu trúc; view quyết định cách hiển thị.</li>
+    <li><b>Không truyền object lớn qua tiến trình.</b> Chỉ truyền đường dẫn, tham số nhỏ; dữ liệu lớn ghi xuống đĩa.</li>
+    <li><b>Không tạo “god object” controller.</b> Nếu controller quá 500 dòng, tách phần xuất, phần hồ sơ, phần audit thành helper/service.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.2</span> Mô hình chuẩn hóa Message và ParseResult</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Chuẩn hóa</b> là chuyển nhiều schema khác nhau về một mô hình chung. Zalo Android cũ/mới, Zalo iOS, các phiên bản DB khác nhau có tên cột và kiểu thời gian khác nhau. Nếu mỗi parser tự xử lý riêng, UI và export sẽ phải biết tất cả biến thể. Mô hình chung tách sự phức tạp đó ra một chỗ.</p>
+  <p>Nguyên tắc: giữ <b>giá trị gốc</b> khi có thể (timestamp gốc, local_path gốc, BinNet gốc), thêm <b>giá trị suy luận</b> vào trường riêng (tên hiển thị, nhãn trạng thái, nguồn). Không ghi đè dữ liệu gốc bằng suy luận. Điều này đặc biệt quan trọng với phục hồi: bản cũ và bản hiện hành phải cùng tồn tại.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>Message</code> giữ <code class='inline'>timestamp_ms</code> UTC, <code class='inline'>sender_id</code>, <code class='inline'>conversation_id</code>, nội dung, đường dẫn tệp, BinNet và metadata. <code class='inline'>ParseResult</code> giữ danh sách tài khoản, liên hệ, điện thoại, nhóm, tin nhắn, cuộc gọi, tệp đính kèm, số đếm và danh sách tên tệp được tham chiếu.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/models.py</b> · kết quả phân tích</div>
+<pre>@dataclass(slots=True)
+class ParseResult:
+    platform: str = 'android'
+    accounts: list[Account] = field(default_factory=list)
+    contacts: dict[int, str] = field(default_factory=dict)
+    phones: dict[int, str] = field(default_factory=dict)
+    messages: list[Message] = field(default_factory=list)
+    conversations: int = 0
+    attachments: list[AttachmentSource] = field(default_factory=list)
+    attachment_files: dict[str, str] = field(default_factory=dict)
+    referenced_names: set[str] = field(default_factory=set)
+    message_count: int = 0
+    note: str = ''</pre>
+  </figure>
+  <p>Khi có <code class='inline'>sink</code> (ghi case DB), parser không giữ toàn bộ <code class='inline'>messages</code>; nó gọi <code class='inline'>sink(msgs)</code> theo từng hội thoại. <code class='inline'>ParseResult.messages</code> có thể rỗng nhưng <code class='inline'>message_count</code> vẫn đúng. Đây là chi tiết dễ nhầm khi đọc code.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không đổi múi giờ tại parser.</b> Lưu UTC mili-giây; chỉ định dạng khi hiển thị/xuất. Đổi sớm sẽ mất thông tin và gây lệch khi xuất.</li>
+    <li><b>Không gộp bản ghi phục hồi vào bản hiện hành.</b> Chúng là hai phiên bản; cần giữ status/origin để người đọc phân biệt.</li>
+    <li><b>Không dùng <code class='inline'>dict</code> không schema cho mọi thứ.</b> Mô hình có kiểu giúp phát hiện lỗi sớm và tự mô tả.</li>
+    <li><b>Không giữ <code class='inline'>binnet_raw</code> trong mọi bản ghi nếu không cần.</b> Trường BLOB lớn làm case DB phình; chỉ lưu khi có mục đích hiển thị/đối chiếu.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.3</span> Case DB: schema, bảng tạm và chỉ mục</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Case DB là <b>nguồn sự thật</b> của kết quả phân tích. Nó không phải bản sao chứng cứ; nó là dữ liệu dẫn xuất, có thể tái tạo từ ảnh gốc nếu còn đủ. Thiết kế schema cần cân bằng: đủ trường để tra cứu/xuất, nhưng không quá rộng gây chậm. Các cột văn bản hay tìm kiếm nên có bản chữ thường (<code class='inline'>*_l</code>) hoặc index phù hợp.</p>
+  <p><b>Bảng tạm</b> (<code class='inline'>_stage</code>) là kỹ thuật quan trọng: ghi dữ liệu thô vào bảng tạm trên đĩa, sau đó <code class='inline'>INSERT ... SELECT ... ORDER BY</code> vào bảng chính. SQLite sắp xếp bằng file tạm, RAM chỉ giữ một chunk. Đổi lại, cần thêm thời gian ghi/đọc đĩa; nhưng đây là đánh đổi đúng cho dữ liệu lớn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Schema chính gồm <code class='inline'>messages</code> (24 cột hiển thị + khóa), <code class='inline'>meta</code> (key/value JSON), <code class='inline'>contacts</code> (tổng hợp theo UID), <code class='inline'>calls</code> (cuộc gọi tách từ BinNet). <code class='inline'>messages.id</code> là số thứ tự thời gian; <code class='inline'>ts</code> là mili-giây UTC; <code class='inline'>status</code>/<code class='inline'>origin</code>/<code class='inline'>note</code> đánh dấu bản phục hồi.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · DDL rút gọn</div>
+<pre>CREATE TABLE messages (
+  id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, status TEXT, note TEXT,
+  sender_name TEXT, receiver_name TEXT, content TEXT, attachment TEXT,
+  attachment_ref TEXT, conversation_name TEXT, sender_id TEXT,
+  conversation_id TEXT, local_path TEXT, binnet TEXT, binnet_detail TEXT,
+  binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT,
+  sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, phone TEXT,
+  messages INTEGER, sent INTEGER, last_ts INTEGER, source TEXT);
+CREATE TABLE calls (msg_id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT,
+  peer_id TEXT, peer_name TEXT, call_type TEXT, duration INTEGER, outcome TEXT, ...);</pre>
+  </figure>
+  <p><code class='inline'>CaseWriter.__init__</code> xóa file case cùng sidecar nếu đã tồn tại (vì đây là file kết quả mới, không phải chứng cứ), đặt <code class='inline'>journal_mode=OFF</code>, <code class='inline'>synchronous=OFF</code>, <code class='inline'>temp_store=FILE</code>. <code class='inline'>finish()</code> đọc <code class='inline'>_stage</code> theo <code class='inline'>ORDER BY (ts IS NULL), ts, seq</code>, ghi vào <code class='inline'>messages</code>, tính thống kê và ghi <code class='inline'>meta</code>.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code class='inline'>journal_mode=OFF</code> cho case DB cần bền vững.</b> Nếu tiến trình chết giữa lúc ghi, case có thể hỏng; chỉ dùng cho file tạm có thể tạo lại. Với case quan trọng, dùng WAL và <code class='inline'>synchronous=NORMAL</code>.</li>
+    <li><b>Không quên index cho cột sắp xếp/lọc.</b> <code class='inline'>messages(ts)</code>, <code class='inline'>contacts(name)</code>, <code class='inline'>calls(ts)</code>; nếu tìm theo status, cân nhắc index.</li>
+    <li><b>Không <code class='inline'>SELECT *</code> khi chỉ cần vài cột.</b> BLOB BinNet có thể rất lớn; chỉ đọc khi tab chi tiết yêu cầu.</li>
+    <li><b>Không ghi metadata bằng chuỗi ghép.</b> Dùng JSON và parameter; metadata là nơi dễ xảy ra lỗi quote nhất.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.4</span> Luồng phân tích end-to-end</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một luồng end-to-end tốt có các tính chất: <b>một chiều</b> (không quay lại sửa input), <b>có điểm dừng</b> (mỗi bước báo tiến độ), <b>có thể hủy</b>, và <b>kết quả trung gian được kiểm tra</b>. Với dữ liệu lớn, điều quan trọng là không giữ tất cả trong RAM; hãy ghi dần xuống đĩa và chỉ giữ thống kê.</p>
+  <p>Luồng phân tích thường bắt đầu bằng kiểm tra đầu vào, sau đó chọn chiến lược: thư mục đã giải nén, giải nén toàn bộ, hay trích xuất chọn lọc từ archive. Mỗi chiến lược có đánh đổi về thời gian/không gian; người dùng cần được thông báo rõ.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <table>
+    <thead><tr><th>Bước</th><th>Hàm / thành phần</th><th>Việc xảy ra</th></tr></thead>
+    <tbody>
+      <tr><td>1. Nhận lệnh</td><td><code>AppController.analyze()</code></td><td>Kiểm tra source/out_dir; tạo params; gọi <code>_start('analyze', ...)</code>.</td></tr>
+      <tr><td>2. Tạo tiến trình</td><td><code>TaskRunner.start()</code></td><td><code>spawn</code> tiến trình con, tạo Queue, thread đọc kết quả.</td></tr>
+      <tr><td>3. Vào job</td><td><code>analyze_job()</code></td><td>Tạo <code>CaseWriter</code>, tính SHA-256 song song, chọn nhánh xử lý.</td></tr>
+      <tr><td>4. Trích xuất</td><td><code>AnalysisService.run_archive()</code></td><td>Quét archive, chỉ extract file Zalo liên quan; ghi audit.</td></tr>
+      <tr><td>5. Phát hiện</td><td><code>detect_platform()</code></td><td>Xác định Android/iOS, thư mục gốc, parser tương ứng.</td></tr>
+      <tr><td>6. Parse</td><td><code>AndroidParser.parse()</code></td><td>Đọc DB, danh bạ, tin nhắn; chuẩn hóa; gọi <code>sink</code>.</td></tr>
+      <tr><td>7. Ghi dần</td><td><code>CaseWriter.add()</code></td><td>Mỗi hội thoại vào <code>_stage</code>, commit theo lô.</td></tr>
+      <tr><td>8. Hoàn tất</td><td><code>CaseWriter.finish()</code></td><td>Sắp xếp, ghi <code>messages</code>, tính thống kê, ghi meta.</td></tr>
+      <tr><td>9. Trả kết quả</td><td><code>analyze_job()</code></td><td>Hash xong, audit, trả <code>{case_path}</code> qua Queue.</td></tr>
+      <tr><td>10. Mở case</td><td><code>_analyze_done()</code></td><td>Gọi <code>open_case()</code>; UI hiển thị tab Tổng quan.</td></tr>
+    </tbody>
+  </table>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · chọn nhánh và ghi dần</div>
+<pre>writer = CaseWriter(case, rp)
+if source.is_file():
+    rp.log('Đang tính SHA-256 file ảnh (chạy song song)...')
+    hasher, box = _hash_async(source)
+try:
+    svc = AnalysisService(rp, audit)
+    if source.is_dir():
+        result = svc.run(source, recover, sink=writer.add)
+    elif p.get('full_extract'):
+        folder = extract_archive(source, p['work_dir'], rp)
+        result = svc.run(folder, recover, sink=writer.add)
+    else:
+        result, folder = svc.run_archive(source, p['work_dir'], recover, sink=writer.add)
+    writer.finish(result)
+finally:
+    if hasher:
+        hasher.join()</pre>
+  </figure>
+  <p>Chú ý thứ tự: <code class='inline'>writer.finish()</code> chạy trước khi hash join; nếu hash lỗi, case đã ghi xong nhưng job vẫn báo lỗi. Đây là chủ ý để không mất công phân tích, nhưng cần ghi rõ trong báo cáo. Nếu muốn “tất cả hoặc không”, hãy kiểm tra hash trước khi finish.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không giải nén toàn bộ ảnh mặc định.</b> Ảnh có thể vài chục GB; trích xuất chọn lọc nhanh hơn và ít tốn đĩa. Chỉ dùng <code class='inline'>full_extract</code> khi người dùng chọn.</li>
+    <li><b>Không gọi <code class='inline'>finish()</code> trong <code class='inline'>finally</code> mà không kiểm tra lỗi.</b> Nếu parse lỗi giữa chừng, đừng tạo case “thành công một nửa” mà không đánh dấu.</li>
+    <li><b>Không tính hash trên thread UI.</b> Hash file vài GB sẽ treo app; dùng thread trong tiến trình nền như code hiện tại.</li>
+    <li><b>Không bỏ qua audit khi trích xuất.</b> Ghi số entry, số file chọn, dung lượng; đây là bằng chứng về phạm vi đã đọc.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.5</span> Luồng mở case và tra cứu</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Mở case phải nhanh và an toàn: chỉ đọc metadata, kiểm tra schema, hiển thị tổng quan; chưa nạp toàn bộ tin nhắn. Khi người dùng chọn tab hoặc gõ tìm kiếm, mới truy vấn theo trang. Đây là mô hình <b>lazy loading</b> — trì hoãn công việc cho đến khi cần.</p>
+  <p>SQLite không cho phép chia sẻ connection giữa nhiều thread một cách tùy tiện. Cách an toàn: một thread sở hữu connection, các thread khác gửi yêu cầu qua queue. Kết quả trả về kèm <b>token</b> để UI biết kết quả nào ứng với yêu cầu nào; nếu người dùng đổi bộ lọc liên tục, chỉ kết quả mới nhất được vẽ.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>AppController._open()</code> mở <code>CaseStore</code>, đọc <code>meta()</code>, đóng store, rồi gọi <code>view.show_result(meta, path)</code>. Sau đó <code>QueryWorker</code> được dùng cho các truy vấn nền. Worker mở <code>CaseStore</code> một lần, giữ connection, và lần lượt chạy job.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/app/query_worker.py</b> · “mới nhất thắng”</div>
+<pre>while True:
+    item = self._jobs.get()
+    if item is None:
+        break
+    while True:                    # bỏ yêu cầu cũ chưa chạy
+        try:
+            nxt = self._jobs.get_nowait()
+        except queue.Empty:
+            break
+        item = nxt
+    token, fn = item
+    try:
+        self._put((token, fn(store), None))
+    except Exception as exc:
+        self._put((token, None, f'{type(exc).__name__}: {exc}'))</pre>
+  </figure>
+  <p>Hàng đợi kết quả có <code class='inline'>maxsize=200</code>; khi đầy, worker bỏ kết quả cũ nhất. Điều này ngăn bộ nhớ phình nếu UI chậm, nhưng cũng có nghĩa UI có thể bỏ lỡ một kết quả trung gian — chấp nhận được vì kết quả mới nhất sẽ thay thế.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không mở connection mới cho mỗi lần gõ phím.</b> Tạo/đóng connection liên tục rất chậm; giữ một worker connection.</li>
+    <li><b>Không dùng chung connection giữa các thread.</b> SQLite có thể báo <code class='inline'>ProgrammingError</code> hoặc dữ liệu không nhất quán; một thread sở hữu.</li>
+    <li><b>Không bỏ token.</b> Nếu không, kết quả của bộ lọc cũ có thể ghi đè bộ lọc mới, gây “nhảy” dữ liệu.</li>
+    <li><b>Không truy vấn cả bảng khi mới mở case.</b> Chỉ đếm và lấy trang đầu; các tab khác truy vấn khi được chọn.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.6</span> Luồng tác vụ nền, hủy và pump</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Mô hình tiến trình nền gồm: <b>cha</b> (UI) tạo tiến trình <b>con</b>, con chạy hàm job và gửi thông điệp nhỏ qua queue; cha có một thread đọc queue, chuyển sự kiện vào hàng đợi UI; UI gọi <code class='inline'>after()</code> để xử lý từng ít một. Khi hủy, cha gọi <code class='inline'>terminate()</code>; con có thể chết đột ngột, nên cha phải bắt <code class='inline'>EOFError</code>/<code class='inline'>OSError</code> và kết thúc trạng thái thay vì treo.</p>
+  <p>Vì sao dùng <code class='inline'>spawn</code> thay vì <code class='inline'>fork</code>? Trên Windows chỉ có spawn; trên macOS, fork với Tk/thread dễ lỗi. Spawn khởi động chậm hơn nhưng sạch trạng thái, an toàn khi đóng gói.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>TaskRunner</code> dùng <code class='inline'>mp.get_context('spawn')</code>, tạo <code class='inline'>Queue</code> và <code class='inline'>Process</code>. <code class='inline'>_child_main()</code> import module theo tên, gọi hàm, gửi <code class='inline'>done</code> hoặc <code class='inline'>error</code>. <code class='inline'>_pump()</code> đọc queue với timeout 0,2 giây; nếu process chết mà không gửi gì, nó lấy nốt message rồi báo lỗi.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/tasks.py</b> · tạo tiến trình</div>
+<pre>self._ctx = mp.get_context('spawn')
+q = self._ctx.Queue()
+proc = self._ctx.Process(target=_child_main,
+                         args=(module, func, params, q), daemon=True)
+proc.start()
+threading.Thread(target=self._pump, args=(task, q, on_log, on_progress,
+                                          on_finish, on_status), daemon=True).start()</pre>
+  </figure>
+  <p><code>AppController.pump()</code> là nơi duy nhất chạm widget. Nó gom log (tối đa 400 dòng/nhịp), cập nhật progress/stage, làm mới bảng tiến trình mỗi giây, rồi xử lý sự kiện trong ngân sách 12 ms. Nếu callback lỗi, nó ghi audit và log, không ném ra ngoài.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không <code class='inline'>join()</code> tiến trình trên luồng UI.</b> Nếu con treo, UI treo theo. Hãy để thread đọc queue xử lý và dùng trạng thái “đang hủy”.</li>
+    <li><b>Không gửi object lớn qua <code class='inline'>Queue</code>.</b> Queue dùng pickle; hàng triệu Message sẽ tốn RAM/CPU. Chỉ gửi dict nhỏ hoặc đường dẫn.</li>
+    <li><b>Không quên <code class='inline'>freeze_support()</code>.</b> Thiếu nó, bản đóng gói có thể spawn lại chính app vô hạn hoặc lỗi im lặng.</li>
+    <li><b>Không bỏ qua nhánh process chết đột ngột.</b> Luôn có timeout và trạng thái kết thúc; nếu không, progress kẹt 100% mãi mãi.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.7</span> Luồng xuất dữ liệu và báo cáo</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Xuất dữ liệu là một job riêng, không chạy trên UI. Dữ liệu được đọc theo trang/từng lô để RAM không phình. Mỗi định dạng có đặc điểm: CSV nhẹ nhưng mất định dạng; Excel có nhiều sheet/định dạng; Word phù hợp báo cáo; JSON phù hợp trao đổi máy. Cần ghi kèm metadata (nguồn, hash, múi giờ, số bản ghi) để người đọc hiểu ngữ cảnh.</p>
+  <p>Với vụ việc lớn, chiến lược là <b>streaming</b>: mở file, ghi header, lặp từng trang, ghi tiếp. Với vụ việc nhỏ, có thể dựng DataFrame để giữ định dạng đầy đủ. Ngưỡng chuyển đổi phải rõ và được log.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>export_job()</code> nhận <code class='inline'>dataset</code> (messages/contacts/calls/conversations/profile/logs), mở <code class='inline'>CaseStore</code>, lấy metadata, rồi gọi <code class='inline'>ExportService</code>. Với messages, nếu tổng ≤ <code class='inline'>SMALL_EXPORT=200_000</code>, dùng DataFrame; nếu lớn hơn, dùng <code class='inline'>rows_in_pages()</code> ghi theo lô 5.000 dòng.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · xuất theo lô</div>
+<pre>total = store.count(Query(), tz)
+df = store.to_dataframe(tz) if total &lt;= SMALL_EXPORT else None
+if df is not None:
+    out = svc.export_messages(df, p['dest'], p['fmt'], info, links=links)
+else:
+    out = svc.export_by_batches(headers, rows_in_pages(store, tz),
+                                p['dest'], p['fmt'], info, links=links)</pre>
+  </figure>
+  <p>Sau khi xuất, <code class='inline'>export_job()</code> ghi <code class='inline'>audit_log.json</code> vào thư mục đích và trả về các mục audit mới. Controller nối các mục này vào audit phiên. Báo cáo Word dùng <code class='inline'>ReportService</code> và template <code class='inline'>Report.docx</code>, cũng chạy trong tiến trình nền.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không ghi toàn bộ DataFrame vào RAM với 1 triệu dòng.</b> Dùng ngưỡng và streaming; theo dõi RSS trong tab tiến trình.</li>
+    <li><b>Không quên BOM/encoding cho CSV tiếng Việt.</b> Excel thường cần UTF-8 BOM; nếu không, dấu bị lỗi.</li>
+    <li><b>Không xuất dữ liệu nhạy cảm mà không ghi audit.</b> Ghi ai xuất, lúc nào, dataset nào, đích đến; đây là yêu cầu của chuỗi bảo toàn.</li>
+    <li><b>Không để file xuất dở bị coi là thành công.</b> Ghi file tạm rồi đổi tên; nếu lỗi, xóa file tạm và báo rõ.</li>
+  </ul>
+</div>
+
+<div class='note ok'>
+  <b>Tóm tắt chương 3 — một chiều, có điểm dừng, có thể hủy</b>
+  <ul>
+    <li><b>Controller không parse.</b> Nó xác thực đầu vào, chọn job và chuyển kết quả; mọi hiểu biết định dạng nằm trong core.</li>
+    <li><b>Job chạy trong tiến trình con.</b> Chỉ dữ liệu nhỏ, có cấu trúc được gửi qua Queue; không gửi cả bảng hay DataFrame.</li>
+    <li><b>Case DB là biên giới.</b> UI không bao giờ đọc DB gốc sau khi phân tích; mọi truy vấn đi qua CaseStore chỉ đọc.</li>
+    <li><b>Hủy là hợp tác.</b> Job kiểm tra cờ hủy ở các mốc; UI không join hay kill mù, mà chuyển sang trạng thái “đang hủy”.</li>
+    <li><b>Xuất dữ liệu cũng là job.</b> Ghi theo lô, có audit và hash; không chặn vòng lặp sự kiện của Tkinter.</li>
+  </ul>
+</div>

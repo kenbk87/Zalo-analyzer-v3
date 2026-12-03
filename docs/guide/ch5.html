@@ -1,0 +1,382 @@
+<section class='chapter-opener' data-title='Chương 5 · Phục hồi dữ liệu đã bị xóa'>
+  <div class='ghost'>05</div>
+  <div class='kicker'>Chương 05 · Phục hồi dữ liệu</div>
+  <h1>Khi dữ liệu “đã xóa” vẫn còn nằm trên đĩa.</h1>
+  <p class='lede'>Đây là chương kỹ thuật nhất của tài liệu. Ta sẽ mổ xẻ cách SQLite lưu trang, cell và bản ghi; vì sao lệnh DELETE không thực sự xóa byte; WAL, journal, freeblock và freelist lưu lại những gì; rồi đi từng bước qua thuật toán phục hồi của Zalo Analyzer. Cuối chương là giới hạn pháp lý — điều quan trọng không kém code.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Giải thích DELETE, UPDATE, VACUUM và checkpoint ảnh hưởng đến khả năng phục hồi.</li>
+      <li>Đọc được trang b-tree lá, cell, varint, serial type và bản ghi SQLite.</li>
+      <li>Phân biệt WAL, rollback journal, freeblock, freelist.</li>
+      <li>Hiểu và kiểm chứng thuật toán <code>recover_deleted()</code>.</li>
+      <li>Phân loại đúng “Đã bị xóa”, “Đã bị sửa/thu hồi”, “Đổi thuộc tính”.</li>
+      <li>Nhận diện giới hạn và dấu hiệu chống phục hồi.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>SQLite · WAL · Journal · Carving</div>
+</section>
+
+<h2><span class='num'>5.1</span> Xóa trong SQLite thực sự xảy ra như thế nào?</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>SQLite lưu dữ liệu trong các <b>trang</b> (page) có kích thước cố định, thường 4.096 byte. Một bảng là một cây B-tree; dữ liệu nằm ở các trang lá. Khi bạn chạy <code class='inline'>DELETE</code>, SQLite không ghi số 0 lên toàn bộ vùng chứa dòng đó. Nó thường chỉ:</p>
+  <ol>
+    <li>Đánh dấu cell không còn dùng bằng cách cập nhật mảng con trỏ cell và vùng nội dung tự do của trang;</li>
+    <li>Thêm vùng vừa giải phóng vào <b>freeblock</b> (danh sách khối trống trong trang);</li>
+    <li>Nếu trang trống hoàn toàn, đưa trang vào <b>freelist</b> (danh sách trang chưa cấp phát).</li>
+  </ol>
+  <p>Byte cũ vẫn nằm đó cho đến khi bị ghi đè bởi dữ liệu mới. <code class='inline'>UPDATE</code> còn nhẹ nhàng hơn với người điều tra: nó ghi một phiên bản mới của dòng/trang, còn phiên bản cũ có thể còn trong WAL, journal hoặc vùng trống. <b>VACUUM</b> thì khác: nó xây lại toàn bộ file, thường xóa sạch dấu vết cũ. <b>secure_delete=ON</b> ghi đè bằng số 0 trước khi giải phóng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Mô-đun <code>recovery/</code> được thiết kế quanh đúng mô hình đó. Nó không đọc bảng qua SQL; nó mở file ở chế độ nhị phân, đọc header 100 byte, rồi quét từng trang. Với mỗi trang lá, nó lấy các cell còn sống, sau đó <b>carve</b> thêm các bản ghi nằm trong freeblock và vùng chưa cấp phát. Với WAL và journal, nó đọc các phiên bản trang cũ.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/recover.py</b> · nguồn dữ liệu được quét</div>
+<pre># 1) WAL: khung đã commit, chưa commit, khung cũ
+# 2) journal rollback: bản CŨ của trang trước khi bị sửa/xóa
+# 3) file DB gốc: trang lá + freeblock + vùng chưa cấp phát
+# 4) freelist: phần còn lại của trang thân chưa bị ghi đè
+for values, rowid, region in scan_leaf_page(page, spec, usable, enc, db_page,
+                                           carve_freeblocks=not exact_rows):
+    consider(values, rowid, f'DB gốc, trang {pgno}, {REGION_VN[region]}')</pre>
+  </figure>
+  <p><code>include_db_pages=True</code> là mặc định. Khi WAL/journal đã cho bản ghi chính xác, phần carve freeblock trong DB gốc được tắt (<code class='inline'>carve_freeblocks=not exact_rows</code>) để tránh sinh bản ghi “gần giống” cho cùng một dòng, khó phân biệt với bản ghi thật.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không mở chứng cứ bằng chế độ đọc-ghi.</b> Chỉ cần SQLite mở connection bình thường, nó có thể checkpoint WAL hoặc rollback journal, phá mất đúng thứ cần phục hồi. Dùng bản sao và chế độ chỉ đọc.</li>
+    <li><b>Không chạy <code>VACUUM</code> trên bản sao trước khi phục hồi.</b> VACUUM xây lại file và có thể xóa sạch freeblock/freelist.</li>
+    <li><b>Không hứa “phục hồi 100%”.</b> Kết quả phụ thuộc thiết bị, filesystem, secure_delete, thời gian và việc app đã ghi đè bao nhiêu.</li>
+    <li><b>Không bỏ qua <code>secure_delete</code>.</b> Nếu bật và không có WAL/journal, gần như không còn gì; hãy nói rõ thay vì trình bày kết quả rỗng như “không có tin nhắn”.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.2</span> Trang b-tree, cell, varint và bản ghi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Mỗi trang có header và vùng nội dung. Với <b>trang lá bảng</b> (page type <code class='inline'>0x0D</code>), header 8 byte gồm: loại trang, số ô trống đầu, số cell, vị trí bắt đầu vùng nội dung, số byte phân mảnh. Tiếp theo là <b>mảng con trỏ cell</b> (2 byte mỗi ô), trỏ đến từng cell trong vùng nội dung. Cell của bảng gồm: <b>payload length</b> (varint), <b>rowid</b> (varint), rồi payload — chính là bản ghi.</p>
+  <p><b>Varint</b> của SQLite dài 1–9 byte, mỗi byte 7 bit, byte cuối có bit cao bằng 0. <b>Bản ghi</b> bắt đầu bằng header size (varint), sau đó là dãy <b>serial type</b> (varint), rồi phần body chứa giá trị. Serial type quyết định kiểu và kích thước: 0 = NULL, 1–6 = số nguyên có dấu 1/2/3/4/6/8 byte, 7 = float 8 byte, 8/9 = hằng 0/1, ≥12 = text hoặc blob. Hiểu đúng serial type là điều kiện để không đọc lệch cột.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>sqlite_format.py</code> cài đặt đầy đủ các hàm trên. <code class='inline'>read_varint()</code> đọc tối đa 9 byte; <code class='inline'>serial_size()</code> tính kích thước; <code class='inline'>decode_value()</code> giải mã số, float, text theo encoding của DB; <code class='inline'>parse_leaf_cell()</code> xử lý cả <b>overflow page</b> khi payload dài hơn phần local. <code class='inline'>scan_leaf_page()</code> đi qua mảng cell, kiểm tra biên và bỏ qua cell hỏng.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/sqlite_format.py</b> · đọc cell và overflow</div>
+<pre>plen, p = read_varint(page, off)
+rowid, p = read_varint(page, p)
+x = usable - 35
+if plen &lt;= x:
+    local = plen
+else:
+    m = ((usable - 12) * 32 // 255) - 23
+    k = m + ((plen - m) % (usable - 4))
+    local = k if k &lt;= x else m
+payload = page[p:p + local]
+if plen &gt; local:              # đọc tiếp các trang overflow
+    ...
+values, _ = parse_record(payload, 0, len(payload), enc)
+return Cell(values, rowid)</pre>
+  </figure>
+  <p>Điểm tinh tế: <code class='inline'>usable</code> = page size trừ reserved bytes ở cuối trang. Công thức <code class='inline'>local</code> là công thức chính thức của SQLite, không phải “35 byte cố định”; nếu làm sai, cell dài sẽ đọc lệch và bản ghi rác xuất hiện. Dự án còn kiểm tra <b>tính hợp lý</b>: cột thời gian phải là mili-giây trong khoảng 2008–2100 và dùng serial type 5/6; bảng không có thời gian thì cột khóa phải là số dương.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không giả định page size 4.096.</b> Đọc header tại offset 16; <code class='inline'>1</code> có nghĩa là 65.536. Reserved bytes ở offset 20 ảnh hưởng <code class='inline'>usable</code>.</li>
+    <li><b>Không bỏ qua overflow page.</b> Tin nhắn dài, JSON lớn, blob ảnh đều có thể tràn; thiếu bước này sẽ cắt cụt nội dung.</li>
+    <li><b>Không dùng <code class='inline'>decode('utf-8')</code> cứng.</b> Encoding của DB ở header offset 56: 1 UTF-8, 2 UTF-16LE, 3 UTF-16BE.</li>
+    <li><b>Không tin mọi bản ghi đọc được.</b> Vùng chưa cấp phát không có schema; phải kiểm tra số cột, kiểu, khoảng thời gian và khóa.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.3</span> WAL, journal, freeblock và freelist</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Rollback journal</b> là cơ chế cũ: trước khi sửa một trang, SQLite ghi bản gốc của trang vào <code class='inline'>-journal</code>. Nếu transaction lỗi, nó khôi phục từ đây. File journal có magic 8 byte, header 28 byte (số record, checksum ban đầu, kích thước DB gốc, sector size, page size), rồi các record gồm số trang, dữ liệu trang và checksum. Với người điều tra, journal là “ảnh chụp trước khi sửa”.</p>
+  <p><b>WAL</b> (Write-Ahead LogFile) là cơ chế mặc định hiện đại: thay đổi được ghi vào <code class='inline'>-wal</code> trước, sau đó mới checkpoint về DB. WAL có header 32 byte (magic, version, page size, salt, checksum) và các <b>frame</b> 24 byte header + một trang. Mỗi frame có số trang, kích thước DB sau commit, salt và checksum. Frame sau một commit là dữ liệu đã commit; frame sau commit cuối là <b>chưa commit</b>; frame có salt/checksum không khớp là <b>khung cũ</b>.</p>
+  <p><b>Freeblock</b> là vùng trống bên trong một trang, được quản lý bằng danh sách liên kết. <b>Freelist</b> là danh sách các trang đã được trả về; trang đầu (trunk) chứa con trỏ tới các trang lá và trunk tiếp theo. SQLite không xóa nội dung các trang này khi trả về, nên chúng là mỏ vàng — trừ khi <code class='inline'>secure_delete</code> đã ghi đè.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>wal.py</code> đọc header, kiểm tra magic/version/page size, tính checksum và phân loại từng frame. <code class='inline'>journal.py</code> đọc magic, header, từng record và checksum; record lỗi vẫn được quét nhưng được đánh dấu. <code class='inline'>recover.py</code> quét WAL trước, journal sau, rồi DB gốc và freelist; trang trùng nội dung chỉ quét một lần.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/recover.py</b> · ưu tiên bản chính xác</div>
+<pre>wal = WalFile(wal_path)
+if wal.page_size != page_size:
+    stats.notes.append('Bỏ qua WAL: page size khác với database')
+else:
+    _scan_wal(wal, spec, usable, enc, db_page, consider, stats, is_new_page)
+
+journal = JournalFile(journal_path, fallback_page_size=page_size)
+_scan_journal(journal, spec, usable, enc, db_page, consider, stats, is_new_page)
+
+exact_rows = len(found)
+if include_db_pages:
+    ...
+    _scan_freelist(header, spec, usable, enc, db_page, consider, stats, is_new_page)</pre>
+  </figure>
+  <p>Vì sao thứ tự này? WAL/journal thường chứa <b>nguyên vẹn cell</b> với header đầy đủ, đáng tin hơn bản carve từ freeblock. Khi đã có bản chính xác, việc carve thêm chỉ tạo trùng lặp khó phân biệt. Trang freelist thì buộc phải carve phần còn lại vì 8 byte đầu đã bị ghi đè bởi con trỏ trunk.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không copy mỗi file <code>.sqlite</code> mà bỏ quên <code>-wal</code>, <code>-shm</code>, <code>-journal</code>.</b> Chúng chứa phần lớn thay đổi gần nhất; thiếu chúng, kết quả phục hồi sai hẳn.</li>
+    <li><b>Không checkpoint rồi mới phục hồi.</b> Checkpoint ghi đè trang DB và có thể truncate WAL; hãy phục hồi trên bản sao trước.</li>
+    <li><b>Không coi khung WAL “chưa commit” là dữ liệu chắc chắn.</b> Nó có thể là giao dịch dở; hiển thị trạng thái/nguồn để người đọc đánh giá.</li>
+    <li><b>Không quét toàn bộ file nếu chỉ cần trang lá.</b> Kiểm tra byte loại trang trước; bỏ qua trang 1 và trang không phải <code>0x0D</code> giúp nhanh hơn nhiều.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.4</span> Thuật toán phục hồi của Zalo Analyzer</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một thuật toán phục hồi đúng cần bốn bước: <b>sinh ứng viên</b> (quét mọi nguồn), <b>chuẩn hóa</b> (ánh xạ về đúng cột), <b>đối chiếu</b> (với dữ liệu hiện hành), và <b>khử trùng lặp</b>. Thiếu bước đối chiếu, bạn sẽ liệt kê cả dữ liệu còn sống như “đã xóa”. Thiếu khử trùng lặp, cùng một tin sẽ xuất hiện vài lần từ WAL, journal và DB. Thiếu chuẩn hóa, bản ghi từ bảng khác sẽ bị ghép sai cột.</p>
+  <p>Đối chiếu có hai cách: theo <b>rowid</b> (nếu còn) và theo <b>nội dung</b> (hash toàn bộ giá trị). Cách đầu phân biệt “xóa” và “sửa”; cách sau phát hiện bản ghi đã bị xóa nhưng rowid bị tái sử dụng. Kết hợp cả hai là mạnh nhất, nhưng chi phí bộ nhớ tăng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>recover_deleted()</code> nhận <code class='inline'>live_rows</code> (các dòng hiện hành dạng <code class='inline'>(rowid, *cột)</code>), dựng <code class='inline'>TableSpec</code> từ <code class='inline'>PRAGMA table_info</code>, rồi:</p>
+  <ol>
+    <li>Kiểm tra magic <code class='inline'>SQLite format 3</code>, page size, reserved bytes, encoding.</li>
+    <li>Tạo chỉ mục đối chiếu: dict+set nếu bảng nhỏ, hoặc SQLite tạm nếu &gt; 50.000 dòng (<code>_LiveIndex</code>).</li>
+    <li>Quét WAL → journal → trang DB → freelist; mỗi trang chỉ quét một lần bằng hash.</li>
+    <li>Với mỗi bản ghi, bỏ qua nếu hash nội dung trùng dòng hiện hành; khử trùng lặp theo hash; ưu tiên bản có rowid.</li>
+    <li>Phân loại <code class='inline'>deleted</code> nếu rowid không còn; <code class='inline'>modified</code> nếu rowid còn nhưng khác; tính <code class='inline'>changed</code>.</li>
+  </ol>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/recover.py</b> · đối chiếu và phân loại</div>
+<pre>def consider(values, rowid, origin):
+    full = tuple(rowid if i == spec.rowid_alias else
+                 (values[i] if i &lt; len(values) else None)
+                 for i in range(ncols))
+    h = key_of(full)
+    if live_index.has(h) if live_index is not None else h in live_keys:
+        return
+    cur = found.get(h)
+    if cur is not None:
+        if cur.rowid is None and rowid is not None:
+            cur.rowid = rowid
+            _classify(cur)
+        return
+    found[h] = row = RecoveredRow(full, rowid, 'deleted', origin)
+    _classify(row)</pre>
+  </figure>
+  <p><code>_classify()</code> tra dòng hiện hành theo rowid. Nếu không có, đó là <code class='inline'>deleted</code>. Nếu có, đó là <code class='inline'>modified</code> và <code class='inline'>changed</code> liệt kê các cột khác — so sánh <b>tất cả</b> các cột, không chỉ cột hiển thị. Đây là lý do phần mềm phát hiện được thay đổi trạng thái gửi/xem, không chỉ thay đổi nội dung.</p>
+  <div class='note'><b>Hiệu năng:</b> bảng hiện hành &gt; 50.000 dòng được đưa vào SQLite tạm thay vì giữ hai bản sao trong RAM. Bảng nhỏ dùng dict/set để nhanh hơn. Trang được đọc theo lô 256 trang, tránh nhảy đĩa từng trang.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không so sánh chỉ vài cột.</b> Một tin có thể bị đổi trạng thái mà nội dung y nguyên; bỏ qua cột sẽ đánh mất bằng chứng.</li>
+    <li><b>Không dùng hash của riêng nội dung để kết luận “trùng”.</b> Hai tin cùng nội dung nhưng khác thời gian/người gửi là hai bản ghi; hash phải gồm toàn bộ cột (trừ cột rowid-alias).</li>
+    <li><b>Không giữ mọi bản ghi trong RAM.</b> Với bảng lớn, dùng chỉ mục tạm và ghi kết quả theo lô; theo dõi RSS.</li>
+    <li><b>Không để lỗi phục hồi làm hỏng phân tích chính.</b> <code>recovered_messages()</code> bắt ngoại lệ, ghi log và trả danh sách rỗng; phần dữ liệu hiện hành vẫn phải đọc được.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.5</span> Phân loại: xóa, sửa, gửi, xem và “Đổi thuộc tính”</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Sau khi có bản ghi cũ, câu hỏi tiếp theo là <b>nó khác bản hiện hành ở đâu</b>. Không phải mọi khác biệt đều là “sửa nội dung”. Một cách phân loại có ích cho người điều tra:</p>
+  <table>
+    <thead><tr><th>Nhãn</th><th>Điều kiện</th><th>Ý nghĩa</th></tr></thead>
+    <tbody>
+      <tr><td>Đã bị xóa</td><td>rowid không còn trong bảng hiện hành</td><td>Dòng đã bị DELETE (hoặc bảng bị xây lại)</td></tr>
+      <tr><td>Đã bị sửa/thu hồi</td><td>rowid còn, cột nội dung khác</td><td>Nội dung trước khi bị sửa/thu hồi</td></tr>
+      <tr><td>Đã xem</td><td>chỉ cột tên chứa seen/read thay đổi</td><td>Trạng thái đọc tin thay đổi</td></tr>
+      <tr><td>Đã gửi</td><td>chỉ cột tên chứa status/sent/deliver thay đổi</td><td>Trạng thái gửi/nhận thay đổi</td></tr>
+      <tr><td>Đổi thuộc tính</td><td>khác ở cột không thuộc các nhóm trên</td><td>Metadata/trường phụ thay đổi, nội dung giữ nguyên</td></tr>
+    </tbody>
+  </table>
+  <p>Thứ tự ưu tiên rất quan trọng: nếu cột nội dung thay đổi, nhãn phải là “sửa/thu hồi” dù các cột khác cũng đổi. Nếu chỉ đổi trạng thái, không được gọi là “sửa nội dung”. Nếu không biết nghĩa của cột, nhãn đúng là “Đổi thuộc tính” — trung tính, không suy diễn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>labels.py</code> cài đặt đúng thứ tự đó. <code class='inline'>column_kind()</code> tách tên cột thành token và nhận diện <code class='inline'>seen/read/viewed</code> hoặc <code class='inline'>status/sent/deliver/ack</code>. <code class='inline'>describe()</code> trả về nhãn và lời giải thích; nếu cột nội dung nằm trong <code class='inline'>changed</code>, nó trả “Đã bị sửa/thu hồi” kèm nội dung hiện tại.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/labels.py</b> · quyết định nhãn</div>
+<pre>if content_col in changed:
+    return STATUS_EDITED, ('Đây là nội dung TRƯỚC khi bị sửa hoặc thu hồi...')
+
+kinds = {column_kind(c) for c, _o, _n in pairs}
+if 'seen' in kinds:
+    status, meaning = STATUS_SEEN, 'Cột liên quan đến việc xem/đọc tin đã thay đổi'
+elif 'sent' in kinds:
+    status, meaning = STATUS_SENT, 'Cột liên quan đến trạng thái gửi tin đã thay đổi'
+else:
+    status, meaning = STATUS_ATTR, 'Thuộc tính khác của tin đã thay đổi'
+return status, (f'Bản ghi cũ... nội dung giữ nguyên. {meaning} ...')</pre>
+  </figure>
+  <p>Với dữ liệu thật của vụ việc mẫu, 18 dòng mang nhãn “Đổi thuộc tính” đều chỉ khác cột <code class='inline'>BinNet</code>. Đây là metadata nhị phân của Zalo, không phải nội dung tin. Cùng độ dài byte không có nghĩa là không đổi: chỉ cần một byte khác, giá trị đã khác. Ngược lại, khác byte không chứng minh người dùng đã sửa nội dung — có thể chỉ là cách app serialize/đánh dấu trạng thái.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không gọi “Đổi thuộc tính” là thuật ngữ pháp y chuẩn.</b> Đây là nhãn do phần mềm đặt để mô tả phần còn lại sau khi loại trừ; báo cáo phải giải thích định nghĩa.</li>
+    <li><b>Không suy ra hành vi người dùng từ một nhãn.</b> “Đổi thuộc tính” không chứng minh ai đã sửa, khi nào, hay có chủ đích; nó chỉ nói phiên bản cũ khác phiên bản hiện hành ở cột phụ.</li>
+    <li><b>Không nhận diện cột chỉ bằng tên mà không kiểm chứng.</b> Schema Zalo không công khai; <code>Status</code> có thể là trạng thái gửi hoặc trường khác. Ghi rõ giả định.</li>
+    <li><b>Không bỏ qua thứ tự phiên bản.</b> Bản ghi phục hồi là “một phiên bản không còn hiện hành”, không chắc chắn là bản trước theo thời gian nếu có nhiều phiên bản; cần đối chiếu rowid/WAL.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.6</span> Tích hợp phục hồi vào parser và giao diện</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Phục hồi không nên là một công cụ tách rời; nó phải chảy vào cùng mô hình dữ liệu với tin nhắn hiện hành, nhưng <b>không được trộn lẫn</b>. Mỗi bản ghi cần ba trường: <code class='inline'>status</code> (nhãn), <code class='inline'>origin</code> (nguồn: WAL trang nào, journal, freeblock...), <code class='inline'>note</code> (giải thích). Nhờ vậy người dùng có thể lọc, đối chiếu và xuất kèm nguồn.</p>
+  <p>Phục hồi cũng phải <b>tùy chọn</b>: nó chậm hơn và có thể tạo nhiều dòng. Mặc định tắt; người dùng bật khi cần. Khi bật, parser phải giữ bảng hiện hành để đối chiếu, điều này tốn RAM — cần cân nhắc với ảnh lớn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>read_chatcontent_db()</code> nhận <code class='inline'>recover</code>. Nếu bật, nó dùng <code class='inline'>load_table()</code> giữ toàn bộ bảng, gọi <code class='inline'>recovered_messages()</code>, rồi mới chuyển các dòng hiện hành thành <code class='inline'>Message</code>. Thứ tự này quan trọng: chuyển đổi có thể giải phóng bảng thô, nên phải phục hồi xong trước.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/platforms/common.py</b> · luồng phục hồi một DB hội thoại</div>
+<pre>if recover:
+    table = load_table(db, 'ChatContent', CHATCONTENT_COLUMNS)
+    out = []
+else:
+    out, table = read_table_messages(db, 'ChatContent', CHATCONTENT_COLUMNS, make)
+
+if recover:
+    recovered = recovered_messages(path, table, 'TimeStamp', reporter, make,
+                                   'MsgContent', CHATCONTENT_LABELS)
+    out.extend(convert_rows(table.live_rows, table.pick, make))
+    out.extend(recovered)</pre>
+  </figure>
+  <p>Mỗi <code>RecoveredRow</code> được <code class='inline'>describe()</code> chuyển thành <code class='inline'>(status, note)</code>, rồi <code class='inline'>make()</code> tạo <code class='inline'>Message</code> với <code class='inline'>origin</code>. <code>CaseWriter</code> ghi các trường này vào cột <code class='inline'>status</code>, <code class='inline'>origin</code>, <code class='inline'>note</code>. UI có bộ lọc “Tất cả tin phục hồi” và từng nhãn; tab chi tiết hiển thị nguồn.</p>
+  <p>Với danh bạ, <code>recover_contacts()</code> chỉ nhận bản ghi có UID hợp lệ và số điện thoại trông hợp lý; file &gt; 512 MB bị bỏ qua để tránh treo. Đây là ví dụ về <b>kiểm tra hợp lý theo miền dữ liệu</b>: số điện thoại phải bắt đầu bằng 0/+84 và có 9–15 chữ số, nhờ đó giảm rác từ vùng chưa cấp phát.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không trộn bản phục hồi vào bản hiện hành mà không đánh dấu.</b> Người đọc phải phân biệt được đâu là dữ liệu đang sống, đâu là phiên bản cũ.</li>
+    <li><b>Không bật phục hồi mặc định cho mọi ảnh.</b> Nó làm chậm và tăng RAM; chỉ bật khi có yêu cầu hoặc có nghi ngờ.</li>
+    <li><b>Không để một DB lỗi làm hỏng cả vụ việc.</b> Bọc từng DB, ghi log, tiếp tục DB khác; cuối cùng báo số DB lỗi.</li>
+    <li><b>Không quên giới hạn hiển thị.</b> Phục hồi có thể tạo hàng nghìn dòng; UI vẫn phải phân trang/lọc, không chèn tất cả.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.7</span> Giới hạn, dương tính giả và chống phục hồi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Phục hồi dữ liệu là <b>xác suất</b>, không phải phép màu. Khả năng thành công giảm khi: app bật <code class='inline'>secure_delete</code>; DB bị <code class='inline'>VACUUM</code>; WAL bị checkpoint/truncate; thiết bị TRIM; file bị ghi đè; DB mã hóa; hoặc chỉ copy mỗi file chính. Ngược lại, khả năng tăng khi: có WAL/journal, DB còn freeblock, ổ đĩa ít ghi đè, và bản sao được thu giữ đúng cách.</p>
+  <p><b>Dương tính giả</b> là bản ghi được báo “phục hồi” nhưng thực ra là rác hoặc dữ liệu của bảng khác. Nguyên nhân: vùng chưa cấp phát không có schema; byte ngẫu nhiên vô tình giống header; rowid bị tái sử dụng; bản ghi từ phiên bản app khác. Giảm bằng kiểm tra nhiều lớp: số cột, kiểu serial, khoảng thời gian, khóa, quan hệ với bảng khác, và đối chiếu thủ công.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Mỗi kết quả có <code class='inline'>origin</code> cụ thể (“WAL khung #12, trang 345 (đã commit), bản ghi”), không chỉ “đã phục hồi”. <code class='inline'>RecoveryStats</code> đếm số trang, frame, journal, freelist, deleted, modified và ghi chú lý do bỏ qua (page size khác, checksum lỗi). Những thông tin này cần đưa vào báo cáo, không chỉ giữ trong log.</p>
+  <table>
+    <thead><tr><th>Dấu hiệu</th><th>Có thể nghĩa là</th><th>Cách xử lý</th></tr></thead>
+    <tbody>
+      <tr><td>Freelist toàn số 0</td><td><code>secure_delete</code> hoặc đã bị ghi đè</td><td>Báo “không còn dữ liệu”, không kết luận không có tin</td></tr>
+      <tr><td>WAL rỗng, không có <code>-wal</code></td><td>Đã checkpoint/truncate hoặc app đóng sạch</td><td>Vẫn quét DB gốc; nêu giới hạn</td></tr>
+      <tr><td>Timestamp ngoài 2008–2100</td><td>Rác hoặc bảng khác</td><td>Loại; không hiển thị như tin thật</td></tr>
+      <tr><td>Rowid trùng nhưng nội dung lạ</td><td>Tái sử dụng rowid</td><td>Đối chiếu nội dung/khóa; ghi chú</td></tr>
+      <tr><td>Nhiều bản ghi giống nhau</td><td>WAL + DB + journal</td><td>Khử theo hash; giữ nguồn tốt nhất</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không khẳng định “đã xóa vĩnh viễn” chỉ vì không tìm thấy.</b> Không tìm thấy ≠ không tồn tại; nêu rõ phạm vi và giới hạn.</li>
+    <li><b>Không bỏ qua kiểm tra thủ công với kết quả quan trọng.</b> Mở DB gốc bằng công cụ khác, đối chiếu rowid/nội dung, kiểm tra timestamp.</li>
+    <li><b>Không làm việc trên bản gốc.</b> Luôn hash, sao lưu, thao tác trên bản sao; ghi chuỗi bảo toàn.</li>
+    <li><b>Không giấu dương tính giả.</b> Ghi rõ độ tin cậy/nguồn; người đọc cần biết kết quả nào là chắc chắn, kết quả nào là suy luận.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.8</span> Thực hành: tự tạo DB, xóa và phục hồi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Cách tốt nhất để hiểu phục hồi là tự tay tạo một DB nhỏ, xóa một dòng, rồi chạy thuật toán. Bài tập này dùng SQLite thật, không mock. Mục tiêu: thấy bản ghi vẫn còn sau <code class='inline'>DELETE</code>; thấy nó biến mất sau <code class='inline'>VACUUM</code>; và hiểu vì sao thứ tự thao tác quyết định kết quả.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Tạo file <code>demo_recover.py</code> trong thư mục làm việc. Đoạn code dưới tạo bảng giống <code class='inline'>ChatContent</code> rút gọn, chèn ba tin, xóa một tin, đóng DB, rồi gọi <code class='inline'>recover_deleted()</code>. Chạy từ thư mục gốc dự án để import được package.</p>
+  <figure class='code'>
+    <div class='cap'><b>demo_recover.py</b> · bài thực hành tối thiểu</div>
+<pre>import sqlite3
+from pathlib import Path
+from zalo_analyzer.core.recovery.recover import recover_deleted
+from zalo_analyzer.core.reporter import NULL_REPORTER
+
+db = Path('demo.sqlite')
+db.unlink(missing_ok=True)
+con = sqlite3.connect(db)
+con.execute('PRAGMA secure_delete=OFF')
+con.execute('CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)')
+rows = [(1, 1700000000000, 'tin một', '', None),
+        (1, 1700000060000, 'tin hai', '', None),
+        (2, 1700000120000, 'tin ba', '', None)]
+con.executemany('INSERT INTO ChatContent VALUES (?,?,?,?,?)', rows)
+con.commit()
+con.execute('DELETE FROM ChatContent WHERE MsgContent = ?', ('tin hai',))
+con.commit()
+info = con.execute('PRAGMA table_info(ChatContent)').fetchall()
+live = con.execute('SELECT rowid, * FROM ChatContent ORDER BY rowid').fetchall()
+con.close()
+
+found, stats = recover_deleted(db, info, 'TimeStamp', live, NULL_REPORTER)
+for r in found:
+    print(r.kind, r.rowid, r.values[2], '|', r.origin)
+print('deleted =', stats.deleted, 'modified =', stats.modified)</pre>
+  </figure>
+  <p>Kết quả mong đợi: một dòng <code class='inline'>deleted</code> với nội dung “tin hai”, nguồn là freeblock hoặc trang DB. Sau đó thêm <code class='inline'>con.execute('VACUUM')</code> trước khi đóng và chạy lại: nhiều khả năng dòng đó biến mất, vì VACUUM đã xây lại file. Đây là minh chứng trực tiếp cho giới hạn ở mục 5.7.</p>
+  <div class='note warn'><b>Chỉ làm trên DB tự tạo.</b> Không bao giờ chạy thử nghiệm xóa/VACUUM trên chứng cứ thật. Nếu muốn thử với ảnh Zalo, hãy copy ra thư mục tạm, hash trước/sau và ghi lại mọi thao tác.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không quên <code>commit()</code> trước khi đóng.</b> Nếu không, dữ liệu có thể chỉ nằm trong transaction và bài tập không kiểm chứng được điều gì.</li>
+    <li><b>Không mở lại DB bằng chế độ đọc-ghi sau khi xóa.</b> Việc mở/đóng có thể checkpoint; hãy lấy <code>live</code> và đóng ngay, rồi mới phục hồi.</li>
+    <li><b>Không dùng <code>SELECT *</code> nếu schema thay đổi.</b> Bài tập dùng đúng thứ tự cột; với DB thật, luôn lấy <code>PRAGMA table_info</code>.</li>
+    <li><b>Không kết luận từ một lần chạy.</b> Thử nhiều page size, có/không WAL, có/không VACUUM để thấy độ nhạy của thuật toán.</li>
+  </ul>
+</div>
+
+<div class='note ok'>
+  <b>Tóm tắt chương 5 — năm điều giữ lại</b>
+  <ul>
+    <li><b>DELETE không xóa byte.</b> Nó giải phóng cell/trang; dữ liệu chỉ mất khi bị ghi đè, VACUUM hoặc secure_delete.</li>
+    <li><b>WAL và journal là nguồn quý nhất.</b> Chúng chứa bản trang nguyên vẹn; phải thu giữ cùng DB và không checkpoint trước khi phục hồi.</li>
+    <li><b>Phục hồi là đối chiếu, không chỉ quét.</b> So rowid và toàn bộ cột để phân biệt xóa, sửa, đổi trạng thái, đổi thuộc tính.</li>
+    <li><b>Nhãn phải trung thực.</b> “Đổi thuộc tính” không phải thuật ngữ pháp y chuẩn và không chứng minh hành vi người dùng.</li>
+    <li><b>Không tìm thấy không có nghĩa không tồn tại.</b> Nêu rõ nguồn, giới hạn và độ tin cậy trong báo cáo.</li>
+  </ul>
+</div>
+
+<table>
+  <thead><tr><th>Nguồn bằng chứng</th><th>Dùng để chứng minh</th><th>Không nên suy ra</th></tr></thead>
+  <tbody>
+    <tr><td>Trang DB đang sống</td><td>Dòng còn hiện hành, đọc được bằng SQLite.</td><td>Dòng chưa từng bị sửa hoặc chưa từng có phiên bản khác.</td></tr>
+    <tr><td>Freeblock / vùng chưa cấp phát</td><td>Có byte của một bản ghi từng tồn tại trong trang.</td><td>Bản ghi còn nguyên vẹn, đúng thời điểm hoặc do ai tạo.</td></tr>
+    <tr><td>WAL / rollback journal</td><td>Một phiên bản trang trước hoặc sau giao dịch.</td><td>Phiên bản đó là bản cuối cùng người dùng nhìn thấy.</td></tr>
+    <tr><td>Bản ghi phục hồi khớp rowid</td><td>Một phiên bản khác của cùng dòng, khác ở cột cụ thể.</td><td>Người dùng đã sửa nội dung hay cố ý che giấu.</td></tr>
+  </tbody>
+</table>

@@ -1,0 +1,234 @@
+<section class='chapter-opener' data-title='Chương 2 · Python nền tảng qua mã nguồn'>
+  <div class='ghost'>02</div>
+  <div class='kicker'>Chương 02 · Nền tảng Python</div>
+  <h1>Học Python bằng cách đọc một dự án thật.</h1>
+  <p class='lede'>Chương này không dạy lại toàn bộ Python. Nó chọn những phần kiến thức xuất hiện dày đặc trong Zalo Analyzer: dataclass, pathlib, sqlite3, Tkinter, ngoại lệ và kiểm thử. Mỗi khái niệm gắn với một tệp cụ thể để bạn thấy nó được dùng ra sao.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Thiết kế dataclass tiết kiệm bộ nhớ cho hàng triệu bản ghi.</li>
+      <li>Dùng <code>pathlib</code> thay cho cộng chuỗi đường dẫn.</li>
+      <li>Viết truy vấn SQLite tham số hóa, an toàn và có chỉ mục.</li>
+      <li>Hiểu vòng lặp sự kiện Tk và vì sao không dùng <code>sleep</code> trong handler.</li>
+      <li>Đọc traceback, phân loại ngoại lệ và ghi log đúng chỗ.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>Python 3.11 · Tkinter · SQLite</div>
+</section>
+
+<h2><span class='num'>2.1</span> Dataclass và mô hình dữ liệu</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Dataclass</b> là cách viết lớp chủ yếu để chứa dữ liệu. Python tự sinh <code class='inline'>__init__</code>, <code class='inline'>__repr__</code> và <code class='inline'>__eq__</code> từ các trường. So với viết tay, dataclass giảm lỗi đánh máy và làm mô hình dễ đọc. Với dữ liệu lớn, <code class='inline'>slots=True</code> bỏ <code class='inline'>__dict__</code> của từng đối tượng, tiết kiệm đáng kể RAM; đổi lại không thể thêm thuộc tính tùy ý.</p>
+  <p>Hai lựa chọn quan trọng: <b>frozen</b> (bất biến) cho giá trị không được sửa, và <b>default_factory</b> cho danh sách/từ điển mặc định. Không dùng <code class='inline'>[]</code> làm giá trị mặc định vì mọi đối tượng sẽ chia sẻ cùng một list — một lỗi kinh điển của người mới.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>Message</code> là đơn vị dữ liệu trung tâm. Nó dùng <code class='inline'>slots</code> vì một vụ việc có thể có hàng trăm nghìn đến hàng triệu tin; mỗi đối tượng tiết kiệm vài chục byte là đáng kể. <code class='inline'>Account</code> dùng <code class='inline'>frozen=True</code> vì thông tin tài khoản không đổi trong một lần phân tích.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/models.py</b> · mô hình rút gọn</div>
+<pre>@dataclass(frozen=True)
+class Account:
+    id: str
+    name: str = ''
+    platform: str = 'android'
+
+@dataclass(slots=True)
+class Message:
+    sender_id: str
+    conversation_id: str
+    timestamp_ms: int                 # UTC, mili-giây
+    content: str = ''
+    receiver_id: str = ''
+    local_path: str = ''
+    binnet: str = ''
+    source_file: str = ''
+    status: str = ''                  # nhãn phục hồi, rỗng nếu là bản hiện hành
+    origin: str = ''                  # DB / WAL / journal / carve
+    note: str = ''
+    extra: dict = field(default_factory=dict)</pre>
+  </figure>
+  <p><code class='inline'>ParseResult</code> gom kết quả một lần phân tích: danh sách tài khoản, liên hệ, tin nhắn, cuộc gọi, tệp đính kèm và số đếm. Nó không phải bản ghi DB; nó là vật chuyển tiếp giữa parser và <code class='inline'>CaseWriter</code>.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không lạm dụng dataclass cho mọi thứ.</b> Hàm thuần, cấu hình nhỏ hoặc dict đơn giản có thể phù hợp hơn; dataclass chỉ đáng khi có nhiều trường và cần so sánh/repr.</li>
+    <li><b>Không dùng <code class='inline'>slots</code> nếu cần gắn thuộc tính động</b> như <code class='inline'>msg._thumb = ...</code>. Hãy thêm trường tường minh hoặc dùng dict riêng.</li>
+    <li><b>Không đặt giá trị mặc định mutable.</b> Dùng <code class='inline'>field(default_factory=list)</code>; nếu không, mọi <code class='inline'>Message</code> sẽ chia sẻ một list.</li>
+    <li><b>Không đưa ORM vào mô hình.</b> <code class='inline'>Message</code> phải nhẹ và không phụ thuộc SQLite/Tk; nhờ vậy test và parser độc lập.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.2</span> Pathlib và quản lý đường dẫn</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><code class='inline'>pathlib.Path</code> biểu diễn đường dẫn bằng đối tượng thay vì chuỗi. Nó tự xử lý dấu phân cách Windows/Linux, cung cấp <code class='inline'>.name</code>, <code class='inline'>.stem</code>, <code class='inline'>.suffix</code>, <code class='inline'>.parent</code>, <code class='inline'>.with_name()</code>, <code class='inline'>.rglob()</code>. Cách này tránh lỗi nối chuỗi kiểu <code class='inline'>folder + "\\" + file</code> và làm code dễ đọc hơn.</p>
+  <p>Khi đóng gói PyInstaller, đường dẫn tương đối theo thư mục làm việc có thể sai. Vì vậy dự án tính <code class='inline'>PROJECT_ROOT</code> một lần, dựa trên <code class='inline'>sys.frozen</code> và <code class='inline'>sys.executable</code>, rồi suy ra <code class='inline'>CONFIG_DIR</code>, <code class='inline'>THEME_DIR</code>, <code class='inline'>REPORT_TEMPLATE</code>.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>_case_path()</code> làm sạch tên file ảnh bằng regex rồi ghép thời gian tạo case. <code class='inline'>SQLiteSource</code> dùng <code class='inline'>with_name()</code> để tìm sidecar <code class='inline'>-wal</code>, <code class='inline'>-shm</code>, <code class='inline'>-journal</code>. Đây là các thao tác mà cộng chuỗi rất dễ sai.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · tạo tên case an toàn</div>
+<pre>def _case_path(source: Path, case_dir: Path) -&gt; Path:
+    stem = re.sub(r'[^\w.-]+', '_', source.stem or source.name or 'case')
+    return case_dir / f'{stem}_{datetime.now():%Y%m%d_%H%M%S}.zalocase.sqlite'</pre>
+  </figure>
+  <p>Với thư mục giải nén, dự án ghi một marker <code class='inline'>.zalo_extracted</code>. Khi mở lại case, controller kiểm tra marker trước khi cho phép xóa thư mục tạm; điều này tránh xóa nhầm thư mục người dùng chọn.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code class='inline'>os.path.join</code> rồi cộng chuỗi.</b> Dùng <code class='inline'>Path</code> xuyên suốt; chỉ chuyển sang <code class='inline'>str()</code> ở biên (subprocess, URI, hiển thị).</li>
+    <li><b>Không tin <code class='inline'>Path.cwd()</code>.</b> Người dùng có thể chạy app từ shortcut; hãy neo vào <code class='inline'>PROJECT_ROOT</code> hoặc thư mục dữ liệu người dùng.</li>
+    <li><b>Không nối tên file từ dữ liệu người dùng mà không làm sạch.</b> Ký tự <code class='inline'>/</code>, <code class='inline'>:</code>, <code class='inline'>..</code> có thể gây path traversal hoặc lỗi Windows.</li>
+    <li><b>Không quên kiểm tra <code class='inline'>is_file()</code>/<code class='inline'>is_dir()</code> trước khi mở.</b> Thông báo lỗi rõ ràng tốt hơn traceback thô.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.3</span> SQLite, tham số hóa và giao dịch</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>SQLite là CSDL nhúng, không cần server, phù hợp với ứng dụng desktop và file case. Các khái niệm cần nắm: <b>connection</b> (kết nối), <b>cursor</b> (con trỏ), <b>transaction</b> (giao dịch), <b>row_factory</b> (ánh xạ hàng thành dict/Row), và <b>chỉ mục</b> (index). Với dữ liệu chứng cứ, connection phải mở chỉ đọc; với case DB, connection ghi phải có transaction rõ ràng.</p>
+  <p><b>Tham số hóa</b> là bắt buộc: dùng <code class='inline'>?</code> và truyền tuple, không ghép chuỗi SQL. Nó chống SQL injection và giúp SQLite tái sử dụng prepared statement. Với tìm kiếm văn bản, dự án lưu thêm cột shadow chữ thường và dùng <code class='inline'>LIKE</code> có escape, thay vì quét toàn bảng trong Python.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>CaseStore</code> là lớp duy nhất mở case DB. <code class='inline'>Query</code> giữ điều kiện lọc; <code class='inline'>_where()</code> dựng mệnh đề và tham số; <code class='inline'>page()</code> thêm <code class='inline'>ORDER BY</code>, <code class='inline'>LIMIT</code>, <code class='inline'>OFFSET</code>. Nhờ tách điều kiện khỏi SQL, cùng một bộ lọc dùng được cho đếm, phân trang và xuất.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · truy vấn có tham số</div>
+<pre>def page(self, q: Query, offset: int, limit: int, tz: float):
+    where, params = self._where(q)
+    sql = (f'SELECT {self._columns} FROM messages {where} '
+           'ORDER BY timestamp_ms DESC, id DESC LIMIT ? OFFSET ?')
+    with self._lock:
+        rows = self._conn.execute(sql, (*params, limit, offset)).fetchall()
+    return [(r['id'], self._format_row(r, tz)) for r in rows]</pre>
+  </figure>
+  <p><code class='inline'>CaseWriter</code> dùng bảng tạm <code class='inline'>_stage</code> để gom tin nhắn, rồi <code class='inline'>INSERT ... SELECT ... ORDER BY</code> vào bảng chính. Cách này vừa sắp xếp được dữ liệu lớn, vừa tránh giữ toàn bộ trong RAM. Các thiết lập <code class='inline'>journal_mode=OFF</code>, <code class='inline'>synchronous=OFF</code> chỉ dùng cho case DB tạm, không dùng cho chứng cứ.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không ghép chuỗi SQL từ ô tìm kiếm.</b> Dùng <code class='inline'>?</code>; nếu cần <code class='inline'>LIKE</code>, escape <code class='inline'>%</code> và <code class='inline'>_</code> rồi thêm <code class='inline'>ESCAPE '\'</code>.</li>
+    <li><b>Không mở connection mới cho từng dòng.</b> Mở một connection cho một tác vụ, dùng <code class='inline'>executemany</code> hoặc transaction; đóng trong <code class='inline'>finally</code>.</li>
+    <li><b>Không quên <code class='inline'>ORDER BY</code> khi phân trang.</b> SQLite không đảm bảo thứ tự nếu không sắp xếp; kết quả có thể trùng/thiếu giữa các trang.</li>
+    <li><b>Không dùng <code class='inline'>SELECT *</code> cho bảng lớn.</b> Chỉ chọn cột cần, tránh đọc <code class='inline'>binnet_raw</code> nếu giao diện không hiển thị.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.4</span> Tkinter, vòng lặp sự kiện và widget</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Tkinter chạy theo <b>vòng lặp sự kiện</b> (<code class='inline'>mainloop()</code>): mọi thao tác chuột/phím được xếp hàng và xử lý lần lượt trên một luồng. Nếu một handler chạy lâu, vòng lặp bị chặn và cửa sổ “Not Responding”. Vì vậy nguyên tắc là: handler chỉ làm việc nhẹ, cập nhật widget, rồi trả về; việc nặng đẩy sang tiến trình/thread và dùng <code class='inline'>after()</code> để kiểm tra kết quả.</p>
+  <p><code class='inline'>ttk</code> là bộ widget themed; <code class='inline'>Treeview</code> hiển thị bảng, <code class='inline'>Notebook</code> tạo tab, <code class='inline'>Style</code> tùy biến màu. Không phải widget nào cũng hỗ trợ bo góc/đổ bóng; muốn giao diện đẹp, thường phải kết hợp Canvas, frame lồng nhau và ảnh nền.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>main.py</code> tạo <code class='inline'>App(tk.Tk)</code>, nạp theme, hiện <code class='inline'>LoginView</code> hoặc <code class='inline'>MainView</code>. Controller có hàm <code class='inline'>pump()</code> được gọi định kỳ bằng <code class='inline'>after(80, ...)</code>; mỗi lần chỉ xử lý tối đa 12 ms sự kiện, nhờ vậy giao diện vẫn phản hồi dù log về rất nhiều.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/app/controller.py</b> · ngân sách thời gian mỗi nhịp</div>
+<pre>def pump(self) -&gt; None:
+    ...
+    deadline = time.monotonic() + PUMP_BUDGET_S   # 0.012 giây
+    while time.monotonic() &lt; deadline:
+        try:
+            event = self.events.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            event()
+        except Exception as exc:
+            self.audit.add('ui_error', {'error': str(exc)})</pre>
+  </figure>
+  <p><code class='inline'>ResultTable</code> chỉ dựng số dòng của một trang (mặc định 100–200), không nạp cả bảng. Thanh cuộn gần cuối sẽ yêu cầu trang kế tiếp. Với ảnh thu nhỏ, chỉ những dòng đang hiển thị mới được xếp hàng; yêu cầu mới thay thế yêu cầu cũ.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không gọi <code class='inline'>time.sleep()</code> trong handler Tk.</b> Dùng <code class='inline'>after()</code>, <code class='inline'>queue</code>, hoặc tiến trình nền; <code class='inline'>sleep</code> làm đứng toàn bộ UI.</li>
+    <li><b>Không cập nhật widget từ thread khác.</b> Tk không thread-safe; thread chỉ đẩy sự kiện vào queue, luồng UI gọi <code class='inline'>after</code> để vẽ.</li>
+    <li><b>Không tạo quá nhiều widget cho dữ liệu lớn.</b> <code class='inline'>Treeview</code> 100.000 dòng sẽ chậm; phân trang hoặc ảo hóa danh sách.</li>
+    <li><b>Không chặn <code class='inline'>mainloop</code> bằng hộp thoại trong lúc tác vụ chạy.</b> Dùng trạng thái chờ, cho phép hủy, và chỉ hiện lỗi khi tác vụ kết thúc.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.5</span> Ngoại lệ, Reporter và nhật ký</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Ngoại lệ (exception) là cách Python báo “không thể tiếp tục bình thường”. Người mới thường bắt <code class='inline'>Exception</code> quá sớm rồi <code class='inline'>pass</code>, làm mất nguyên nhân gốc. Cách đúng: bắt ở biên (UI, job, I/O), ghi log kèm <b>loại lỗi</b> và <b>ngữ cảnh</b>, rồi hoặc xử lý được, hoặc ném lại bằng <code class='inline'>raise ... from exc</code>. Không dùng ngoại lệ cho luồng điều khiển bình thường.</p>
+  <p><b>Log</b> khác <b>print</b>: log có mức độ, thời gian, nguồn và có thể ghi ra file. Trong ứng dụng giám định, log còn là một phần của audit: ai mở gì, lúc nào, kết quả ra sao. Vì vậy thông điệp log phải trung tính, không chứa nội dung nhạy cảm nếu không cần.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>Reporter</code> là giao diện nhỏ gồm <code class='inline'>log()</code>, <code class='inline'>progress()</code>, <code class='inline'>status()</code>, <code class='inline'>stage()</code>. Parser không biết Tk; nó chỉ gọi reporter. Trong tiến trình nền, reporter đóng gói thông điệp thành tuple và đẩy qua <code class='inline'>multiprocessing.Queue</code>; cha đọc và chuyển thành callback UI.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/tasks.py</b> · lỗi trong tiến trình con</div>
+<pre>try:
+    fn = getattr(importlib.import_module(module), func)
+    q.put(('done', fn(Reporter(log=log, progress=progress, status=status), params)))
+except BaseException:
+    q.put(('error', traceback.format_exc()))</pre>
+  </figure>
+  <p><code class='inline'>BaseException</code> được dùng có chủ đích ở đây: ngay cả <code class='inline'>KeyboardInterrupt</code> hay <code class='inline'>SystemExit</code> cũng phải gửi tín hiệu kết thúc về cha, nếu không UI sẽ chờ mãi. Ở nơi khác, không nên bắt <code class='inline'>BaseException</code>; hãy bắt <code class='inline'>Exception</code> cụ thể.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không <code class='inline'>except: pass</code>.</b> Nếu buộc phải bỏ qua, ghi log lý do; nếu không, lỗi sẽ biến mất và dữ liệu sai âm thầm.</li>
+    <li><b>Không ném chuỗi thay vì exception.</b> <code class='inline'>raise ValueError('...')</code> giữ được traceback; <code class='inline'>raise '...'</code> là lỗi kiểu.</li>
+    <li><b>Không log toàn bộ nội dung tin nhắn.</b> Log chỉ nên ghi số lượng, mã lỗi, đường dẫn; nội dung nhạy cảm thuộc case DB, không thuộc file log.</li>
+    <li><b>Không để lỗi trong callback làm chết <code class='inline'>pump</code>.</b> Bọc từng callback và ghi audit; một widget lỗi không được kéo sập ứng dụng.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.6</span> Hàm thuần, type hint và kiểm thử</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Hàm thuần</b> (pure function) chỉ phụ thuộc tham số và không sửa trạng thái ngoài. Nó dễ test, dễ tái sử dụng và ít lỗi. Trong dự án, các hàm đổi thời gian, phân loại trạng thái, tách tên miền, định dạng số đều nên thuần. Phần I/O (đọc file, ghi DB) được đẩy ra biên.</p>
+  <p><b>Type hint</b> không bắt buộc runtime nhưng giúp IDE và người đọc hiểu hợp đồng. Với Python 3.11, dùng <code class='inline'>str | None</code>, <code class='inline'>list[Message]</code>, <code class='inline'>dict[str, int]</code>. <code class='inline'>from __future__ import annotations</code> giúp trì hoãn đánh giá, tránh import vòng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>timeutil.py</code> có các hàm thuần để chuẩn hóa thời gian; <code class='inline'>recovery/labels.py</code> có hàm phân loại; <code class='inline'>tests/</code> gọi trực tiếp các hàm này mà không cần DB hay UI. Ngược lại, <code class='inline'>CaseStore</code> là I/O nên được test bằng SQLite thật trong thư mục tạm.</p>
+  <figure class='code'>
+    <div class='cap'><b>tests/test_ui_pure.py</b> · test logic không cần mở cửa sổ</div>
+<pre>class TimeFormatTests(unittest.TestCase):
+    def test_epoch_zero_is_not_1970(self):
+        # Zalo trả 0 cho 'không có thời gian', không phải 01/01/1970
+        self.assertEqual(format_ms(0, 7), '—')
+
+    def test_round_trip_timezone(self):
+        ms = 1_700_000_000_000
+        self.assertEqual(parse_display_ms(format_ms(ms, 7), 7), ms)</pre>
+  </figure>
+  <p>Quy ước test: tên test mô tả hành vi, không mô tả hàm; mỗi test chỉ kiểm tra một ý; dùng dữ liệu nhỏ, tất định; không phụ thuộc thời gian hiện tại. Với test phục hồi, dùng SQLite thật thay vì mock vì định dạng trang là trọng tâm.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không test qua giao diện</b> nếu có thể test hàm thuần. Mở Tk trong CI dễ lỗi và chậm; tách logic ra khỏi widget.</li>
+    <li><b>Không dùng <code class='inline'>assert</code> trong code sản phẩm</b> để kiểm tra dữ liệu người dùng. <code class='inline'>assert</code> có thể bị tắt bằng <code class='inline'>-O</code>; hãy ném <code class='inline'>ValueError</code>.</li>
+    <li><b>Không mock SQLite khi test phục hồi.</b> Mock sẽ bỏ qua đúng phần dễ sai: header trang, serial type, WAL checksum.</li>
+    <li><b>Không đặt type hint phức tạp mà không chạy mypy/pyright.</b> Hint sai còn tệ hơn không có; ít nhất hãy chạy test và kiểm tra thủ công.</li>
+  </ul>
+</div>

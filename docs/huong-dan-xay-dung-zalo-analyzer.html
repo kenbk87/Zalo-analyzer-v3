@@ -1,0 +1,2437 @@
+<!doctype html>
+<html lang='vi'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>Hướng dẫn xây dựng Zalo Analyzer 3.0</title>
+<style>
+@page { size: A4; margin: 0; }
+
+:root{
+  --navy:#132a3a;
+  --navy2:#1b3b50;
+  --teal:#1f6f78;
+  --teal-soft:#e8f3f4;
+  --green:#2e6b4f;
+  --green-soft:#edf6f1;
+  --amber:#a86400;
+  --amber-soft:#fdf4e4;
+  --red:#a33a32;
+  --ink:#1d2b35;
+  --muted:#5d6d79;
+  --line:#d7e0e6;
+  --paper:#ffffff;
+  --wash:#f4f7f8;
+  --code:#0f2230;
+}
+
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;background:#dfe5ea;color:var(--ink);
+  font-family:'Segoe UI','Arial',sans-serif;font-size:9.45pt;line-height:1.49;
+  -webkit-print-color-adjust:exact;print-color-adjust:exact;}
+
+.book{width:210mm;margin:0 auto;padding:10mm 0;}
+.page{width:210mm;height:297mm;background:var(--paper);position:relative;overflow:hidden;
+  page-break-after:always;break-after:page;display:flex;flex-direction:column;
+  padding:17mm 19mm 13mm;margin:0 auto 8mm;box-shadow:0 2mm 8mm rgba(19,42,58,.18);}
+.page:last-child{page-break-after:auto;break-after:auto;margin-bottom:0;}
+.page-head{height:8mm;flex:none;border-bottom:.55pt solid var(--line);display:flex;
+  align-items:flex-start;justify-content:space-between;font-size:7.2pt;letter-spacing:.08em;
+  text-transform:uppercase;color:#7a8b96;padding-top:.5mm;}
+.page-head .brand{font-weight:700;color:var(--navy);letter-spacing:.12em;}
+.page-head .running{max-width:112mm;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.page-body{flex:1;min-height:0;overflow:hidden;padding-top:4.5mm;position:relative;}
+.page-foot{height:7mm;flex:none;border-top:.55pt solid var(--line);display:flex;align-items:flex-end;
+  justify-content:space-between;font-size:7.2pt;color:#7a8b96;padding-bottom:.4mm;}
+.page-foot .folio{font-weight:700;color:var(--navy2);font-variant-numeric:tabular-nums;}
+.page-foot .foot-left{letter-spacing:.03em;}
+
+/* ---------- cover ---------- */
+.cover{padding:0;background:linear-gradient(145deg,#0b1c29 0%,#132a3a 48%,#1e4b56 100%);color:#fff;}
+.cover:before{content:'';position:absolute;inset:0;background:
+  radial-gradient(circle at 82% 16%, rgba(120,205,195,.19), transparent 31%),
+  radial-gradient(circle at 12% 88%, rgba(80,140,165,.18), transparent 36%);}
+.cover .cover-inner{position:relative;z-index:2;padding:23mm 22mm 19mm;height:100%;display:flex;flex-direction:column;}
+.cover .eyebrow{font-size:8pt;letter-spacing:.26em;text-transform:uppercase;color:#9fd4cf;font-weight:700;}
+.cover h1{font-size:35pt;line-height:1.04;margin:8mm 0 3mm;font-weight:800;letter-spacing:-.035em;}
+.cover h1 span{color:#9fd4cf;}
+.cover .subtitle{font-size:14.5pt;line-height:1.42;color:#d7e7ea;max-width:145mm;font-weight:300;margin:0 0 10mm;}
+.cover .rule{width:34mm;height:1.4mm;background:#79c3bb;margin:0 0 8mm;}
+.cover .meta{margin-top:auto;display:flex;justify-content:space-between;align-items:flex-end;border-top:1px solid rgba(255,255,255,.22);padding-top:6mm;}
+.cover .meta div{font-size:8.2pt;line-height:1.55;color:#c9dade;}
+.cover .meta b{display:block;color:#fff;font-size:9.6pt;letter-spacing:.03em;}
+.cover .badge{display:inline-block;border:1px solid rgba(159,212,207,.55);border-radius:20mm;padding:1.6mm 4.5mm;
+  font-size:7.4pt;letter-spacing:.14em;text-transform:uppercase;color:#bde3df;margin-bottom:7mm;}
+.cover .art{position:absolute;right:15mm;bottom:31mm;width:58mm;height:58mm;opacity:.8;}
+.cover .art .ring{position:absolute;inset:0;border:1px solid rgba(159,212,207,.28);border-radius:50%;}
+.cover .art .ring:nth-child(2){inset:7mm;border-color:rgba(159,212,207,.22);}
+.cover .art .ring:nth-child(3){inset:14mm;border-color:rgba(159,212,207,.18);}
+.cover .art .core{position:absolute;inset:21mm;border-radius:50%;background:rgba(121,195,187,.17);
+  border:1px solid rgba(159,212,207,.6);display:flex;align-items:center;justify-content:center;
+  font-size:6.5pt;letter-spacing:.14em;text-align:center;color:#d7f0ed;}
+.cover .footnote{position:absolute;left:22mm;bottom:11mm;font-size:7.2pt;color:#93b0b7;letter-spacing:.05em;}
+
+/* ---------- chapter opener ---------- */
+.chapter-opener{height:100%;display:flex;flex-direction:column;justify-content:center;position:relative;padding:6mm 2mm;}
+.chapter-opener .ghost{position:absolute;right:-2mm;top:-6mm;font-size:150pt;line-height:1;font-weight:800;
+  color:rgba(31,111,120,.075);letter-spacing:-.06em;}
+.chapter-opener .kicker{font-size:8pt;letter-spacing:.22em;text-transform:uppercase;color:var(--teal);font-weight:700;}
+.chapter-opener h1{font-size:30pt;line-height:1.1;margin:3mm 0 4mm;color:var(--navy);letter-spacing:-.035em;max-width:152mm;}
+.chapter-opener .lede{font-size:11pt;line-height:1.62;color:#455865;max-width:150mm;margin:0 0 9mm;}
+.chapter-opener .objectives{background:var(--wash);border-left:1.2mm solid var(--teal);padding:4mm 5mm;border-radius:0 2mm 2mm 0;max-width:150mm;}
+.chapter-opener .objectives b{display:block;font-size:7.6pt;letter-spacing:.13em;text-transform:uppercase;color:var(--teal);margin-bottom:2mm;}
+.chapter-opener .objectives ul{margin:0;padding-left:4.5mm;font-size:9pt;color:#344853;}
+.chapter-opener .objectives li{margin:.8mm 0;}
+.chapter-opener .chapter-tag{position:absolute;right:2mm;bottom:4mm;font-size:7.2pt;letter-spacing:.16em;text-transform:uppercase;color:#9aabb5;}
+
+/* ---------- headings ---------- */
+h2{font-size:15pt;line-height:1.22;color:var(--navy);margin:0 0 3.2mm;letter-spacing:-.018em;page-break-after:avoid;}
+h2 .num{color:var(--teal);font-weight:800;margin-right:2mm;}
+h3{font-size:10pt;line-height:1.3;color:var(--navy2);margin:4mm 0 1.6mm;page-break-after:avoid;}
+h4{font-size:9.4pt;color:var(--teal);margin:3mm 0 1mm;text-transform:uppercase;letter-spacing:.06em;}
+p{margin:0 0 2.4mm;}
+strong{color:#102330;}
+em{color:#3c5563;}
+ul,ol{margin:0 0 2.6mm;padding-left:5mm;}
+li{margin:.75mm 0;}
+a{color:var(--teal);text-decoration:none;}
+
+/* ---------- three-part blocks ---------- */
+.part{border-radius:2mm;padding:2.9mm 4mm 2.6mm;margin:0 0 2.9mm;border-left:1.4mm solid var(--teal);
+  background:var(--teal-soft);page-break-inside:avoid;}
+.part .cont-mark{font-size:7.2pt;font-weight:400;letter-spacing:.04em;text-transform:none;opacity:.72;}
+.part .label{display:flex;align-items:center;gap:2mm;font-size:7.2pt;font-weight:800;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--teal);margin-bottom:1.5mm;}
+.part .label .ico{display:inline-flex;align-items:center;justify-content:center;width:5.4mm;height:5.4mm;
+  border-radius:50%;background:var(--teal);color:#fff;font-size:6.4pt;letter-spacing:0;flex:none;}
+.part p:last-child,.part ul:last-child{margin-bottom:0;}
+.part.theory{border-left-color:#2f6f9e;background:#eef5fa;}
+.part.theory .label{color:#2f6f9e;}
+.part.theory .label .ico{background:#2f6f9e;}
+.part.actual{border-left-color:var(--green);background:var(--green-soft);}
+.part.actual .label{color:var(--green);}
+.part.actual .label .ico{background:var(--green);}
+.part.avoid{border-left-color:var(--amber);background:var(--amber-soft);}
+.part.avoid .label{color:var(--amber);}
+.part.avoid .label .ico{background:var(--amber);}
+
+/* ---------- code ---------- */
+figure.code{margin:2.6mm 0 3mm;page-break-inside:avoid;}
+figure.code .cap{font-size:7.2pt;color:#5f727d;margin:0 0 1.2mm;display:flex;gap:2mm;align-items:center;}
+figure.code .cap b{color:var(--navy2);font-weight:700;}
+pre{background:var(--code);color:#dbe9ef;border-radius:2mm;padding:3mm 3.4mm;margin:0;
+  font-family:'Consolas','Cascadia Mono',monospace;font-size:7.05pt;line-height:1.38;
+  white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #1d3a4c;}
+pre .cmt{color:#8ba8b3;}
+pre .kw{color:#8ed0ff;}
+pre .str{color:#b7e3a1;}
+code.inline{font-family:'Consolas','Cascadia Mono',monospace;font-size:8.3pt;background:#e9eff3;
+  color:#173b4b;border-radius:.8mm;padding:.2mm 1mm;}
+
+/* ---------- tables ---------- */
+table{width:100%;border-collapse:collapse;margin:1.8mm 0 2.4mm;font-size:8.2pt;line-height:1.38;page-break-inside:avoid;}
+thead th{background:var(--navy);color:#fff;text-align:left;padding:2mm 2.2mm;font-weight:600;font-size:7.8pt;}
+tbody td{border-bottom:.5pt solid #dbe5ea;padding:1.3mm 2.2mm;vertical-align:top;}
+tbody tr:nth-child(even) td{background:#f7fafb;}
+tbody tr:last-child td{border-bottom:.8pt solid #b9cbd4;}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;}
+
+/* ---------- callouts / facts ---------- */
+.note{background:#fff;border:.6pt solid #cfdde4;border-radius:2mm;padding:3mm 4mm;margin:2.5mm 0 3mm;font-size:8.8pt;}
+.note b{color:var(--navy);}
+.note.warn{border-left:1.2mm solid var(--red);background:#fdf6f5;}
+.note.ok{border-left:1.2mm solid var(--green);background:#f4faf6;}
+.kv{display:flex;gap:4mm;margin:2mm 0;}
+.kv .box{flex:1;border:.6pt solid var(--line);border-radius:2mm;padding:3mm;background:#fff;}
+.kv .box .n{font-size:17pt;font-weight:800;color:var(--teal);line-height:1;}
+.kv .box .t{font-size:7.4pt;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-top:1mm;}
+
+/* ---------- diagrams ---------- */
+.arch{display:flex;flex-direction:column;gap:1.4mm;margin:2.5mm 0 3.5mm;}
+.arch .layer{display:grid;grid-template-columns:25mm 1fr;gap:3mm;align-items:stretch;border:.6pt solid var(--line);
+  border-radius:2mm;overflow:hidden;background:#fff;}
+.arch .tag{background:var(--navy);color:#fff;padding:2.4mm 3mm;font-size:7.4pt;font-weight:700;letter-spacing:.08em;}
+.arch .body{padding:2.4mm 3mm;font-size:8.2pt;color:#344b58;}
+.arch .body b{color:var(--navy);}
+.flow{display:flex;align-items:stretch;gap:1.6mm;margin:2.5mm 0 3.5mm;}
+.flow .step{flex:1;border:.6pt solid #cddce4;border-top:1.2mm solid var(--teal);border-radius:1.6mm;padding:2.6mm;background:#fff;}
+.flow .step .n{font-size:6.8pt;letter-spacing:.1em;color:var(--teal);font-weight:800;}
+.flow .step b{display:block;font-size:8.4pt;color:var(--navy);margin:.8mm 0;}
+.flow .step span{font-size:7.2pt;color:#5a6d79;line-height:1.35;display:block;}
+.flow .arrow{align-self:center;color:#8aaab5;font-size:11pt;font-weight:700;}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:3mm;margin:2mm 0 3mm;}
+.split .cell{border:.6pt solid var(--line);border-radius:2mm;padding:3mm;background:#fff;}
+.split .cell b{display:block;color:var(--navy);margin-bottom:1mm;}
+.split .cell ul{margin:0;padding-left:4mm;font-size:8.4pt;}
+.caption{font-size:7.4pt;color:#71838e;margin:-1mm 0 3mm;text-align:center;font-style:italic;}
+
+/* ---------- front matter / TOC ---------- */
+.front .page-head .running{color:var(--teal);font-weight:700;}
+.lead{font-size:10.4pt;line-height:1.65;color:#334a57;}
+.small{font-size:8.4pt;color:#5e707b;}
+.legend{display:grid;grid-template-columns:1fr;gap:2.4mm;margin:4mm 0;}
+.legend .item{display:grid;grid-template-columns:8mm 1fr;gap:3mm;border:.6pt solid var(--line);border-radius:2mm;padding:3mm 3.4mm;background:#fff;}
+.legend .swatch{border-radius:1.2mm;height:100%;min-height:13mm;background:var(--teal);}
+.legend .swatch.t{background:#2f6f9e;}.legend .swatch.a{background:var(--green);}.legend .swatch.v{background:var(--amber);}
+.legend b{display:block;font-size:9pt;color:var(--navy);margin-bottom:.6mm;}
+.legend p{margin:0;font-size:8.4pt;}
+.toc h1{font-size:22pt;color:var(--navy);margin:0 0 2mm;}
+.toc .sub{color:var(--muted);font-size:9pt;margin-bottom:6mm;}
+.toc-row{display:flex;align-items:baseline;gap:2mm;font-size:8.7pt;margin:0 0 1.5mm;}
+.toc-row.lvl1{font-size:9.8pt;font-weight:700;color:var(--navy);margin-top:3.2mm;margin-bottom:1.7mm;}
+.toc-row.lvl2{padding-left:6mm;color:#405763;}
+.toc-row .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150mm;}
+.toc-row.lvl2 .t{max-width:144mm;}
+.toc-row .dots{flex:1;border-bottom:.6pt dotted #aebfc8;min-width:4mm;transform:translateY(-.7mm);}
+.toc-row .p{font-variant-numeric:tabular-nums;color:#5d7480;font-weight:600;}
+.toc-row.lvl1 .p{color:var(--teal);}
+
+/* ---------- print ---------- */
+@media print{
+  html,body{background:#fff;}
+  .book{width:auto;margin:0;padding:0;}
+  .page{margin:0;box-shadow:none;}
+}
+</style>
+</head>
+<body>
+<main class='book' id='book'>
+  <div id='source' style='display:none'>
+    <!-- ch1.html -->
+<section class='chapter-opener' data-title='Chương 1 · Nhập môn và bản đồ phần mềm'>
+  <div class='ghost'>01</div>
+  <div class='kicker'>Chương 01 · Nhập môn</div>
+  <h1>Một ứng dụng giám định Zalo được ráp từ những mảnh nào?</h1>
+  <p class='lede'>Trước khi viết dòng mã đầu tiên, ta cần biết phần mềm nhận gì, giữ gì, tính gì và trả gì. Chương này dựng tấm bản đồ tổng thể: bài toán, nguyên tắc chứng cứ, kiến trúc, công nghệ và cách đọc kho mã nguồn.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Mô tả đầu vào, đầu ra và phạm vi của Zalo Analyzer 3.0.</li>
+      <li>Giải thích vì sao dữ liệu gốc phải được đối xử như chứng cứ bất biến.</li>
+      <li>Vẽ lại kiến trúc năm lớp và pipeline Detect → Parse → Present.</li>
+      <li>Cài đặt, chạy và kiểm thử dự án trong môi trường ảo.</li>
+      <li>Định vị một chức năng trong cây thư mục chỉ từ tên tệp.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>Zalo Analyzer 3.0 · Hướng dẫn xây dựng</div>
+</section>
+
+<h2><span class='num'>1.1</span> Zalo Analyzer giải quyết bài toán gì?</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một ứng dụng Zalo lưu rất nhiều loại dữ liệu: tin nhắn văn bản, ảnh, video, tệp, danh bạ, nhóm, cuộc gọi, trạng thái gửi/đọc và các gói metadata kỹ thuật. Khi thiết bị được trích xuất bằng công cụ như Cellebrite hoặc Oxygen, ta thường nhận được một thư mục hoặc file nén chứa các CSDL SQLite và thư mục media. Dữ liệu thô này rất khó đọc trực tiếp: tên bảng thay đổi theo phiên bản, thời gian có thể là mili-giây, nội dung nằm trong cấu trúc nhị phân, và cùng một hội thoại có thể nằm trong nhiều tệp.</p>
+  <p>Bài toán của phần mềm là <b>chuẩn hóa</b> dữ liệu thô thành một mô hình thống nhất, lưu lại thành một “hồ sơ vụ việc” có thể tra cứu, lọc, xuất và bảo toàn. Phần mềm không phải công cụ phá khóa hay vượt qua bảo vệ thiết bị; nó giả định dữ liệu đã được trích xuất hợp pháp và tập trung vào việc đọc đúng, trình bày đúng, ghi nguồn đúng.</p>
+  <p>Đầu vào có ba dạng chính: một thư mục đã trích xuất, một file nén chứa ảnh trích xuất, hoặc một file kết quả <code class='inline'>.zalocase.sqlite</code> đã có. Đầu ra là một case DB gồm bảng tin nhắn, danh bạ, cuộc gọi, metadata và nhật ký; kèm khả năng xuất CSV/Excel/Word và mở lại nhanh mà không phân tích lại.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Luồng cao nhất nằm trong <code class='inline'>main.py</code>: khởi tạo cửa sổ Tk, nạp theme, hiện đăng nhập hoặc màn hình chính. Màn hình chính gọi <code class='inline'>AppController.analyze()</code>; controller đẩy việc nặng sang tiến trình nền chạy <code class='inline'>core/jobs.py:analyze_job()</code>. Hàm này dùng <code class='inline'>AnalysisService</code> để phát hiện nền tảng, đọc dữ liệu và ghi case DB.</p>
+  <p>Ba nhóm dữ liệu được chuẩn hóa vào ba bảng: <code class='inline'>messages</code>, <code class='inline'>contacts</code>, <code class='inline'>calls</code>. Bảng <code class='inline'>meta</code> giữ thông tin vụ việc, số đếm, tài khoản, danh sách cột hiển thị và audit. Giao diện chỉ đọc case DB qua <code class='inline'>CaseStore</code>, không giữ hàng triệu đối tượng Python trong RAM.</p>
+  <p>Pipeline được đặt tên trong <code class='inline'>README.md</code> là <b>Detect → Locate → Parse → Normalize → Present/Export</b>. “Detect” tìm dấu hiệu Zalo và nền tảng; “Locate” xác định thư mục gốc và các DB; “Parse” đọc từng bảng; “Normalize” đổi về <code class='inline'>Message</code>/<code class='inline'>ParseResult</code>; “Present/Export” ghi case DB và phục vụ giao diện.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Đừng hứa quá phạm vi.</b> Không được nói phần mềm “khôi phục mọi tin nhắn đã xóa” hay “bẻ khóa Zalo”. Nó chỉ đọc phần còn lại trong ảnh trích xuất và các trang SQLite chưa bị ghi đè.</li>
+    <li><b>Đừng trộn dữ liệu suy luận với dữ liệu gốc.</b> Bản ghi phục hồi phải có cột trạng thái, nguồn và ghi chú; không được thay thế bản hiện hành bằng bản cũ.</li>
+    <li><b>Đừng tối ưu quá sớm.</b> Với người mới, ưu tiên luồng đúng và có test; chỉ tách tiến trình, thêm chỉ mục hay batch khi đã đo được điểm nghẽn.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>1.2</span> Nguyên tắc bất biến của dữ liệu chứng cứ</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Trong giám định kỹ thuật số, <b>tính toàn vẹn</b> quan trọng hơn tốc độ. Mọi thao tác đọc phải giữ nguyên file gốc; nếu cần mở bằng SQLite, phải dùng chế độ chỉ đọc hoặc làm việc trên bản sao. Trước khi phân tích, tính SHA-256 của ảnh và ghi vào audit; sau khi phân tích, hash lại để chứng minh không thay đổi. Nguyên tắc này thường được tóm gọn là “không sửa chứng cứ”, nhưng trong thực tế còn gồm: ghi nguồn từng bản ghi, tách dữ liệu suy luận, và tái lập được kết quả.</p>
+  <p>SQLite đặc biệt nguy hiểm vì mở một file bình thường có thể tạo/xóa <code class='inline'>-wal</code>, <code class='inline'>-shm</code>, hoặc rollback journal. Chỉ cần một kết nối đọc-ghi là đủ làm thay đổi metadata, thậm chí checkpoint WAL và xóa mất phần cũ. Vì vậy phần mềm dùng URI <code class='inline'>mode=ro</code>, và khi có sidecar thì sao chép ra thư mục tạm rồi mới mở.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>SQLiteSource</code> là lớp mở DB an toàn. Nếu không có sidecar, nó mở <code class='inline'>mode=ro&amp;immutable=1</code>; nếu có WAL/journal, nó copy DB và WAL sang thư mục tạm, <b>không copy journal</b> để SQLite không tự rollback làm mất dấu vết, rồi mở bản sao. Journal được đọc riêng bởi module phục hồi.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/db/sqlite_reader.py</b> · mở DB theo hướng chỉ đọc</div>
+<pre>sidecars = [s for s in ('-wal', '-shm', '-journal')
+            if (p := self.path.with_name(self.path.name + s)).is_file()
+            and p.stat().st_size &gt; 0]
+if self.snapshot and sidecars:
+    self._tmp = tempfile.mkdtemp(prefix='zalo_analyzer_')
+    dst = Path(self._tmp) / self.path.name
+    shutil.copy2(self.path, dst)
+    for side in sidecars:
+        if side.name.endswith('-journal'):
+            continue
+        shutil.copy2(side, dst.with_name(dst.name + side.name[len(self.path.name):]))
+    conn = sqlite3.connect(str(dst))
+else:
+    flags = 'mode=ro&amp;immutable=1' if self.snapshot else 'mode=ro'
+    conn = sqlite3.connect(f'{self.path.resolve().as_uri()}?{flags}', uri=True)</pre>
+  </figure>
+  <p>Trong <code class='inline'>jobs.py</code>, SHA-256 của file ảnh được tính song song bằng một thread trong lúc phân tích, vì <code class='inline'>hashlib</code> nhả GIL. Kết quả hash đi vào <code class='inline'>meta</code> và <code class='inline'>AuditLog</code>. Case DB được tạo mới, không sửa file gốc.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code class='inline'>sqlite3.connect(path)</code> trần</b> trên file chứng cứ. Luôn dùng URI chỉ đọc hoặc bản sao; kiểm tra sidecar trước khi mở.</li>
+    <li><b>Không copy journal vào bản sao</b> nếu muốn phục hồi từ journal: SQLite sẽ rollback và xóa mất phần cần đọc. Hãy đọc journal bằng module riêng.</li>
+    <li><b>Không ghi hash sau khi đã phân tích mà không hash lại.</b> Cần hash trước và sau, ghi cả hai vào audit nếu quy trình yêu cầu.</li>
+    <li><b>Không đặt case DB cạnh file gốc</b> nếu thư mục đó đang là chứng cứ. Dùng thư mục làm việc riêng, có kiểm soát quyền.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>1.3</span> Kiến trúc năm lớp và pipeline</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một ứng dụng dễ bảo trì thường tách theo <b>hướng phụ thuộc một chiều</b>: lớp giao diện biết lớp điều khiển; lớp điều khiển biết miền nghiệp vụ; miền nghiệp vụ biết lưu trữ và nền tảng; không có chiều ngược lại. Cách tách này cho phép test phần đọc dữ liệu mà không cần mở cửa sổ Tk, và thay giao diện mà không sửa parser.</p>
+  <p>Với phần mềm giám định, còn một nguyên tắc thứ hai: <b>tác vụ nặng không chạy trên luồng giao diện</b>. Python có GIL, nên thread không giúp tính toán CPU-bound. Giải pháp đúng là tiến trình riêng cho phân tích/xuất/báo cáo; kết quả lớn đi qua file case DB, không qua pickle.</p>
+  <p>Sơ đồ dưới đây là bản rút gọn của kiến trúc thực tế. Mũi tên biểu thị chiều gọi, không phải chiều dữ liệu; dữ liệu lớn đi qua SQLite.</p>
+  <div class='arch'>
+    <div class='layer'><div class='tag'>1 · GIAO DIỆN</div><div class='body'><b>app/</b> — Tkinter/ttk: MainView, LoginView, ResultTable, dialog, theme. Chỉ hiển thị và thu nhận thao tác; không đọc file chứng cứ.</div></div>
+    <div class='layer'><div class='tag'>2 · ĐIỀU KHIỂN</div><div class='body'><b>AppController</b> — nhận sự kiện, kiểm tra đầu vào, chạy tác vụ nền, gom log/tiến độ, mở case, gọi xuất. Là “nhạc trưởng”, không chứa thuật toán parser.</div></div>
+    <div class='layer'><div class='tag'>3 · MIỀN / DỊCH VỤ</div><div class='body'><b>core/services/</b> — AnalysisService, ExportService, ReportService, attachments, calls, summary. Điều phối nghiệp vụ, không phụ thuộc Tk.</div></div>
+    <div class='layer'><div class='tag'>4 · NỀN TẢNG / PHỤC HỒI</div><div class='body'><b>core/platforms/, core/recovery/, core/parsers/</b> — phát hiện Android/iOS, đọc schema, giải mã BinNet, phục hồi trang SQLite.</div></div>
+    <div class='layer'><div class='tag'>5 · LƯU TRỮ</div><div class='body'><b>core/store/case_store.py</b> — CaseWriter ghi case DB; CaseStore đọc bằng SQL, phân trang, lọc, tổng hợp. Đây là nguồn sự thật của kết quả.</div></div>
+  </div>
+  <p class='caption'>Hình 1.1 — Kiến trúc năm lớp. Lớp trên chỉ gọi lớp dưới; dữ liệu lớn đi qua case DB thay vì đi qua tầng giao diện.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Cây thư mục phản ánh đúng kiến trúc: <code class='inline'>app/</code>, <code class='inline'>core/services/</code>, <code class='inline'>core/platforms/</code>, <code class='inline'>core/recovery/</code>, <code class='inline'>core/store/</code>, <code class='inline'>core/evidence/</code>. <code class='inline'>main.py</code> chỉ là composition root: ráp các lớp và chạy vòng lặp Tk.</p>
+  <div class='flow'>
+    <div class='step'><div class='n'>BƯỚC 1</div><b>Detect</b><span>Quét cây thư mục, tìm <code>data/data/com.zing.zalo</code> hoặc FrontBoard iOS.</span></div>
+    <div class='arrow'>→</div>
+    <div class='step'><div class='n'>BƯỚC 2</div><b>Locate</b><span>Xác định DB chính, DB hội thoại, thư mục media, danh bạ .bin.</span></div>
+    <div class='arrow'>→</div>
+    <div class='step'><div class='n'>BƯỚC 3</div><b>Parse</b><span>Đọc bảng, chuẩn hóa thời gian, BinNet, đính kèm, cuộc gọi.</span></div>
+    <div class='arrow'>→</div>
+    <div class='step'><div class='n'>BƯỚC 4</div><b>Normalize</b><span>Tạo <code>Message</code>, <code>ParseResult</code>, gắn nguồn và trạng thái.</span></div>
+    <div class='arrow'>→</div>
+    <div class='step'><div class='n'>BƯỚC 5</div><b>Present</b><span>Ghi case DB, hiển thị theo trang, xuất dữ liệu.</span></div>
+  </div>
+  <p>Điểm quan trọng: <code class='inline'>AnalysisService</code> không biết Tk là gì; nó nhận <code class='inline'>Reporter</code> và <code class='inline'>AuditLog</code>. Nhờ vậy có thể chạy phân tích trong tiến trình nền, trong test, hoặc từ CLI mà không cần giao diện.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không import <code class='inline'>tkinter</code> trong <code class='inline'>core/</code>.</b> Một import UI trong parser sẽ làm test chậm, lỗi trên server không có màn hình và phá vỡ khả năng tái sử dụng.</li>
+    <li><b>Không để controller chứa SQL.</b> Controller chỉ gọi <code class='inline'>CaseStore</code>; SQL tập trung một nơi để dễ kiểm tra tham số hóa và chỉ mục.</li>
+    <li><b>Không để lớp dưới gọi ngược lớp trên.</b> Parser không được gọi <code class='inline'>view.show_info()</code>; hãy dùng <code class='inline'>Reporter</code> hoặc giá trị trả về.</li>
+    <li><b>Không gom mọi thứ vào một module.</b> Tách theo trách nhiệm; tên tệp phải trả lời được “ai gọi tôi, tôi gọi ai”.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>1.4</span> Công nghệ, thư viện và môi trường</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Chọn công nghệ cho ứng dụng desktop giám định cần cân bằng bốn yếu tố: <b>ổn định trên Windows</b>, <b>không phụ thuộc dịch vụ ngoài</b>, <b>dễ đóng gói</b> và <b>đọc được dữ liệu lớn</b>. Python 3.11 + Tkinter là lựa chọn thực dụng: Tk có sẵn, không cần runtime nặng; SQLite là thư viện chuẩn; pandas/numpy xử lý bảng và thời gian; multiprocessing tách tác vụ nặng.</p>
+  <p>Danh sách thư viện nên càng ngắn càng tốt. Mỗi thư viện thêm vào là một bề mặt lỗi khi đóng gói, một giấy phép cần kiểm tra và một phiên bản cần ghim. Các thành phần tùy chọn như Pillow (ảnh thu nhỏ) hoặc tktooltip (chú thích) phải có fallback khi thiếu.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <table>
+    <thead><tr><th>Thành phần</th><th>Vai trò</th><th>Ghi chú</th></tr></thead>
+    <tbody>
+      <tr><td>Python 3.11</td><td>Ngôn ngữ, kiểu dữ liệu hiện đại</td><td>Dùng <code>from __future__ import annotations</code> để trì hoãn đánh giá type hint.</td></tr>
+      <tr><td>Tkinter / ttk</td><td>Giao diện desktop</td><td>Có sẵn trên Windows; Linux cần gói <code>python3-tk</code>.</td></tr>
+      <tr><td>sqlite3</td><td>Đọc chứng cứ, ghi case DB</td><td>Không dùng ORM; SQL tường minh, tham số hóa.</td></tr>
+      <tr><td>pandas / numpy</td><td>Định dạng bảng, thời gian, xuất Excel</td><td>Chỉ dùng ở lớp trình bày/export, không lan vào parser.</td></tr>
+      <tr><td>Pillow (tùy chọn)</td><td>Ảnh thu nhỏ, xoay EXIF</td><td>Thiếu Pillow vẫn chạy; hiện biểu tượng thay thế.</td></tr>
+      <tr><td>multiprocessing</td><td>Tác vụ nền kiểu <code>spawn</code></td><td>Bắt buộc gọi <code>freeze_support()</code> khi đóng gói.</td></tr>
+      <tr><td>Firebase REST</td><td>Đăng nhập tùy chọn</td><td>Dùng <code>urllib</code> chuẩn; không cần <code>pyrebase4</code>.</td></tr>
+    </tbody>
+  </table>
+  <p><code class='inline'>requirements.txt</code> giữ các phụ thuộc chính; <code class='inline'>requirements-dev.txt</code> thêm PyInstaller cho đóng gói. Các import tùy chọn được bọc <code class='inline'>try/except ImportError</code>, ví dụ <code class='inline'>tktooltip</code>, để ứng dụng vẫn khởi động trên máy thiếu gói.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng thread cho phân tích CPU-bound.</b> GIL khiến giao diện vẫn tranh CPU; hãy dùng tiến trình. Thread chỉ hợp cho I/O, hash, hoặc chờ mạng.</li>
+    <li><b>Không thêm thư viện nặng chỉ để làm đẹp.</b> Mỗi dependency làm file <code class='inline'>.exe</code> lớn hơn và tăng rủi ro antivirus. Ưu tiên vẽ widget/bo góc bằng code.</li>
+    <li><b>Không khóa cứng phiên bản Python quá mới.</b> 3.11 là mốc ổn định; 3.12/3.13 có thể thay đổi hành vi Tk hoặc wheel của pandas.</li>
+    <li><b>Không bỏ qua fallback.</b> Mọi thư viện tùy chọn phải có đường chạy thay thế và thông báo rõ trong tab Nhật ký.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>1.5</span> Cài đặt và chạy lần đầu</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Môi trường ảo (virtual environment) tách thư viện của dự án khỏi Python hệ thống. Với người mới, đây là bước quan trọng nhất để tránh “máy tôi chạy được, máy bạn không”. Quy trình chuẩn: tạo venv, kích hoạt, cài <code class='inline'>requirements.txt</code>, chạy test, rồi chạy ứng dụng. Không cài trực tiếp vào Python toàn cục.</p>
+  <p>Ứng dụng có đăng nhập Firebase tùy chọn. Khi phát triển, có thể đặt biến môi trường <code class='inline'>ZALO_ANALYZER_SKIP_LOGIN=1</code> để bỏ qua bước đăng nhập. Đây là công tắc phát triển, không phải tính năng bảo mật; không dùng trong môi trường thật.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Trên Windows, dự án có sẵn <code class='inline'>setup_env.bat</code> và <code class='inline'>run.bat</code>. Cách thủ công tương đương:</p>
+  <figure class='code'>
+    <div class='cap'><b>Thiết lập môi trường</b> · PowerShell</div>
+<pre>python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+$env:ZALO_ANALYZER_SKIP_LOGIN = '1'   # chỉ khi phát triển
+python main.py
+python -m unittest discover -s tests -v</pre>
+  </figure>
+  <p>Nếu dùng bản đóng gói, chạy <code class='inline'>ZaloAnalyzer.exe</code> và copy kèm <code class='inline'>themes/</code>, <code class='inline'>config/</code>, <code class='inline'>Report.docx</code>. Thiếu các thư mục này, ứng dụng vẫn chạy nhưng mất theme/template báo cáo. Lỗi theme được ghi rõ trong <b>Trợ giúp → Chẩn đoán giao diện</b>.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không commit <code class='inline'>config/firebase_config.json</code></b> chứa <code class='inline'>apiKey</code>. Dùng file mẫu và hướng dẫn điền; thêm file thật vào <code class='inline'>.gitignore</code>.</li>
+    <li><b>Không chạy <code class='inline'>pip install</code> mà quên kích hoạt venv.</b> Kiểm tra <code class='inline'>where python</code> / <code class='inline'>sys.executable</code> trước khi cài.</li>
+    <li><b>Không bỏ qua test trước khi chạy giao diện.</b> Lỗi import hoặc schema sẽ hiện sớm hơn nhiều so với mở app bằng tay.</li>
+    <li><b>Không dùng <code class='inline'>ZALO_ANALYZER_SKIP_LOGIN</code> như tính năng thật.</b> Nó chỉ dành cho phát triển và phải được ghi rõ trong tài liệu vận hành.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>1.6</span> Cấu trúc thư mục và quy ước đọc mã</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Khi đọc một dự án lạ, đừng bắt đầu từ dòng đầu tiên của tệp đầu tiên. Hãy tìm <b>điểm vào</b> (<code class='inline'>main.py</code>), <b>mô hình dữ liệu</b> (<code class='inline'>models.py</code>), <b>luồng chính</b> (service/job), rồi mới đi xuống parser và store. Cách đọc theo luồng giúp hiểu “vì sao” trước khi sa vào chi tiết “như thế nào”.</p>
+  <p>Một dấu hiệu kiến trúc tốt là <b>tên tệp tự mô tả</b> và <b>test tương ứng</b>. Nếu muốn sửa phục hồi, tìm <code class='inline'>recovery/</code> và <code class='inline'>tests/test_recovery.py</code>; nếu muốn sửa giao diện, tìm <code class='inline'>app/main_view.py</code> và <code class='inline'>tests/test_ui_*.py</code>.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <figure class='code'>
+    <div class='cap'><b>Cấu trúc rút gọn</b> · chỉ các tệp quan trọng cho người mới</div>
+<pre>main.py                       điểm vào, Tk, freeze_support
+zalo_analyzer/
+  app/                        giao diện, controller, query worker, theme
+    main_view.py              bố cục tab, bảng, hồ sơ, xuất
+    controller.py             điều phối tác vụ nền, mở case, audit
+    query_worker.py           luồng SQL riêng cho case DB
+  core/
+    models.py                 Account, Message, ParseResult
+    jobs.py                   analyze/export/report job chạy nền
+    tasks.py                  TaskRunner (multiprocessing)
+    platforms/                android.py, ios.py, common.py, detector.py
+    recovery/                 sqlite_format.py, wal.py, journal.py, recover.py
+    store/case_store.py       schema, CaseWriter, CaseStore, Query
+    services/                 analysis, export, report, calls, attachments
+    evidence/                 archive, extractor, fs_index, integrity
+  config/constants.py         tên bảng, nhãn cột, đường dẫn
+tests/                        test cho từng module, SQLite thật
+themes/, config/, Report.docx tài nguyên đóng gói</pre>
+  </figure>
+  <p>Thứ tự đọc gợi ý cho người mới: <code class='inline'>main.py</code> → <code class='inline'>models.py</code> → <code class='inline'>jobs.py</code> → <code class='inline'>analysis_service.py</code> → <code class='inline'>case_store.py</code> → <code class='inline'>recover.py</code>. Mỗi lần đọc, ghi lại “hàm này nhận gì, trả gì, gọi ai”.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không sửa <code class='inline'>sys.path</code> để import.</b> Chạy từ thư mục gốc dự án hoặc dùng package; hack đường dẫn sẽ làm test và PyInstaller hỏng.</li>
+    <li><b>Không import vòng.</b> Nếu <code class='inline'>store</code> cần <code class='inline'>services</code> và ngược lại, hãy tách phần dùng chung xuống module nhỏ hơn.</li>
+    <li><b>Không đọc code theo tên tệp đơn lẻ.</b> Luôn lần theo call graph từ điểm vào; nhiều hàm chỉ có nghĩa trong ngữ cảnh luồng.</li>
+    <li><b>Không bỏ qua test khi đọc.</b> Test là tài liệu sống về hành vi, đặc biệt với phục hồi và định dạng thời gian.</li>
+  </ul>
+</div>
+<!-- ch2.html -->
+<section class='chapter-opener' data-title='Chương 2 · Python nền tảng qua mã nguồn'>
+  <div class='ghost'>02</div>
+  <div class='kicker'>Chương 02 · Nền tảng Python</div>
+  <h1>Học Python bằng cách đọc một dự án thật.</h1>
+  <p class='lede'>Chương này không dạy lại toàn bộ Python. Nó chọn những phần kiến thức xuất hiện dày đặc trong Zalo Analyzer: dataclass, pathlib, sqlite3, Tkinter, ngoại lệ và kiểm thử. Mỗi khái niệm gắn với một tệp cụ thể để bạn thấy nó được dùng ra sao.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Thiết kế dataclass tiết kiệm bộ nhớ cho hàng triệu bản ghi.</li>
+      <li>Dùng <code>pathlib</code> thay cho cộng chuỗi đường dẫn.</li>
+      <li>Viết truy vấn SQLite tham số hóa, an toàn và có chỉ mục.</li>
+      <li>Hiểu vòng lặp sự kiện Tk và vì sao không dùng <code>sleep</code> trong handler.</li>
+      <li>Đọc traceback, phân loại ngoại lệ và ghi log đúng chỗ.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>Python 3.11 · Tkinter · SQLite</div>
+</section>
+
+<h2><span class='num'>2.1</span> Dataclass và mô hình dữ liệu</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Dataclass</b> là cách viết lớp chủ yếu để chứa dữ liệu. Python tự sinh <code class='inline'>__init__</code>, <code class='inline'>__repr__</code> và <code class='inline'>__eq__</code> từ các trường. So với viết tay, dataclass giảm lỗi đánh máy và làm mô hình dễ đọc. Với dữ liệu lớn, <code class='inline'>slots=True</code> bỏ <code class='inline'>__dict__</code> của từng đối tượng, tiết kiệm đáng kể RAM; đổi lại không thể thêm thuộc tính tùy ý.</p>
+  <p>Hai lựa chọn quan trọng: <b>frozen</b> (bất biến) cho giá trị không được sửa, và <b>default_factory</b> cho danh sách/từ điển mặc định. Không dùng <code class='inline'>[]</code> làm giá trị mặc định vì mọi đối tượng sẽ chia sẻ cùng một list — một lỗi kinh điển của người mới.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>Message</code> là đơn vị dữ liệu trung tâm. Nó dùng <code class='inline'>slots</code> vì một vụ việc có thể có hàng trăm nghìn đến hàng triệu tin; mỗi đối tượng tiết kiệm vài chục byte là đáng kể. <code class='inline'>Account</code> dùng <code class='inline'>frozen=True</code> vì thông tin tài khoản không đổi trong một lần phân tích.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/models.py</b> · mô hình rút gọn</div>
+<pre>@dataclass(frozen=True)
+class Account:
+    id: str
+    name: str = ''
+    platform: str = 'android'
+
+@dataclass(slots=True)
+class Message:
+    sender_id: str
+    conversation_id: str
+    timestamp_ms: int                 # UTC, mili-giây
+    content: str = ''
+    receiver_id: str = ''
+    local_path: str = ''
+    binnet: str = ''
+    source_file: str = ''
+    status: str = ''                  # nhãn phục hồi, rỗng nếu là bản hiện hành
+    origin: str = ''                  # DB / WAL / journal / carve
+    note: str = ''
+    extra: dict = field(default_factory=dict)</pre>
+  </figure>
+  <p><code class='inline'>ParseResult</code> gom kết quả một lần phân tích: danh sách tài khoản, liên hệ, tin nhắn, cuộc gọi, tệp đính kèm và số đếm. Nó không phải bản ghi DB; nó là vật chuyển tiếp giữa parser và <code class='inline'>CaseWriter</code>.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không lạm dụng dataclass cho mọi thứ.</b> Hàm thuần, cấu hình nhỏ hoặc dict đơn giản có thể phù hợp hơn; dataclass chỉ đáng khi có nhiều trường và cần so sánh/repr.</li>
+    <li><b>Không dùng <code class='inline'>slots</code> nếu cần gắn thuộc tính động</b> như <code class='inline'>msg._thumb = ...</code>. Hãy thêm trường tường minh hoặc dùng dict riêng.</li>
+    <li><b>Không đặt giá trị mặc định mutable.</b> Dùng <code class='inline'>field(default_factory=list)</code>; nếu không, mọi <code class='inline'>Message</code> sẽ chia sẻ một list.</li>
+    <li><b>Không đưa ORM vào mô hình.</b> <code class='inline'>Message</code> phải nhẹ và không phụ thuộc SQLite/Tk; nhờ vậy test và parser độc lập.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.2</span> Pathlib và quản lý đường dẫn</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><code class='inline'>pathlib.Path</code> biểu diễn đường dẫn bằng đối tượng thay vì chuỗi. Nó tự xử lý dấu phân cách Windows/Linux, cung cấp <code class='inline'>.name</code>, <code class='inline'>.stem</code>, <code class='inline'>.suffix</code>, <code class='inline'>.parent</code>, <code class='inline'>.with_name()</code>, <code class='inline'>.rglob()</code>. Cách này tránh lỗi nối chuỗi kiểu <code class='inline'>folder + "\\" + file</code> và làm code dễ đọc hơn.</p>
+  <p>Khi đóng gói PyInstaller, đường dẫn tương đối theo thư mục làm việc có thể sai. Vì vậy dự án tính <code class='inline'>PROJECT_ROOT</code> một lần, dựa trên <code class='inline'>sys.frozen</code> và <code class='inline'>sys.executable</code>, rồi suy ra <code class='inline'>CONFIG_DIR</code>, <code class='inline'>THEME_DIR</code>, <code class='inline'>REPORT_TEMPLATE</code>.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>_case_path()</code> làm sạch tên file ảnh bằng regex rồi ghép thời gian tạo case. <code class='inline'>SQLiteSource</code> dùng <code class='inline'>with_name()</code> để tìm sidecar <code class='inline'>-wal</code>, <code class='inline'>-shm</code>, <code class='inline'>-journal</code>. Đây là các thao tác mà cộng chuỗi rất dễ sai.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · tạo tên case an toàn</div>
+<pre>def _case_path(source: Path, case_dir: Path) -&gt; Path:
+    stem = re.sub(r'[^\w.-]+', '_', source.stem or source.name or 'case')
+    return case_dir / f'{stem}_{datetime.now():%Y%m%d_%H%M%S}.zalocase.sqlite'</pre>
+  </figure>
+  <p>Với thư mục giải nén, dự án ghi một marker <code class='inline'>.zalo_extracted</code>. Khi mở lại case, controller kiểm tra marker trước khi cho phép xóa thư mục tạm; điều này tránh xóa nhầm thư mục người dùng chọn.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code class='inline'>os.path.join</code> rồi cộng chuỗi.</b> Dùng <code class='inline'>Path</code> xuyên suốt; chỉ chuyển sang <code class='inline'>str()</code> ở biên (subprocess, URI, hiển thị).</li>
+    <li><b>Không tin <code class='inline'>Path.cwd()</code>.</b> Người dùng có thể chạy app từ shortcut; hãy neo vào <code class='inline'>PROJECT_ROOT</code> hoặc thư mục dữ liệu người dùng.</li>
+    <li><b>Không nối tên file từ dữ liệu người dùng mà không làm sạch.</b> Ký tự <code class='inline'>/</code>, <code class='inline'>:</code>, <code class='inline'>..</code> có thể gây path traversal hoặc lỗi Windows.</li>
+    <li><b>Không quên kiểm tra <code class='inline'>is_file()</code>/<code class='inline'>is_dir()</code> trước khi mở.</b> Thông báo lỗi rõ ràng tốt hơn traceback thô.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.3</span> SQLite, tham số hóa và giao dịch</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>SQLite là CSDL nhúng, không cần server, phù hợp với ứng dụng desktop và file case. Các khái niệm cần nắm: <b>connection</b> (kết nối), <b>cursor</b> (con trỏ), <b>transaction</b> (giao dịch), <b>row_factory</b> (ánh xạ hàng thành dict/Row), và <b>chỉ mục</b> (index). Với dữ liệu chứng cứ, connection phải mở chỉ đọc; với case DB, connection ghi phải có transaction rõ ràng.</p>
+  <p><b>Tham số hóa</b> là bắt buộc: dùng <code class='inline'>?</code> và truyền tuple, không ghép chuỗi SQL. Nó chống SQL injection và giúp SQLite tái sử dụng prepared statement. Với tìm kiếm văn bản, dự án lưu thêm cột shadow chữ thường và dùng <code class='inline'>LIKE</code> có escape, thay vì quét toàn bảng trong Python.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>CaseStore</code> là lớp duy nhất mở case DB. <code class='inline'>Query</code> giữ điều kiện lọc; <code class='inline'>_where()</code> dựng mệnh đề và tham số; <code class='inline'>page()</code> thêm <code class='inline'>ORDER BY</code>, <code class='inline'>LIMIT</code>, <code class='inline'>OFFSET</code>. Nhờ tách điều kiện khỏi SQL, cùng một bộ lọc dùng được cho đếm, phân trang và xuất.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · truy vấn có tham số</div>
+<pre>def page(self, q: Query, offset: int, limit: int, tz: float):
+    where, params = self._where(q)
+    sql = (f'SELECT {self._columns} FROM messages {where} '
+           'ORDER BY timestamp_ms DESC, id DESC LIMIT ? OFFSET ?')
+    with self._lock:
+        rows = self._conn.execute(sql, (*params, limit, offset)).fetchall()
+    return [(r['id'], self._format_row(r, tz)) for r in rows]</pre>
+  </figure>
+  <p><code class='inline'>CaseWriter</code> dùng bảng tạm <code class='inline'>_stage</code> để gom tin nhắn, rồi <code class='inline'>INSERT ... SELECT ... ORDER BY</code> vào bảng chính. Cách này vừa sắp xếp được dữ liệu lớn, vừa tránh giữ toàn bộ trong RAM. Các thiết lập <code class='inline'>journal_mode=OFF</code>, <code class='inline'>synchronous=OFF</code> chỉ dùng cho case DB tạm, không dùng cho chứng cứ.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không ghép chuỗi SQL từ ô tìm kiếm.</b> Dùng <code class='inline'>?</code>; nếu cần <code class='inline'>LIKE</code>, escape <code class='inline'>%</code> và <code class='inline'>_</code> rồi thêm <code class='inline'>ESCAPE '\'</code>.</li>
+    <li><b>Không mở connection mới cho từng dòng.</b> Mở một connection cho một tác vụ, dùng <code class='inline'>executemany</code> hoặc transaction; đóng trong <code class='inline'>finally</code>.</li>
+    <li><b>Không quên <code class='inline'>ORDER BY</code> khi phân trang.</b> SQLite không đảm bảo thứ tự nếu không sắp xếp; kết quả có thể trùng/thiếu giữa các trang.</li>
+    <li><b>Không dùng <code class='inline'>SELECT *</code> cho bảng lớn.</b> Chỉ chọn cột cần, tránh đọc <code class='inline'>binnet_raw</code> nếu giao diện không hiển thị.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.4</span> Tkinter, vòng lặp sự kiện và widget</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Tkinter chạy theo <b>vòng lặp sự kiện</b> (<code class='inline'>mainloop()</code>): mọi thao tác chuột/phím được xếp hàng và xử lý lần lượt trên một luồng. Nếu một handler chạy lâu, vòng lặp bị chặn và cửa sổ “Not Responding”. Vì vậy nguyên tắc là: handler chỉ làm việc nhẹ, cập nhật widget, rồi trả về; việc nặng đẩy sang tiến trình/thread và dùng <code class='inline'>after()</code> để kiểm tra kết quả.</p>
+  <p><code class='inline'>ttk</code> là bộ widget themed; <code class='inline'>Treeview</code> hiển thị bảng, <code class='inline'>Notebook</code> tạo tab, <code class='inline'>Style</code> tùy biến màu. Không phải widget nào cũng hỗ trợ bo góc/đổ bóng; muốn giao diện đẹp, thường phải kết hợp Canvas, frame lồng nhau và ảnh nền.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>main.py</code> tạo <code class='inline'>App(tk.Tk)</code>, nạp theme, hiện <code class='inline'>LoginView</code> hoặc <code class='inline'>MainView</code>. Controller có hàm <code class='inline'>pump()</code> được gọi định kỳ bằng <code class='inline'>after(80, ...)</code>; mỗi lần chỉ xử lý tối đa 12 ms sự kiện, nhờ vậy giao diện vẫn phản hồi dù log về rất nhiều.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/app/controller.py</b> · ngân sách thời gian mỗi nhịp</div>
+<pre>def pump(self) -&gt; None:
+    ...
+    deadline = time.monotonic() + PUMP_BUDGET_S   # 0.012 giây
+    while time.monotonic() &lt; deadline:
+        try:
+            event = self.events.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            event()
+        except Exception as exc:
+            self.audit.add('ui_error', {'error': str(exc)})</pre>
+  </figure>
+  <p><code class='inline'>ResultTable</code> chỉ dựng số dòng của một trang (mặc định 100–200), không nạp cả bảng. Thanh cuộn gần cuối sẽ yêu cầu trang kế tiếp. Với ảnh thu nhỏ, chỉ những dòng đang hiển thị mới được xếp hàng; yêu cầu mới thay thế yêu cầu cũ.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không gọi <code class='inline'>time.sleep()</code> trong handler Tk.</b> Dùng <code class='inline'>after()</code>, <code class='inline'>queue</code>, hoặc tiến trình nền; <code class='inline'>sleep</code> làm đứng toàn bộ UI.</li>
+    <li><b>Không cập nhật widget từ thread khác.</b> Tk không thread-safe; thread chỉ đẩy sự kiện vào queue, luồng UI gọi <code class='inline'>after</code> để vẽ.</li>
+    <li><b>Không tạo quá nhiều widget cho dữ liệu lớn.</b> <code class='inline'>Treeview</code> 100.000 dòng sẽ chậm; phân trang hoặc ảo hóa danh sách.</li>
+    <li><b>Không chặn <code class='inline'>mainloop</code> bằng hộp thoại trong lúc tác vụ chạy.</b> Dùng trạng thái chờ, cho phép hủy, và chỉ hiện lỗi khi tác vụ kết thúc.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.5</span> Ngoại lệ, Reporter và nhật ký</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Ngoại lệ (exception) là cách Python báo “không thể tiếp tục bình thường”. Người mới thường bắt <code class='inline'>Exception</code> quá sớm rồi <code class='inline'>pass</code>, làm mất nguyên nhân gốc. Cách đúng: bắt ở biên (UI, job, I/O), ghi log kèm <b>loại lỗi</b> và <b>ngữ cảnh</b>, rồi hoặc xử lý được, hoặc ném lại bằng <code class='inline'>raise ... from exc</code>. Không dùng ngoại lệ cho luồng điều khiển bình thường.</p>
+  <p><b>Log</b> khác <b>print</b>: log có mức độ, thời gian, nguồn và có thể ghi ra file. Trong ứng dụng giám định, log còn là một phần của audit: ai mở gì, lúc nào, kết quả ra sao. Vì vậy thông điệp log phải trung tính, không chứa nội dung nhạy cảm nếu không cần.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>Reporter</code> là giao diện nhỏ gồm <code class='inline'>log()</code>, <code class='inline'>progress()</code>, <code class='inline'>status()</code>, <code class='inline'>stage()</code>. Parser không biết Tk; nó chỉ gọi reporter. Trong tiến trình nền, reporter đóng gói thông điệp thành tuple và đẩy qua <code class='inline'>multiprocessing.Queue</code>; cha đọc và chuyển thành callback UI.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/tasks.py</b> · lỗi trong tiến trình con</div>
+<pre>try:
+    fn = getattr(importlib.import_module(module), func)
+    q.put(('done', fn(Reporter(log=log, progress=progress, status=status), params)))
+except BaseException:
+    q.put(('error', traceback.format_exc()))</pre>
+  </figure>
+  <p><code class='inline'>BaseException</code> được dùng có chủ đích ở đây: ngay cả <code class='inline'>KeyboardInterrupt</code> hay <code class='inline'>SystemExit</code> cũng phải gửi tín hiệu kết thúc về cha, nếu không UI sẽ chờ mãi. Ở nơi khác, không nên bắt <code class='inline'>BaseException</code>; hãy bắt <code class='inline'>Exception</code> cụ thể.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không <code class='inline'>except: pass</code>.</b> Nếu buộc phải bỏ qua, ghi log lý do; nếu không, lỗi sẽ biến mất và dữ liệu sai âm thầm.</li>
+    <li><b>Không ném chuỗi thay vì exception.</b> <code class='inline'>raise ValueError('...')</code> giữ được traceback; <code class='inline'>raise '...'</code> là lỗi kiểu.</li>
+    <li><b>Không log toàn bộ nội dung tin nhắn.</b> Log chỉ nên ghi số lượng, mã lỗi, đường dẫn; nội dung nhạy cảm thuộc case DB, không thuộc file log.</li>
+    <li><b>Không để lỗi trong callback làm chết <code class='inline'>pump</code>.</b> Bọc từng callback và ghi audit; một widget lỗi không được kéo sập ứng dụng.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>2.6</span> Hàm thuần, type hint và kiểm thử</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Hàm thuần</b> (pure function) chỉ phụ thuộc tham số và không sửa trạng thái ngoài. Nó dễ test, dễ tái sử dụng và ít lỗi. Trong dự án, các hàm đổi thời gian, phân loại trạng thái, tách tên miền, định dạng số đều nên thuần. Phần I/O (đọc file, ghi DB) được đẩy ra biên.</p>
+  <p><b>Type hint</b> không bắt buộc runtime nhưng giúp IDE và người đọc hiểu hợp đồng. Với Python 3.11, dùng <code class='inline'>str | None</code>, <code class='inline'>list[Message]</code>, <code class='inline'>dict[str, int]</code>. <code class='inline'>from __future__ import annotations</code> giúp trì hoãn đánh giá, tránh import vòng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>timeutil.py</code> có các hàm thuần để chuẩn hóa thời gian; <code class='inline'>recovery/labels.py</code> có hàm phân loại; <code class='inline'>tests/</code> gọi trực tiếp các hàm này mà không cần DB hay UI. Ngược lại, <code class='inline'>CaseStore</code> là I/O nên được test bằng SQLite thật trong thư mục tạm.</p>
+  <figure class='code'>
+    <div class='cap'><b>tests/test_ui_pure.py</b> · test logic không cần mở cửa sổ</div>
+<pre>class TimeFormatTests(unittest.TestCase):
+    def test_epoch_zero_is_not_1970(self):
+        # Zalo trả 0 cho 'không có thời gian', không phải 01/01/1970
+        self.assertEqual(format_ms(0, 7), '—')
+
+    def test_round_trip_timezone(self):
+        ms = 1_700_000_000_000
+        self.assertEqual(parse_display_ms(format_ms(ms, 7), 7), ms)</pre>
+  </figure>
+  <p>Quy ước test: tên test mô tả hành vi, không mô tả hàm; mỗi test chỉ kiểm tra một ý; dùng dữ liệu nhỏ, tất định; không phụ thuộc thời gian hiện tại. Với test phục hồi, dùng SQLite thật thay vì mock vì định dạng trang là trọng tâm.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không test qua giao diện</b> nếu có thể test hàm thuần. Mở Tk trong CI dễ lỗi và chậm; tách logic ra khỏi widget.</li>
+    <li><b>Không dùng <code class='inline'>assert</code> trong code sản phẩm</b> để kiểm tra dữ liệu người dùng. <code class='inline'>assert</code> có thể bị tắt bằng <code class='inline'>-O</code>; hãy ném <code class='inline'>ValueError</code>.</li>
+    <li><b>Không mock SQLite khi test phục hồi.</b> Mock sẽ bỏ qua đúng phần dễ sai: header trang, serial type, WAL checksum.</li>
+    <li><b>Không đặt type hint phức tạp mà không chạy mypy/pyright.</b> Hint sai còn tệ hơn không có; ít nhất hãy chạy test và kiểm tra thủ công.</li>
+  </ul>
+</div>
+<!-- ch3.html -->
+<section class='chapter-opener' data-title='Chương 3 · Kiến trúc và các luồng dữ liệu'>
+  <div class='ghost'>03</div>
+  <div class='kicker'>Chương 03 · Kiến trúc</div>
+  <h1>Dữ liệu đi từ ảnh trích xuất đến màn hình như thế nào?</h1>
+  <p class='lede'>Đây là chương “bản đồ giao thông” của phần mềm. Ta sẽ lần theo một tin nhắn từ lúc còn nằm trong file SQLite của Zalo, qua parser, qua tiến trình nền, vào case DB, rồi được truy vấn để hiện lên bảng. Cùng với đó là các quyết định kiến trúc giữ cho giao diện không treo.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Vẽ sơ đồ tuần tự của luồng phân tích và luồng mở case.</li>
+      <li>Giải thích vai trò của <code>Message</code>, <code>ParseResult</code>, <code>CaseWriter</code>, <code>CaseStore</code>.</li>
+      <li>Mô tả cách bảng tạm <code>_stage</code> giúp sắp xếp dữ liệu lớn mà không tràn RAM.</li>
+      <li>Hiểu mô hình tiến trình nền, hàng đợi sự kiện và hủy tác vụ.</li>
+      <li>Chỉ ra điểm chèn khi muốn thêm một định dạng xuất mới.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>Detect → Locate → Parse → Normalize → Present</div>
+</section>
+
+<h2><span class='num'>3.1</span> Phân tầng: UI, controller, core, store</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Phân tầng (layering) là chia hệ thống thành các lớp có trách nhiệm rõ ràng, phụ thuộc một chiều. Lợi ích không chỉ là “đẹp”: nó cho phép thay đổi một lớp mà không phá lớp khác, và cho phép test từng lớp độc lập. Một dấu hiệu phân tầng kém là giao diện chứa SQL, hoặc parser gọi trực tiếp widget.</p>
+  <p>Trong ứng dụng desktop, lớp điều khiển (controller) thường bị lẫn với lớp giao diện. Cách tách tốt là controller chỉ nhận <b>ý định</b> (“phân tích đường dẫn này”), kiểm tra tiền điều kiện, gọi service, rồi cập nhật view qua các phương thức trừu tượng. View có thể là Tk thật hoặc một đối tượng giả trong test.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>app/main_view.py</code> dựng widget và gọi controller. <code class='inline'>AppController</code> giữ trạng thái phiên (case_path, meta, timezone, audit), khởi động <code class='inline'>TaskRunner</code>, và cập nhật view. <code class='inline'>core/jobs.py</code> là biên của tiến trình nền: nhận dict tham số nhỏ, trả dict kết quả nhỏ. <code class='inline'>core/services/</code> chứa nghiệp vụ; <code class='inline'>core/store/</code> chứa SQL.</p>
+  <table>
+    <thead><tr><th>Lớp</th><th>Biết gì</th><th>Không được biết</th></tr></thead>
+    <tbody>
+      <tr><td><code>app/</code></td><td>Widget, sự kiện, controller, định dạng hiển thị</td><td>Schema SQLite, thuật toán phục hồi</td></tr>
+      <tr><td><code>core/jobs.py</code></td><td>Tham số job, reporter, service, case path</td><td>Widget, Tk, trạng thái phiên UI</td></tr>
+      <tr><td><code>core/services/</code></td><td>Quy trình phân tích/xuất/báo cáo</td><td>Tk, đường dẫn hiển thị cụ thể</td></tr>
+      <tr><td><code>core/platforms/</code></td><td>Schema Zalo, tên bảng, kiểu dữ liệu</td><td>Case DB, giao diện</td></tr>
+      <tr><td><code>core/store/</code></td><td>SQL, index, metadata case</td><td>Parser, widget</td></tr>
+    </tbody>
+  </table>
+  <p>Một ngoại lệ có chủ đích: <code class='inline'>core/jobs.py</code> biết cả <code class='inline'>CaseWriter</code> và <code class='inline'>AnalysisService</code>. Nó là “composition root” của tiến trình nền, nơi ráp các thành phần; không phải nơi chứa thuật toán.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không để view gọi thẳng parser.</b> Nếu view cần dữ liệu, hãy gọi controller → store/service; nếu không, mọi thay đổi UI sẽ kéo theo thay đổi parser.</li>
+    <li><b>Không để service trả về widget hoặc chuỗi HTML.</b> Service trả dữ liệu có cấu trúc; view quyết định cách hiển thị.</li>
+    <li><b>Không truyền object lớn qua tiến trình.</b> Chỉ truyền đường dẫn, tham số nhỏ; dữ liệu lớn ghi xuống đĩa.</li>
+    <li><b>Không tạo “god object” controller.</b> Nếu controller quá 500 dòng, tách phần xuất, phần hồ sơ, phần audit thành helper/service.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.2</span> Mô hình chuẩn hóa Message và ParseResult</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Chuẩn hóa</b> là chuyển nhiều schema khác nhau về một mô hình chung. Zalo Android cũ/mới, Zalo iOS, các phiên bản DB khác nhau có tên cột và kiểu thời gian khác nhau. Nếu mỗi parser tự xử lý riêng, UI và export sẽ phải biết tất cả biến thể. Mô hình chung tách sự phức tạp đó ra một chỗ.</p>
+  <p>Nguyên tắc: giữ <b>giá trị gốc</b> khi có thể (timestamp gốc, local_path gốc, BinNet gốc), thêm <b>giá trị suy luận</b> vào trường riêng (tên hiển thị, nhãn trạng thái, nguồn). Không ghi đè dữ liệu gốc bằng suy luận. Điều này đặc biệt quan trọng với phục hồi: bản cũ và bản hiện hành phải cùng tồn tại.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code class='inline'>Message</code> giữ <code class='inline'>timestamp_ms</code> UTC, <code class='inline'>sender_id</code>, <code class='inline'>conversation_id</code>, nội dung, đường dẫn tệp, BinNet và metadata. <code class='inline'>ParseResult</code> giữ danh sách tài khoản, liên hệ, điện thoại, nhóm, tin nhắn, cuộc gọi, tệp đính kèm, số đếm và danh sách tên tệp được tham chiếu.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/models.py</b> · kết quả phân tích</div>
+<pre>@dataclass(slots=True)
+class ParseResult:
+    platform: str = 'android'
+    accounts: list[Account] = field(default_factory=list)
+    contacts: dict[int, str] = field(default_factory=dict)
+    phones: dict[int, str] = field(default_factory=dict)
+    messages: list[Message] = field(default_factory=list)
+    conversations: int = 0
+    attachments: list[AttachmentSource] = field(default_factory=list)
+    attachment_files: dict[str, str] = field(default_factory=dict)
+    referenced_names: set[str] = field(default_factory=set)
+    message_count: int = 0
+    note: str = ''</pre>
+  </figure>
+  <p>Khi có <code class='inline'>sink</code> (ghi case DB), parser không giữ toàn bộ <code class='inline'>messages</code>; nó gọi <code class='inline'>sink(msgs)</code> theo từng hội thoại. <code class='inline'>ParseResult.messages</code> có thể rỗng nhưng <code class='inline'>message_count</code> vẫn đúng. Đây là chi tiết dễ nhầm khi đọc code.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không đổi múi giờ tại parser.</b> Lưu UTC mili-giây; chỉ định dạng khi hiển thị/xuất. Đổi sớm sẽ mất thông tin và gây lệch khi xuất.</li>
+    <li><b>Không gộp bản ghi phục hồi vào bản hiện hành.</b> Chúng là hai phiên bản; cần giữ status/origin để người đọc phân biệt.</li>
+    <li><b>Không dùng <code class='inline'>dict</code> không schema cho mọi thứ.</b> Mô hình có kiểu giúp phát hiện lỗi sớm và tự mô tả.</li>
+    <li><b>Không giữ <code class='inline'>binnet_raw</code> trong mọi bản ghi nếu không cần.</b> Trường BLOB lớn làm case DB phình; chỉ lưu khi có mục đích hiển thị/đối chiếu.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.3</span> Case DB: schema, bảng tạm và chỉ mục</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Case DB là <b>nguồn sự thật</b> của kết quả phân tích. Nó không phải bản sao chứng cứ; nó là dữ liệu dẫn xuất, có thể tái tạo từ ảnh gốc nếu còn đủ. Thiết kế schema cần cân bằng: đủ trường để tra cứu/xuất, nhưng không quá rộng gây chậm. Các cột văn bản hay tìm kiếm nên có bản chữ thường (<code class='inline'>*_l</code>) hoặc index phù hợp.</p>
+  <p><b>Bảng tạm</b> (<code class='inline'>_stage</code>) là kỹ thuật quan trọng: ghi dữ liệu thô vào bảng tạm trên đĩa, sau đó <code class='inline'>INSERT ... SELECT ... ORDER BY</code> vào bảng chính. SQLite sắp xếp bằng file tạm, RAM chỉ giữ một chunk. Đổi lại, cần thêm thời gian ghi/đọc đĩa; nhưng đây là đánh đổi đúng cho dữ liệu lớn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Schema chính gồm <code class='inline'>messages</code> (24 cột hiển thị + khóa), <code class='inline'>meta</code> (key/value JSON), <code class='inline'>contacts</code> (tổng hợp theo UID), <code class='inline'>calls</code> (cuộc gọi tách từ BinNet). <code class='inline'>messages.id</code> là số thứ tự thời gian; <code class='inline'>ts</code> là mili-giây UTC; <code class='inline'>status</code>/<code class='inline'>origin</code>/<code class='inline'>note</code> đánh dấu bản phục hồi.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · DDL rút gọn</div>
+<pre>CREATE TABLE messages (
+  id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, status TEXT, note TEXT,
+  sender_name TEXT, receiver_name TEXT, content TEXT, attachment TEXT,
+  attachment_ref TEXT, conversation_name TEXT, sender_id TEXT,
+  conversation_id TEXT, local_path TEXT, binnet TEXT, binnet_detail TEXT,
+  binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT,
+  sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, phone TEXT,
+  messages INTEGER, sent INTEGER, last_ts INTEGER, source TEXT);
+CREATE TABLE calls (msg_id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT,
+  peer_id TEXT, peer_name TEXT, call_type TEXT, duration INTEGER, outcome TEXT, ...);</pre>
+  </figure>
+  <p><code class='inline'>CaseWriter.__init__</code> xóa file case cùng sidecar nếu đã tồn tại (vì đây là file kết quả mới, không phải chứng cứ), đặt <code class='inline'>journal_mode=OFF</code>, <code class='inline'>synchronous=OFF</code>, <code class='inline'>temp_store=FILE</code>. <code class='inline'>finish()</code> đọc <code class='inline'>_stage</code> theo <code class='inline'>ORDER BY (ts IS NULL), ts, seq</code>, ghi vào <code class='inline'>messages</code>, tính thống kê và ghi <code class='inline'>meta</code>.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code class='inline'>journal_mode=OFF</code> cho case DB cần bền vững.</b> Nếu tiến trình chết giữa lúc ghi, case có thể hỏng; chỉ dùng cho file tạm có thể tạo lại. Với case quan trọng, dùng WAL và <code class='inline'>synchronous=NORMAL</code>.</li>
+    <li><b>Không quên index cho cột sắp xếp/lọc.</b> <code class='inline'>messages(ts)</code>, <code class='inline'>contacts(name)</code>, <code class='inline'>calls(ts)</code>; nếu tìm theo status, cân nhắc index.</li>
+    <li><b>Không <code class='inline'>SELECT *</code> khi chỉ cần vài cột.</b> BLOB BinNet có thể rất lớn; chỉ đọc khi tab chi tiết yêu cầu.</li>
+    <li><b>Không ghi metadata bằng chuỗi ghép.</b> Dùng JSON và parameter; metadata là nơi dễ xảy ra lỗi quote nhất.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.4</span> Luồng phân tích end-to-end</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một luồng end-to-end tốt có các tính chất: <b>một chiều</b> (không quay lại sửa input), <b>có điểm dừng</b> (mỗi bước báo tiến độ), <b>có thể hủy</b>, và <b>kết quả trung gian được kiểm tra</b>. Với dữ liệu lớn, điều quan trọng là không giữ tất cả trong RAM; hãy ghi dần xuống đĩa và chỉ giữ thống kê.</p>
+  <p>Luồng phân tích thường bắt đầu bằng kiểm tra đầu vào, sau đó chọn chiến lược: thư mục đã giải nén, giải nén toàn bộ, hay trích xuất chọn lọc từ archive. Mỗi chiến lược có đánh đổi về thời gian/không gian; người dùng cần được thông báo rõ.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <table>
+    <thead><tr><th>Bước</th><th>Hàm / thành phần</th><th>Việc xảy ra</th></tr></thead>
+    <tbody>
+      <tr><td>1. Nhận lệnh</td><td><code>AppController.analyze()</code></td><td>Kiểm tra source/out_dir; tạo params; gọi <code>_start('analyze', ...)</code>.</td></tr>
+      <tr><td>2. Tạo tiến trình</td><td><code>TaskRunner.start()</code></td><td><code>spawn</code> tiến trình con, tạo Queue, thread đọc kết quả.</td></tr>
+      <tr><td>3. Vào job</td><td><code>analyze_job()</code></td><td>Tạo <code>CaseWriter</code>, tính SHA-256 song song, chọn nhánh xử lý.</td></tr>
+      <tr><td>4. Trích xuất</td><td><code>AnalysisService.run_archive()</code></td><td>Quét archive, chỉ extract file Zalo liên quan; ghi audit.</td></tr>
+      <tr><td>5. Phát hiện</td><td><code>detect_platform()</code></td><td>Xác định Android/iOS, thư mục gốc, parser tương ứng.</td></tr>
+      <tr><td>6. Parse</td><td><code>AndroidParser.parse()</code></td><td>Đọc DB, danh bạ, tin nhắn; chuẩn hóa; gọi <code>sink</code>.</td></tr>
+      <tr><td>7. Ghi dần</td><td><code>CaseWriter.add()</code></td><td>Mỗi hội thoại vào <code>_stage</code>, commit theo lô.</td></tr>
+      <tr><td>8. Hoàn tất</td><td><code>CaseWriter.finish()</code></td><td>Sắp xếp, ghi <code>messages</code>, tính thống kê, ghi meta.</td></tr>
+      <tr><td>9. Trả kết quả</td><td><code>analyze_job()</code></td><td>Hash xong, audit, trả <code>{case_path}</code> qua Queue.</td></tr>
+      <tr><td>10. Mở case</td><td><code>_analyze_done()</code></td><td>Gọi <code>open_case()</code>; UI hiển thị tab Tổng quan.</td></tr>
+    </tbody>
+  </table>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · chọn nhánh và ghi dần</div>
+<pre>writer = CaseWriter(case, rp)
+if source.is_file():
+    rp.log('Đang tính SHA-256 file ảnh (chạy song song)...')
+    hasher, box = _hash_async(source)
+try:
+    svc = AnalysisService(rp, audit)
+    if source.is_dir():
+        result = svc.run(source, recover, sink=writer.add)
+    elif p.get('full_extract'):
+        folder = extract_archive(source, p['work_dir'], rp)
+        result = svc.run(folder, recover, sink=writer.add)
+    else:
+        result, folder = svc.run_archive(source, p['work_dir'], recover, sink=writer.add)
+    writer.finish(result)
+finally:
+    if hasher:
+        hasher.join()</pre>
+  </figure>
+  <p>Chú ý thứ tự: <code class='inline'>writer.finish()</code> chạy trước khi hash join; nếu hash lỗi, case đã ghi xong nhưng job vẫn báo lỗi. Đây là chủ ý để không mất công phân tích, nhưng cần ghi rõ trong báo cáo. Nếu muốn “tất cả hoặc không”, hãy kiểm tra hash trước khi finish.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không giải nén toàn bộ ảnh mặc định.</b> Ảnh có thể vài chục GB; trích xuất chọn lọc nhanh hơn và ít tốn đĩa. Chỉ dùng <code class='inline'>full_extract</code> khi người dùng chọn.</li>
+    <li><b>Không gọi <code class='inline'>finish()</code> trong <code class='inline'>finally</code> mà không kiểm tra lỗi.</b> Nếu parse lỗi giữa chừng, đừng tạo case “thành công một nửa” mà không đánh dấu.</li>
+    <li><b>Không tính hash trên thread UI.</b> Hash file vài GB sẽ treo app; dùng thread trong tiến trình nền như code hiện tại.</li>
+    <li><b>Không bỏ qua audit khi trích xuất.</b> Ghi số entry, số file chọn, dung lượng; đây là bằng chứng về phạm vi đã đọc.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.5</span> Luồng mở case và tra cứu</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Mở case phải nhanh và an toàn: chỉ đọc metadata, kiểm tra schema, hiển thị tổng quan; chưa nạp toàn bộ tin nhắn. Khi người dùng chọn tab hoặc gõ tìm kiếm, mới truy vấn theo trang. Đây là mô hình <b>lazy loading</b> — trì hoãn công việc cho đến khi cần.</p>
+  <p>SQLite không cho phép chia sẻ connection giữa nhiều thread một cách tùy tiện. Cách an toàn: một thread sở hữu connection, các thread khác gửi yêu cầu qua queue. Kết quả trả về kèm <b>token</b> để UI biết kết quả nào ứng với yêu cầu nào; nếu người dùng đổi bộ lọc liên tục, chỉ kết quả mới nhất được vẽ.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>AppController._open()</code> mở <code>CaseStore</code>, đọc <code>meta()</code>, đóng store, rồi gọi <code>view.show_result(meta, path)</code>. Sau đó <code>QueryWorker</code> được dùng cho các truy vấn nền. Worker mở <code>CaseStore</code> một lần, giữ connection, và lần lượt chạy job.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/app/query_worker.py</b> · “mới nhất thắng”</div>
+<pre>while True:
+    item = self._jobs.get()
+    if item is None:
+        break
+    while True:                    # bỏ yêu cầu cũ chưa chạy
+        try:
+            nxt = self._jobs.get_nowait()
+        except queue.Empty:
+            break
+        item = nxt
+    token, fn = item
+    try:
+        self._put((token, fn(store), None))
+    except Exception as exc:
+        self._put((token, None, f'{type(exc).__name__}: {exc}'))</pre>
+  </figure>
+  <p>Hàng đợi kết quả có <code class='inline'>maxsize=200</code>; khi đầy, worker bỏ kết quả cũ nhất. Điều này ngăn bộ nhớ phình nếu UI chậm, nhưng cũng có nghĩa UI có thể bỏ lỡ một kết quả trung gian — chấp nhận được vì kết quả mới nhất sẽ thay thế.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không mở connection mới cho mỗi lần gõ phím.</b> Tạo/đóng connection liên tục rất chậm; giữ một worker connection.</li>
+    <li><b>Không dùng chung connection giữa các thread.</b> SQLite có thể báo <code class='inline'>ProgrammingError</code> hoặc dữ liệu không nhất quán; một thread sở hữu.</li>
+    <li><b>Không bỏ token.</b> Nếu không, kết quả của bộ lọc cũ có thể ghi đè bộ lọc mới, gây “nhảy” dữ liệu.</li>
+    <li><b>Không truy vấn cả bảng khi mới mở case.</b> Chỉ đếm và lấy trang đầu; các tab khác truy vấn khi được chọn.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.6</span> Luồng tác vụ nền, hủy và pump</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Mô hình tiến trình nền gồm: <b>cha</b> (UI) tạo tiến trình <b>con</b>, con chạy hàm job và gửi thông điệp nhỏ qua queue; cha có một thread đọc queue, chuyển sự kiện vào hàng đợi UI; UI gọi <code class='inline'>after()</code> để xử lý từng ít một. Khi hủy, cha gọi <code class='inline'>terminate()</code>; con có thể chết đột ngột, nên cha phải bắt <code class='inline'>EOFError</code>/<code class='inline'>OSError</code> và kết thúc trạng thái thay vì treo.</p>
+  <p>Vì sao dùng <code class='inline'>spawn</code> thay vì <code class='inline'>fork</code>? Trên Windows chỉ có spawn; trên macOS, fork với Tk/thread dễ lỗi. Spawn khởi động chậm hơn nhưng sạch trạng thái, an toàn khi đóng gói.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>TaskRunner</code> dùng <code class='inline'>mp.get_context('spawn')</code>, tạo <code class='inline'>Queue</code> và <code class='inline'>Process</code>. <code class='inline'>_child_main()</code> import module theo tên, gọi hàm, gửi <code class='inline'>done</code> hoặc <code class='inline'>error</code>. <code class='inline'>_pump()</code> đọc queue với timeout 0,2 giây; nếu process chết mà không gửi gì, nó lấy nốt message rồi báo lỗi.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/tasks.py</b> · tạo tiến trình</div>
+<pre>self._ctx = mp.get_context('spawn')
+q = self._ctx.Queue()
+proc = self._ctx.Process(target=_child_main,
+                         args=(module, func, params, q), daemon=True)
+proc.start()
+threading.Thread(target=self._pump, args=(task, q, on_log, on_progress,
+                                          on_finish, on_status), daemon=True).start()</pre>
+  </figure>
+  <p><code>AppController.pump()</code> là nơi duy nhất chạm widget. Nó gom log (tối đa 400 dòng/nhịp), cập nhật progress/stage, làm mới bảng tiến trình mỗi giây, rồi xử lý sự kiện trong ngân sách 12 ms. Nếu callback lỗi, nó ghi audit và log, không ném ra ngoài.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không <code class='inline'>join()</code> tiến trình trên luồng UI.</b> Nếu con treo, UI treo theo. Hãy để thread đọc queue xử lý và dùng trạng thái “đang hủy”.</li>
+    <li><b>Không gửi object lớn qua <code class='inline'>Queue</code>.</b> Queue dùng pickle; hàng triệu Message sẽ tốn RAM/CPU. Chỉ gửi dict nhỏ hoặc đường dẫn.</li>
+    <li><b>Không quên <code class='inline'>freeze_support()</code>.</b> Thiếu nó, bản đóng gói có thể spawn lại chính app vô hạn hoặc lỗi im lặng.</li>
+    <li><b>Không bỏ qua nhánh process chết đột ngột.</b> Luôn có timeout và trạng thái kết thúc; nếu không, progress kẹt 100% mãi mãi.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>3.7</span> Luồng xuất dữ liệu và báo cáo</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Xuất dữ liệu là một job riêng, không chạy trên UI. Dữ liệu được đọc theo trang/từng lô để RAM không phình. Mỗi định dạng có đặc điểm: CSV nhẹ nhưng mất định dạng; Excel có nhiều sheet/định dạng; Word phù hợp báo cáo; JSON phù hợp trao đổi máy. Cần ghi kèm metadata (nguồn, hash, múi giờ, số bản ghi) để người đọc hiểu ngữ cảnh.</p>
+  <p>Với vụ việc lớn, chiến lược là <b>streaming</b>: mở file, ghi header, lặp từng trang, ghi tiếp. Với vụ việc nhỏ, có thể dựng DataFrame để giữ định dạng đầy đủ. Ngưỡng chuyển đổi phải rõ và được log.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>export_job()</code> nhận <code class='inline'>dataset</code> (messages/contacts/calls/conversations/profile/logs), mở <code class='inline'>CaseStore</code>, lấy metadata, rồi gọi <code class='inline'>ExportService</code>. Với messages, nếu tổng ≤ <code class='inline'>SMALL_EXPORT=200_000</code>, dùng DataFrame; nếu lớn hơn, dùng <code class='inline'>rows_in_pages()</code> ghi theo lô 5.000 dòng.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · xuất theo lô</div>
+<pre>total = store.count(Query(), tz)
+df = store.to_dataframe(tz) if total &lt;= SMALL_EXPORT else None
+if df is not None:
+    out = svc.export_messages(df, p['dest'], p['fmt'], info, links=links)
+else:
+    out = svc.export_by_batches(headers, rows_in_pages(store, tz),
+                                p['dest'], p['fmt'], info, links=links)</pre>
+  </figure>
+  <p>Sau khi xuất, <code class='inline'>export_job()</code> ghi <code class='inline'>audit_log.json</code> vào thư mục đích và trả về các mục audit mới. Controller nối các mục này vào audit phiên. Báo cáo Word dùng <code class='inline'>ReportService</code> và template <code class='inline'>Report.docx</code>, cũng chạy trong tiến trình nền.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không ghi toàn bộ DataFrame vào RAM với 1 triệu dòng.</b> Dùng ngưỡng và streaming; theo dõi RSS trong tab tiến trình.</li>
+    <li><b>Không quên BOM/encoding cho CSV tiếng Việt.</b> Excel thường cần UTF-8 BOM; nếu không, dấu bị lỗi.</li>
+    <li><b>Không xuất dữ liệu nhạy cảm mà không ghi audit.</b> Ghi ai xuất, lúc nào, dataset nào, đích đến; đây là yêu cầu của chuỗi bảo toàn.</li>
+    <li><b>Không để file xuất dở bị coi là thành công.</b> Ghi file tạm rồi đổi tên; nếu lỗi, xóa file tạm và báo rõ.</li>
+  </ul>
+</div>
+
+<div class='note ok'>
+  <b>Tóm tắt chương 3 — một chiều, có điểm dừng, có thể hủy</b>
+  <ul>
+    <li><b>Controller không parse.</b> Nó xác thực đầu vào, chọn job và chuyển kết quả; mọi hiểu biết định dạng nằm trong core.</li>
+    <li><b>Job chạy trong tiến trình con.</b> Chỉ dữ liệu nhỏ, có cấu trúc được gửi qua Queue; không gửi cả bảng hay DataFrame.</li>
+    <li><b>Case DB là biên giới.</b> UI không bao giờ đọc DB gốc sau khi phân tích; mọi truy vấn đi qua CaseStore chỉ đọc.</li>
+    <li><b>Hủy là hợp tác.</b> Job kiểm tra cờ hủy ở các mốc; UI không join hay kill mù, mà chuyển sang trạng thái “đang hủy”.</li>
+    <li><b>Xuất dữ liệu cũng là job.</b> Ghi theo lô, có audit và hash; không chặn vòng lặp sự kiện của Tkinter.</li>
+  </ul>
+</div>
+<!-- ch4.html -->
+<section class='chapter-opener' data-title='Chương 4 · Giao diện và các chức năng tra cứu'>
+  <div class='ghost'>04</div>
+  <div class='kicker'>Chương 04 · Giao diện &amp; tra cứu</div>
+  <h1>Biến dữ liệu thành câu trả lời mà người điều tra có thể đọc.</h1>
+  <p class='lede'>Một parser tốt vẫn vô dụng nếu người dùng không tìm được tin nhắn mình cần. Chương này đi qua từng tab, từ bảng tin nhắn, danh bạ, cuộc gọi đến hồ sơ 360°, và giải thích cách phân trang, tìm kiếm, ảnh thu nhỏ, xuất dữ liệu được thiết kế để vừa nhanh vừa đúng.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Mô tả bố cục MainView và trách nhiệm của từng tab.</li>
+      <li>Viết bộ lọc có phân trang, sắp xếp và debounce an toàn.</li>
+      <li>Giải thích cách ảnh thu nhỏ và chi tiết dòng được tải theo nhu cầu.</li>
+      <li>Xây dựng hồ sơ liên hệ 360° từ nhiều nguồn dữ liệu.</li>
+      <li>Xuất đúng phạm vi dữ liệu và bảo vệ tệp đính kèm.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>Treeview · Query · 360° · Export</div>
+</section>
+
+<h2><span class='num'>4.1</span> Bố cục MainView và các tab</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Giao diện desktop nên được tổ chức theo <b>mục tiêu của người dùng</b>, không theo cấu trúc bảng dữ liệu. Người điều tra thường bắt đầu bằng “ai, khi nào, nói gì”, sau đó mới đi sâu vào một liên hệ. Vì vậy các tab tự nhiên là: Tin nhắn, Danh bạ, Hồ sơ liên hệ, Cuộc gọi, Tổng quan, Nhật ký. Mỗi tab trả lời một câu hỏi khác nhau.</p>
+  <p>Bố cục cần có <b>trạng thái</b>: đang mở case nào, đang lọc gì, đang chạy tác vụ gì. Nếu người dùng không biết dữ liệu đang được lọc, họ dễ kết luận sai rằng “không có tin nhắn”. Do đó, thanh trạng thái, số đếm và nhãn bộ lọc phải luôn hiển thị.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>MainView</code> gồm vùng chọn nguồn (file ảnh/thư mục/case), các nút hành động, <code>ttk.Notebook</code> chứa tab, thanh tiến trình và tab Nhật ký. Khi chưa có dữ liệu, một màn hình “Chào mừng” với ba nút được hiện thay cho bảng; sau khi phân tích, vùng chọn nguồn thu gọn để nhường chỗ cho dữ liệu.</p>
+  <table>
+    <thead><tr><th>Tab</th><th>Câu hỏi trả lời</th><th>Nguồn dữ liệu</th></tr></thead>
+    <tbody>
+      <tr><td>Tin nhắn</td><td>Ai nói gì, khi nào, theo thứ tự nào?</td><td><code>messages</code> + bộ lọc</td></tr>
+      <tr><td>Danh bạ</td><td>Những liên hệ nào xuất hiện, ai nhắn nhiều nhất?</td><td><code>contacts</code></td></tr>
+      <tr><td>Hồ sơ liên hệ</td><td>Toàn cảnh một người: tin nhắn, cuộc gọi, tệp.</td><td><code>messages</code> + <code>calls</code></td></tr>
+      <tr><td>Lịch sử cuộc gọi</td><td>Gọi ai, lúc nào, bao lâu, kết quả?</td><td><code>calls</code> (hoặc BinNet cũ)</td></tr>
+      <tr><td>Tổng quan</td><td>Vụ việc có bao nhiêu dữ liệu, khoảng thời gian nào?</td><td><code>meta</code> + tổng hợp</td></tr>
+      <tr><td>Nhật ký</td><td>Phần mềm đã làm gì, lỗi gì, xuất gì?</td><td>log + audit</td></tr>
+    </tbody>
+  </table>
+  <p>Các tab dùng chung <code>ResultTable</code> (Treeview + scrollbar + phân trang). Controller giữ <code>profile_uid</code> khi người dùng double-click một liên hệ; tab Hồ sơ đọc UID này và tải dữ liệu. Nhờ vậy không cần truyền cả đối tượng contact qua các tab.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không nhồi mọi thứ vào một bảng.</b> Tab giúp giảm tải nhận thức và cho phép mỗi màn hình có cột/bộ lọc phù hợp.</li>
+    <li><b>Không để trạng thái lọc “ẩn”.</b> Luôn hiển thị bộ lọc đang áp dụng và số kết quả; nếu không, người dùng dễ báo sai “mất dữ liệu”.</li>
+    <li><b>Không dựng lại toàn bộ tab khi đổi case.</b> Reset model, hủy callback cũ, đóng store cũ; nếu không sẽ rò rỉ bộ nhớ và hiện dữ liệu vụ trước.</li>
+    <li><b>Không dùng màu làm tín hiệu duy nhất.</b> Nhãn trạng thái phải có chữ; người mù màu vẫn đọc được.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.2</span> Tìm kiếm, lọc, sắp xếp và phân trang</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Ba thao tác tưởng như đơn giản — tìm, lọc, sắp xếp — lại là nơi dễ sinh lỗi nhất. Các vấn đề thường gặp: tìm kiếm phân biệt hoa/thường, không escape ký tự đại diện, sắp xếp không ổn định, phân trang không có thứ tự xác định, và truy vấn lại quá nhiều khi người dùng đang gõ. Mỗi vấn đề đều có cách xử lý chuẩn.</p>
+  <p><b>Debounce</b> là trì hoãn hành động cho đến khi người dùng ngừng gõ một khoảng ngắn (ở đây 250 ms). Nó giảm số truy vấn từ “mỗi ký tự” xuống “mỗi lần dừng”. <b>Phân trang</b> dùng <code class='inline'>LIMIT/OFFSET</code> với <code class='inline'>ORDER BY</code> xác định; nếu dữ liệu thay đổi giữa các trang, cần khóa snapshot hoặc chấp nhận sai lệch nhỏ.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>Query</code> giữ <code class='inline'>text</code>, <code class='inline'>column</code>, <code class='inline'>exact</code>, <code class='inline'>status</code>, <code class='inline'>sort_key</code>, <code class='inline'>ascending</code>. <code class='inline'>_where()</code> tìm trên các cột shadow chữ thường bằng <code class='inline'>instr()</code>, tránh wildcard; riêng cột thời gian được chuyển múi giờ trong SQL. <code class='inline'>_order()</code> đặt <code class='inline'>ts IS NULL</code> lên cuối và thêm <code class='inline'>id</code> làm khóa phụ để thứ tự ổn định.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · tìm không phân biệt hoa/thường</div>
+<pre>needle = text.lower()
+keys = [q.column] if q.column else ['time'] + [k for k in TEXT_KEYS if k in self.visible_keys()]
+parts = []
+for k in keys:
+    if k == 'time':
+        expr = "strftime('%Y-%m-%d %H:%M:%S', ts / 1000 + ?, 'unixepoch')"
+        params.append(int(round(tz_hours * 3600)))
+    else:
+        expr = SHADOW.get(k) or f'lower({k})'
+    parts.append(f'instr({expr}, ?) &gt; 0')
+    params.append(needle)
+clauses.append('(' + ' OR '.join(parts) + ')')</pre>
+  </figure>
+  <p>UI dùng <code class='inline'>trace_add('write', ...)</code> để hẹn giờ 250 ms; mỗi lần gõ lại hủy hẹn cũ bằng <code class='inline'>after_cancel</code>. Khi người dùng nhấn Enter, truy vấn chạy ngay. Số trang được tính từ <code class='inline'>count()</code>; nút trước/sau bị vô hiệu ở biên.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code class='inline'>LIKE '%...%'</code> mà không escape.</b> <code class='inline'>%</code> và <code class='inline'>_</code> là wildcard; <code class='inline'>instr()</code> tránh vấn đề này và phù hợp tìm chuỗi con.</li>
+    <li><b>Không truy vấn mỗi ký tự.</b> Debounce 200–300 ms; hủy timer cũ; không chạy song song nhiều truy vấn giống nhau.</li>
+    <li><b>Không dùng <code class='inline'>OFFSET</code> lớn trên bảng triệu dòng.</b> Càng về sau càng chậm; với dữ liệu rất lớn, dùng keyset pagination (<code class='inline'>WHERE (ts,id) &lt; (?,?)</code>).</li>
+    <li><b>Không sắp xếp theo cột không có trong danh sách cho phép.</b> Kiểm tra <code class='inline'>SORTABLE</code> trước khi nội suy tên cột vào SQL.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.3</span> Bảng tin nhắn, ảnh thu nhỏ và chi tiết dòng</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Bảng dữ liệu lớn không nên hiển thị tất cả cùng lúc. <b>Ảo hóa</b> hoặc <b>phân trang</b> chỉ vẽ những dòng người dùng đang thấy. Với ảnh, càng phải trì hoãn: đọc và giải mã ảnh rất tốn CPU/RAM; chỉ tạo thumbnail cho dòng hiện tại và cache theo khóa nội dung. <b>Chi tiết dòng</b> là nơi hiển thị đầy đủ nội dung dài, metadata BinNet, đường dẫn, nguồn và trạng thái phục hồi.</p>
+  <p>An toàn tệp là bắt buộc: không mở đường dẫn tùy ý từ dữ liệu; phải kiểm tra tệp nằm trong thư mục đính kèm đã biết, tránh path traversal và tránh chạy file thực thi. Với ảnh, xử lý EXIF orientation và fallback khi thiếu Pillow.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>ResultTable</code> nhận danh sách cột và một callback tải trang; nó không biết SQL. Mỗi dòng có iid là <code class='inline'>id</code> trong case DB. Double-click mở <code>RowDetailDialog</code>, nạp chi tiết từ dòng đã có và (nếu cần) đọc thêm <code class='inline'>binnet_raw</code>. Ảnh thu nhỏ dùng <code class='inline'>make_thumbnail()</code>, khóa cache theo <code class='inline'>source_identity()</code> và <code class='inline'>thumb_key()</code>; ảnh lỗi hiện placeholder, không làm sập bảng.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/thumbnails.py</b> · khóa cache ổn định</div>
+<pre>def thumb_key(path: Path) -&gt; str:
+    st = path.stat()
+    raw = f'{source_identity(path)}|{st.st_size}|{st.st_mtime_ns}'
+    return hashlib.sha1(raw.encode('utf-8')).hexdigest()</pre>
+  </figure>
+  <p>Khi mở tệp đính kèm, controller kiểm tra đường dẫn đã resolve nằm dưới một <code class='inline'>AttachmentSource</code> hợp lệ. Nếu không, nó từ chối và ghi log. Với archive, tệp được trích xuất vào thư mục làm việc trước khi mở; không chạy trực tiếp từ đường dẫn trong ZIP.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không tạo thumbnail cho toàn bộ 100.000 dòng.</b> Chỉ dòng hiển thị; cache có giới hạn; hủy yêu cầu cũ khi cuộn nhanh.</li>
+    <li><b>Không mở đường dẫn trực tiếp từ cột <code>local_path</code>.</b> Kiểm tra resolve + prefix; dữ liệu có thể bị sửa để trỏ ra ngoài.</li>
+    <li><b>Không hiển thị HTML trong Tk.</b> Nội dung tin nhắn là văn bản thuần; nếu cần link, tách và dùng <code>webbrowser</code> có kiểm soát.</li>
+    <li><b>Không chặn UI khi đọc ảnh lớn.</b> Dùng hàng đợi/worker và giới hạn kích thước; ảnh vài chục MB có thể treo vài giây.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.4</span> Danh bạ và lịch sử cuộc gọi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Danh bạ trong ứng dụng chat không chỉ là danh sách tên. Nó là <b>tổng hợp theo UID</b>: số tin nhắn, số tin đã gửi, tin cuối, tên hiển thị, số điện thoại, nguồn. Tổng hợp sẵn khi phân tích giúp tab Danh bạ mở nhanh, nhưng phải định nghĩa rõ “tin nhắn” là tin 1-1 hay gồm cả nhóm, và “đã gửi” đếm theo chiều nào.</p>
+  <p>Cuộc gọi thường không nằm trong bảng riêng của Zalo cũ; chúng là bản ghi đặc biệt trong luồng tin nhắn hoặc metadata BinNet. Parser phải nhận diện loại, thời lượng, kết quả (đã kết nối/không trả lời/bận), hướng (đi/đến) và liên kết với liên hệ. Nếu không, tab cuộc gọi sẽ rỗng dù dữ liệu vẫn còn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>CaseWriter.finish()</code> tổng hợp <code class='inline'>contacts</code> từ messages, lấy tên từ danh bạ và số điện thoại từ <code class='inline'>phones</code>. <code class='inline'>CaseStore.contacts()</code> hỗ trợ tìm theo tên/UID/điện thoại, giới hạn 5.000 dòng; nếu case cũ thiếu cột <code class='inline'>phone</code>, nó trả chuỗi rỗng thay vì lỗi. Tab Cuộc gọi đọc bảng <code class='inline'>calls</code>; nếu case cũ chưa có bảng này, <code class='inline'>_call_rows_for()</code> quét BinNet để dựng lại.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/store/case_store.py</b> · tương thích case cũ</div>
+<pre>def _contact_columns(self) -&gt; set[str]:
+    try:
+        return {r[1].lower() for r in self.con.execute('PRAGMA table_info(contacts)')}
+    except sqlite3.Error:
+        return set()
+
+phone = 'phone' if 'phone' in self._contact_columns() else 'NULL'
+sql = f'SELECT uid, name, {phone}, messages, sent, last_ts, source FROM contacts'</pre>
+  </figure>
+  <p>Double-click một liên hệ đặt <code class='inline'>profile_uid</code> và chuyển sang tab Hồ sơ. Tab Cuộc gọi có bộ lọc riêng, debounce 250 ms, và nút xuất dataset <code class='inline'>calls</code>. Cả hai tab đều giới hạn 5.000 dòng hiển thị; muốn xem đủ, dùng tìm kiếm hoặc xuất.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không đếm tin nhóm như tin 1-1</b> khi hiển thị “tin nhắn với liên hệ”. Ghi rõ định nghĩa trong tooltip/báo cáo.</li>
+    <li><b>Không coi UID là số điện thoại.</b> UID có thể là số nội bộ; số điện thoại là trường riêng, có thể thiếu.</li>
+    <li><b>Không bỏ qua case cũ.</b> Kiểm tra schema trước khi truy vấn; thiếu bảng/cột thì fallback, không để tab trắng.</li>
+    <li><b>Không hiển thị 20.000 liên hệ cùng lúc.</b> Giới hạn + tìm kiếm; nếu cần toàn bộ, dùng xuất CSV.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.5</span> Hồ sơ liên hệ 360° và timeline</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Hồ sơ 360°</b> là góc nhìn tổng hợp về một chủ thể: ai, liên hệ thế nào, nói gì, gọi khi nào, gửi tệp gì, trong khoảng thời gian nào. Giá trị của nó nằm ở việc <b>hợp nhất nhiều nguồn</b> và <b>giữ thứ tự thời gian</b>. Một timeline tốt giúp phát hiện mẫu hành vi mà bảng tin nhắn đơn lẻ khó thấy.</p>
+  <p>Thiết kế cần tránh hai cực đoan: chỉ hiện tin nhắn (bỏ sót cuộc gọi/tệp) hoặc trộn mọi thứ không phân loại (quá tải). Cách tốt là có bộ lọc theo loại sự kiện, khoảng ngày, và các thẻ tổng quan (số tin, số cuộc gọi, tệp, lần đầu/cuối).</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>CaseStore.contact_profile()</code> trả thống kê và thông tin định danh; <code class='inline'>contact_timeline()</code> hợp nhất message, call và attachment thành danh sách sự kiện, sắp xếp mới nhất trước. Tab Hồ sơ hiển thị thẻ tổng quan, bộ lọc loại/ngày, bảng timeline và nút xuất riêng cho UID đang chọn.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/app/main_view.py</b> · nạp hồ sơ theo lô</div>
+<pre>PROFILE_LIMIT = 5000     # số sự kiện mới nhất nạp cho một hồ sơ
+PROFILE_CHUNK = 300      # chèn dần để hồ sơ lớn không chặn giao diện
+
+for start in range(0, len(rows), PROFILE_CHUNK):
+    chunk = rows[start:start + PROFILE_CHUNK]
+    self.profile_tree.insert('', 'end', values=chunk)
+    self.after(1, ...)   # nhường vòng lặp sự kiện giữa các lô</pre>
+  </figure>
+  <p>Khi xuất hồ sơ, <code class='inline'>profile_uid</code> được truyền vào job; export lấy đủ dữ liệu của UID đó, không bị giới hạn 5.000 dòng hiển thị. Đây là điểm quan trọng: <b>giới hạn hiển thị không được cắt dữ liệu xuất</b>.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không trộn sự kiện không có thời gian vào timeline mà không đánh dấu.</b> Đặt chúng ở cuối hoặc tab riêng; đừng để <code>None</code> thành 1970.</li>
+    <li><b>Không tải toàn bộ hồ sơ rồi mới vẽ.</b> Chèn theo lô 300 và <code>after(1)</code> để UI vẫn phản hồi.</li>
+    <li><b>Không giới hạn dữ liệu xuất theo số dòng hiển thị.</b> Tham số <code>profile_uid</code> phải được xử lý riêng trong export.</li>
+    <li><b>Không suy đoán quan hệ từ tên trùng.</b> Liên kết bằng UID; tên có thể trùng hoặc đổi.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>4.6</span> Xuất dữ liệu, báo cáo và tệp đính kèm</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Xuất dữ liệu là thao tác <b>nhạy cảm</b>: nó tạo bản sao ngoài case DB, có thể bị thất lạc hoặc sửa. Vì vậy cần ghi audit, đặt tên rõ, chọn đúng phạm vi, và cảnh báo khi xuất dữ liệu nhạy cảm. Với tệp đính kèm, cần quyết định có copy hay chỉ giữ đường dẫn; copy làm bộ xuất lớn hơn nhưng tự chứa.</p>
+  <p>Định dạng có giới hạn kỹ thuật: Excel tối đa 1.048.576 dòng/trang tính; CSV không giữ định dạng; HTML nhẹ nhưng không phù hợp dữ liệu cực lớn. Phần mềm nên tự chọn chiến lược và thông báo, thay vì để người dùng phát hiện lỗi sau khi chờ lâu.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Menu xuất ánh xạ tab hiện tại sang dataset: Tin nhắn → <code class='inline'>messages</code>, Danh bạ → <code class='inline'>contacts</code>, Hồ sơ → <code class='inline'>profile</code>, Cuộc gọi → <code class='inline'>calls</code>, Tổng quan → <code class='inline'>conversations</code>, Nhật ký → <code class='inline'>logs</code>. Hộp thoại cho chọn định dạng (XLSX/CSV/HTML), thư mục đích, có copy tệp đính kèm hay không.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/services/export_service.py</b> · ghi CSV an toàn cho tiếng Việt</div>
+<pre>with open(out, 'w', encoding='utf-8-sig', newline='') as fd:
+    writer = csv.writer(fd)
+    writer.writerow(headers)
+    for batch in batches:
+        writer.writerows([self._excel_safe(v) for v in row] for row in batch)
+        rows += len(batch)</pre>
+  </figure>
+  <p>Sau khi ghi xong, <code class='inline'>ExportService</code> tính SHA-256 của file xuất và thêm mục <code class='inline'>export</code> vào audit. Với tệp đính kèm, <code class='inline'>copy_attachments()</code> copy từ thư mục đã trích xuất hoặc trích tiếp từ archive; mỗi nguồn được ghi audit. Tùy chọn xóa thư mục giải nén chỉ được bật khi có marker <code class='inline'>.zalo_extracted</code> và sau khi xuất thành công.</p>
+  <div class='note warn'><b>Cảnh báo:</b> CSV/Excel có thể bị <b>formula injection</b> nếu nội dung bắt đầu bằng <code class='inline'>=</code>, <code class='inline'>+</code>, <code class='inline'>-</code>, <code class='inline'>@</code>. Phiên bản hiện tại mới xử lý số 0 đầu; khi mở file từ nguồn không tin cậy, hãy thêm bước vô hiệu hóa công thức hoặc mở ở chế độ Protected View.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không xuất toàn bộ vụ việc khi người dùng chỉ muốn một liên hệ.</b> Dùng <code>profile_uid</code>; xác nhận phạm vi trước khi chạy.</li>
+    <li><b>Không copy tệp đính kèm nếu không cần.</b> Có thể rất lớn; chỉ copy khi người dùng chọn, và hiển thị dung lượng ước tính.</li>
+    <li><b>Không xóa thư mục giải nén trước khi kiểm tra xuất xong.</b> Chỉ xóa sau khi file đích tồn tại và hash đã ghi audit.</li>
+    <li><b>Không bỏ qua kiểm tra công thức.</b> Với CSV/Excel, prefix <code>'</code> hoặc escape các ký tự nguy hiểm trước khi ghi.</li>
+  </ul>
+</div>
+
+<div class='note ok'>
+  <b>Tóm tắt chương 4 — giao diện không được làm hỏng dữ liệu</b>
+  <ul>
+    <li><b>UI chỉ đọc qua store.</b> Không mở DB bằng chế độ ghi, không sửa trực tiếp widget để thay dữ liệu.</li>
+    <li><b>Mọi truy vấn nặng đi qua worker.</b> Một thread sở hữu connection; UI chỉ nhận kết quả kèm token.</li>
+    <li><b>Phân trang ở SQL, không ở Python.</b> Chỉ lấy đúng trang cần hiển thị; đếm tổng bằng truy vấn riêng.</li>
+    <li><b>Xuất dữ liệu phải có audit và hash.</b> Ghi rõ phạm vi, thời gian, định dạng và cảnh báo formula injection.</li>
+    <li><b>Tệp đính kèm là tùy chọn.</b> Không copy hàng loạt; hiển thị dung lượng và xác nhận trước khi chạy.</li>
+  </ul>
+</div>
+<!-- ch5.html -->
+<section class='chapter-opener' data-title='Chương 5 · Phục hồi dữ liệu đã bị xóa'>
+  <div class='ghost'>05</div>
+  <div class='kicker'>Chương 05 · Phục hồi dữ liệu</div>
+  <h1>Khi dữ liệu “đã xóa” vẫn còn nằm trên đĩa.</h1>
+  <p class='lede'>Đây là chương kỹ thuật nhất của tài liệu. Ta sẽ mổ xẻ cách SQLite lưu trang, cell và bản ghi; vì sao lệnh DELETE không thực sự xóa byte; WAL, journal, freeblock và freelist lưu lại những gì; rồi đi từng bước qua thuật toán phục hồi của Zalo Analyzer. Cuối chương là giới hạn pháp lý — điều quan trọng không kém code.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Giải thích DELETE, UPDATE, VACUUM và checkpoint ảnh hưởng đến khả năng phục hồi.</li>
+      <li>Đọc được trang b-tree lá, cell, varint, serial type và bản ghi SQLite.</li>
+      <li>Phân biệt WAL, rollback journal, freeblock, freelist.</li>
+      <li>Hiểu và kiểm chứng thuật toán <code>recover_deleted()</code>.</li>
+      <li>Phân loại đúng “Đã bị xóa”, “Đã bị sửa/thu hồi”, “Đổi thuộc tính”.</li>
+      <li>Nhận diện giới hạn và dấu hiệu chống phục hồi.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>SQLite · WAL · Journal · Carving</div>
+</section>
+
+<h2><span class='num'>5.1</span> Xóa trong SQLite thực sự xảy ra như thế nào?</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>SQLite lưu dữ liệu trong các <b>trang</b> (page) có kích thước cố định, thường 4.096 byte. Một bảng là một cây B-tree; dữ liệu nằm ở các trang lá. Khi bạn chạy <code class='inline'>DELETE</code>, SQLite không ghi số 0 lên toàn bộ vùng chứa dòng đó. Nó thường chỉ:</p>
+  <ol>
+    <li>Đánh dấu cell không còn dùng bằng cách cập nhật mảng con trỏ cell và vùng nội dung tự do của trang;</li>
+    <li>Thêm vùng vừa giải phóng vào <b>freeblock</b> (danh sách khối trống trong trang);</li>
+    <li>Nếu trang trống hoàn toàn, đưa trang vào <b>freelist</b> (danh sách trang chưa cấp phát).</li>
+  </ol>
+  <p>Byte cũ vẫn nằm đó cho đến khi bị ghi đè bởi dữ liệu mới. <code class='inline'>UPDATE</code> còn nhẹ nhàng hơn với người điều tra: nó ghi một phiên bản mới của dòng/trang, còn phiên bản cũ có thể còn trong WAL, journal hoặc vùng trống. <b>VACUUM</b> thì khác: nó xây lại toàn bộ file, thường xóa sạch dấu vết cũ. <b>secure_delete=ON</b> ghi đè bằng số 0 trước khi giải phóng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Mô-đun <code>recovery/</code> được thiết kế quanh đúng mô hình đó. Nó không đọc bảng qua SQL; nó mở file ở chế độ nhị phân, đọc header 100 byte, rồi quét từng trang. Với mỗi trang lá, nó lấy các cell còn sống, sau đó <b>carve</b> thêm các bản ghi nằm trong freeblock và vùng chưa cấp phát. Với WAL và journal, nó đọc các phiên bản trang cũ.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/recover.py</b> · nguồn dữ liệu được quét</div>
+<pre># 1) WAL: khung đã commit, chưa commit, khung cũ
+# 2) journal rollback: bản CŨ của trang trước khi bị sửa/xóa
+# 3) file DB gốc: trang lá + freeblock + vùng chưa cấp phát
+# 4) freelist: phần còn lại của trang thân chưa bị ghi đè
+for values, rowid, region in scan_leaf_page(page, spec, usable, enc, db_page,
+                                           carve_freeblocks=not exact_rows):
+    consider(values, rowid, f'DB gốc, trang {pgno}, {REGION_VN[region]}')</pre>
+  </figure>
+  <p><code>include_db_pages=True</code> là mặc định. Khi WAL/journal đã cho bản ghi chính xác, phần carve freeblock trong DB gốc được tắt (<code class='inline'>carve_freeblocks=not exact_rows</code>) để tránh sinh bản ghi “gần giống” cho cùng một dòng, khó phân biệt với bản ghi thật.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không mở chứng cứ bằng chế độ đọc-ghi.</b> Chỉ cần SQLite mở connection bình thường, nó có thể checkpoint WAL hoặc rollback journal, phá mất đúng thứ cần phục hồi. Dùng bản sao và chế độ chỉ đọc.</li>
+    <li><b>Không chạy <code>VACUUM</code> trên bản sao trước khi phục hồi.</b> VACUUM xây lại file và có thể xóa sạch freeblock/freelist.</li>
+    <li><b>Không hứa “phục hồi 100%”.</b> Kết quả phụ thuộc thiết bị, filesystem, secure_delete, thời gian và việc app đã ghi đè bao nhiêu.</li>
+    <li><b>Không bỏ qua <code>secure_delete</code>.</b> Nếu bật và không có WAL/journal, gần như không còn gì; hãy nói rõ thay vì trình bày kết quả rỗng như “không có tin nhắn”.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.2</span> Trang b-tree, cell, varint và bản ghi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Mỗi trang có header và vùng nội dung. Với <b>trang lá bảng</b> (page type <code class='inline'>0x0D</code>), header 8 byte gồm: loại trang, số ô trống đầu, số cell, vị trí bắt đầu vùng nội dung, số byte phân mảnh. Tiếp theo là <b>mảng con trỏ cell</b> (2 byte mỗi ô), trỏ đến từng cell trong vùng nội dung. Cell của bảng gồm: <b>payload length</b> (varint), <b>rowid</b> (varint), rồi payload — chính là bản ghi.</p>
+  <p><b>Varint</b> của SQLite dài 1–9 byte, mỗi byte 7 bit, byte cuối có bit cao bằng 0. <b>Bản ghi</b> bắt đầu bằng header size (varint), sau đó là dãy <b>serial type</b> (varint), rồi phần body chứa giá trị. Serial type quyết định kiểu và kích thước: 0 = NULL, 1–6 = số nguyên có dấu 1/2/3/4/6/8 byte, 7 = float 8 byte, 8/9 = hằng 0/1, ≥12 = text hoặc blob. Hiểu đúng serial type là điều kiện để không đọc lệch cột.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>sqlite_format.py</code> cài đặt đầy đủ các hàm trên. <code class='inline'>read_varint()</code> đọc tối đa 9 byte; <code class='inline'>serial_size()</code> tính kích thước; <code class='inline'>decode_value()</code> giải mã số, float, text theo encoding của DB; <code class='inline'>parse_leaf_cell()</code> xử lý cả <b>overflow page</b> khi payload dài hơn phần local. <code class='inline'>scan_leaf_page()</code> đi qua mảng cell, kiểm tra biên và bỏ qua cell hỏng.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/sqlite_format.py</b> · đọc cell và overflow</div>
+<pre>plen, p = read_varint(page, off)
+rowid, p = read_varint(page, p)
+x = usable - 35
+if plen &lt;= x:
+    local = plen
+else:
+    m = ((usable - 12) * 32 // 255) - 23
+    k = m + ((plen - m) % (usable - 4))
+    local = k if k &lt;= x else m
+payload = page[p:p + local]
+if plen &gt; local:              # đọc tiếp các trang overflow
+    ...
+values, _ = parse_record(payload, 0, len(payload), enc)
+return Cell(values, rowid)</pre>
+  </figure>
+  <p>Điểm tinh tế: <code class='inline'>usable</code> = page size trừ reserved bytes ở cuối trang. Công thức <code class='inline'>local</code> là công thức chính thức của SQLite, không phải “35 byte cố định”; nếu làm sai, cell dài sẽ đọc lệch và bản ghi rác xuất hiện. Dự án còn kiểm tra <b>tính hợp lý</b>: cột thời gian phải là mili-giây trong khoảng 2008–2100 và dùng serial type 5/6; bảng không có thời gian thì cột khóa phải là số dương.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không giả định page size 4.096.</b> Đọc header tại offset 16; <code class='inline'>1</code> có nghĩa là 65.536. Reserved bytes ở offset 20 ảnh hưởng <code class='inline'>usable</code>.</li>
+    <li><b>Không bỏ qua overflow page.</b> Tin nhắn dài, JSON lớn, blob ảnh đều có thể tràn; thiếu bước này sẽ cắt cụt nội dung.</li>
+    <li><b>Không dùng <code class='inline'>decode('utf-8')</code> cứng.</b> Encoding của DB ở header offset 56: 1 UTF-8, 2 UTF-16LE, 3 UTF-16BE.</li>
+    <li><b>Không tin mọi bản ghi đọc được.</b> Vùng chưa cấp phát không có schema; phải kiểm tra số cột, kiểu, khoảng thời gian và khóa.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.3</span> WAL, journal, freeblock và freelist</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Rollback journal</b> là cơ chế cũ: trước khi sửa một trang, SQLite ghi bản gốc của trang vào <code class='inline'>-journal</code>. Nếu transaction lỗi, nó khôi phục từ đây. File journal có magic 8 byte, header 28 byte (số record, checksum ban đầu, kích thước DB gốc, sector size, page size), rồi các record gồm số trang, dữ liệu trang và checksum. Với người điều tra, journal là “ảnh chụp trước khi sửa”.</p>
+  <p><b>WAL</b> (Write-Ahead LogFile) là cơ chế mặc định hiện đại: thay đổi được ghi vào <code class='inline'>-wal</code> trước, sau đó mới checkpoint về DB. WAL có header 32 byte (magic, version, page size, salt, checksum) và các <b>frame</b> 24 byte header + một trang. Mỗi frame có số trang, kích thước DB sau commit, salt và checksum. Frame sau một commit là dữ liệu đã commit; frame sau commit cuối là <b>chưa commit</b>; frame có salt/checksum không khớp là <b>khung cũ</b>.</p>
+  <p><b>Freeblock</b> là vùng trống bên trong một trang, được quản lý bằng danh sách liên kết. <b>Freelist</b> là danh sách các trang đã được trả về; trang đầu (trunk) chứa con trỏ tới các trang lá và trunk tiếp theo. SQLite không xóa nội dung các trang này khi trả về, nên chúng là mỏ vàng — trừ khi <code class='inline'>secure_delete</code> đã ghi đè.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>wal.py</code> đọc header, kiểm tra magic/version/page size, tính checksum và phân loại từng frame. <code class='inline'>journal.py</code> đọc magic, header, từng record và checksum; record lỗi vẫn được quét nhưng được đánh dấu. <code class='inline'>recover.py</code> quét WAL trước, journal sau, rồi DB gốc và freelist; trang trùng nội dung chỉ quét một lần.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/recover.py</b> · ưu tiên bản chính xác</div>
+<pre>wal = WalFile(wal_path)
+if wal.page_size != page_size:
+    stats.notes.append('Bỏ qua WAL: page size khác với database')
+else:
+    _scan_wal(wal, spec, usable, enc, db_page, consider, stats, is_new_page)
+
+journal = JournalFile(journal_path, fallback_page_size=page_size)
+_scan_journal(journal, spec, usable, enc, db_page, consider, stats, is_new_page)
+
+exact_rows = len(found)
+if include_db_pages:
+    ...
+    _scan_freelist(header, spec, usable, enc, db_page, consider, stats, is_new_page)</pre>
+  </figure>
+  <p>Vì sao thứ tự này? WAL/journal thường chứa <b>nguyên vẹn cell</b> với header đầy đủ, đáng tin hơn bản carve từ freeblock. Khi đã có bản chính xác, việc carve thêm chỉ tạo trùng lặp khó phân biệt. Trang freelist thì buộc phải carve phần còn lại vì 8 byte đầu đã bị ghi đè bởi con trỏ trunk.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không copy mỗi file <code>.sqlite</code> mà bỏ quên <code>-wal</code>, <code>-shm</code>, <code>-journal</code>.</b> Chúng chứa phần lớn thay đổi gần nhất; thiếu chúng, kết quả phục hồi sai hẳn.</li>
+    <li><b>Không checkpoint rồi mới phục hồi.</b> Checkpoint ghi đè trang DB và có thể truncate WAL; hãy phục hồi trên bản sao trước.</li>
+    <li><b>Không coi khung WAL “chưa commit” là dữ liệu chắc chắn.</b> Nó có thể là giao dịch dở; hiển thị trạng thái/nguồn để người đọc đánh giá.</li>
+    <li><b>Không quét toàn bộ file nếu chỉ cần trang lá.</b> Kiểm tra byte loại trang trước; bỏ qua trang 1 và trang không phải <code>0x0D</code> giúp nhanh hơn nhiều.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.4</span> Thuật toán phục hồi của Zalo Analyzer</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một thuật toán phục hồi đúng cần bốn bước: <b>sinh ứng viên</b> (quét mọi nguồn), <b>chuẩn hóa</b> (ánh xạ về đúng cột), <b>đối chiếu</b> (với dữ liệu hiện hành), và <b>khử trùng lặp</b>. Thiếu bước đối chiếu, bạn sẽ liệt kê cả dữ liệu còn sống như “đã xóa”. Thiếu khử trùng lặp, cùng một tin sẽ xuất hiện vài lần từ WAL, journal và DB. Thiếu chuẩn hóa, bản ghi từ bảng khác sẽ bị ghép sai cột.</p>
+  <p>Đối chiếu có hai cách: theo <b>rowid</b> (nếu còn) và theo <b>nội dung</b> (hash toàn bộ giá trị). Cách đầu phân biệt “xóa” và “sửa”; cách sau phát hiện bản ghi đã bị xóa nhưng rowid bị tái sử dụng. Kết hợp cả hai là mạnh nhất, nhưng chi phí bộ nhớ tăng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>recover_deleted()</code> nhận <code class='inline'>live_rows</code> (các dòng hiện hành dạng <code class='inline'>(rowid, *cột)</code>), dựng <code class='inline'>TableSpec</code> từ <code class='inline'>PRAGMA table_info</code>, rồi:</p>
+  <ol>
+    <li>Kiểm tra magic <code class='inline'>SQLite format 3</code>, page size, reserved bytes, encoding.</li>
+    <li>Tạo chỉ mục đối chiếu: dict+set nếu bảng nhỏ, hoặc SQLite tạm nếu &gt; 50.000 dòng (<code>_LiveIndex</code>).</li>
+    <li>Quét WAL → journal → trang DB → freelist; mỗi trang chỉ quét một lần bằng hash.</li>
+    <li>Với mỗi bản ghi, bỏ qua nếu hash nội dung trùng dòng hiện hành; khử trùng lặp theo hash; ưu tiên bản có rowid.</li>
+    <li>Phân loại <code class='inline'>deleted</code> nếu rowid không còn; <code class='inline'>modified</code> nếu rowid còn nhưng khác; tính <code class='inline'>changed</code>.</li>
+  </ol>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/recover.py</b> · đối chiếu và phân loại</div>
+<pre>def consider(values, rowid, origin):
+    full = tuple(rowid if i == spec.rowid_alias else
+                 (values[i] if i &lt; len(values) else None)
+                 for i in range(ncols))
+    h = key_of(full)
+    if live_index.has(h) if live_index is not None else h in live_keys:
+        return
+    cur = found.get(h)
+    if cur is not None:
+        if cur.rowid is None and rowid is not None:
+            cur.rowid = rowid
+            _classify(cur)
+        return
+    found[h] = row = RecoveredRow(full, rowid, 'deleted', origin)
+    _classify(row)</pre>
+  </figure>
+  <p><code>_classify()</code> tra dòng hiện hành theo rowid. Nếu không có, đó là <code class='inline'>deleted</code>. Nếu có, đó là <code class='inline'>modified</code> và <code class='inline'>changed</code> liệt kê các cột khác — so sánh <b>tất cả</b> các cột, không chỉ cột hiển thị. Đây là lý do phần mềm phát hiện được thay đổi trạng thái gửi/xem, không chỉ thay đổi nội dung.</p>
+  <div class='note'><b>Hiệu năng:</b> bảng hiện hành &gt; 50.000 dòng được đưa vào SQLite tạm thay vì giữ hai bản sao trong RAM. Bảng nhỏ dùng dict/set để nhanh hơn. Trang được đọc theo lô 256 trang, tránh nhảy đĩa từng trang.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không so sánh chỉ vài cột.</b> Một tin có thể bị đổi trạng thái mà nội dung y nguyên; bỏ qua cột sẽ đánh mất bằng chứng.</li>
+    <li><b>Không dùng hash của riêng nội dung để kết luận “trùng”.</b> Hai tin cùng nội dung nhưng khác thời gian/người gửi là hai bản ghi; hash phải gồm toàn bộ cột (trừ cột rowid-alias).</li>
+    <li><b>Không giữ mọi bản ghi trong RAM.</b> Với bảng lớn, dùng chỉ mục tạm và ghi kết quả theo lô; theo dõi RSS.</li>
+    <li><b>Không để lỗi phục hồi làm hỏng phân tích chính.</b> <code>recovered_messages()</code> bắt ngoại lệ, ghi log và trả danh sách rỗng; phần dữ liệu hiện hành vẫn phải đọc được.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.5</span> Phân loại: xóa, sửa, gửi, xem và “Đổi thuộc tính”</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Sau khi có bản ghi cũ, câu hỏi tiếp theo là <b>nó khác bản hiện hành ở đâu</b>. Không phải mọi khác biệt đều là “sửa nội dung”. Một cách phân loại có ích cho người điều tra:</p>
+  <table>
+    <thead><tr><th>Nhãn</th><th>Điều kiện</th><th>Ý nghĩa</th></tr></thead>
+    <tbody>
+      <tr><td>Đã bị xóa</td><td>rowid không còn trong bảng hiện hành</td><td>Dòng đã bị DELETE (hoặc bảng bị xây lại)</td></tr>
+      <tr><td>Đã bị sửa/thu hồi</td><td>rowid còn, cột nội dung khác</td><td>Nội dung trước khi bị sửa/thu hồi</td></tr>
+      <tr><td>Đã xem</td><td>chỉ cột tên chứa seen/read thay đổi</td><td>Trạng thái đọc tin thay đổi</td></tr>
+      <tr><td>Đã gửi</td><td>chỉ cột tên chứa status/sent/deliver thay đổi</td><td>Trạng thái gửi/nhận thay đổi</td></tr>
+      <tr><td>Đổi thuộc tính</td><td>khác ở cột không thuộc các nhóm trên</td><td>Metadata/trường phụ thay đổi, nội dung giữ nguyên</td></tr>
+    </tbody>
+  </table>
+  <p>Thứ tự ưu tiên rất quan trọng: nếu cột nội dung thay đổi, nhãn phải là “sửa/thu hồi” dù các cột khác cũng đổi. Nếu chỉ đổi trạng thái, không được gọi là “sửa nội dung”. Nếu không biết nghĩa của cột, nhãn đúng là “Đổi thuộc tính” — trung tính, không suy diễn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>labels.py</code> cài đặt đúng thứ tự đó. <code class='inline'>column_kind()</code> tách tên cột thành token và nhận diện <code class='inline'>seen/read/viewed</code> hoặc <code class='inline'>status/sent/deliver/ack</code>. <code class='inline'>describe()</code> trả về nhãn và lời giải thích; nếu cột nội dung nằm trong <code class='inline'>changed</code>, nó trả “Đã bị sửa/thu hồi” kèm nội dung hiện tại.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/recovery/labels.py</b> · quyết định nhãn</div>
+<pre>if content_col in changed:
+    return STATUS_EDITED, ('Đây là nội dung TRƯỚC khi bị sửa hoặc thu hồi...')
+
+kinds = {column_kind(c) for c, _o, _n in pairs}
+if 'seen' in kinds:
+    status, meaning = STATUS_SEEN, 'Cột liên quan đến việc xem/đọc tin đã thay đổi'
+elif 'sent' in kinds:
+    status, meaning = STATUS_SENT, 'Cột liên quan đến trạng thái gửi tin đã thay đổi'
+else:
+    status, meaning = STATUS_ATTR, 'Thuộc tính khác của tin đã thay đổi'
+return status, (f'Bản ghi cũ... nội dung giữ nguyên. {meaning} ...')</pre>
+  </figure>
+  <p>Với dữ liệu thật của vụ việc mẫu, 18 dòng mang nhãn “Đổi thuộc tính” đều chỉ khác cột <code class='inline'>BinNet</code>. Đây là metadata nhị phân của Zalo, không phải nội dung tin. Cùng độ dài byte không có nghĩa là không đổi: chỉ cần một byte khác, giá trị đã khác. Ngược lại, khác byte không chứng minh người dùng đã sửa nội dung — có thể chỉ là cách app serialize/đánh dấu trạng thái.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không gọi “Đổi thuộc tính” là thuật ngữ pháp y chuẩn.</b> Đây là nhãn do phần mềm đặt để mô tả phần còn lại sau khi loại trừ; báo cáo phải giải thích định nghĩa.</li>
+    <li><b>Không suy ra hành vi người dùng từ một nhãn.</b> “Đổi thuộc tính” không chứng minh ai đã sửa, khi nào, hay có chủ đích; nó chỉ nói phiên bản cũ khác phiên bản hiện hành ở cột phụ.</li>
+    <li><b>Không nhận diện cột chỉ bằng tên mà không kiểm chứng.</b> Schema Zalo không công khai; <code>Status</code> có thể là trạng thái gửi hoặc trường khác. Ghi rõ giả định.</li>
+    <li><b>Không bỏ qua thứ tự phiên bản.</b> Bản ghi phục hồi là “một phiên bản không còn hiện hành”, không chắc chắn là bản trước theo thời gian nếu có nhiều phiên bản; cần đối chiếu rowid/WAL.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.6</span> Tích hợp phục hồi vào parser và giao diện</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Phục hồi không nên là một công cụ tách rời; nó phải chảy vào cùng mô hình dữ liệu với tin nhắn hiện hành, nhưng <b>không được trộn lẫn</b>. Mỗi bản ghi cần ba trường: <code class='inline'>status</code> (nhãn), <code class='inline'>origin</code> (nguồn: WAL trang nào, journal, freeblock...), <code class='inline'>note</code> (giải thích). Nhờ vậy người dùng có thể lọc, đối chiếu và xuất kèm nguồn.</p>
+  <p>Phục hồi cũng phải <b>tùy chọn</b>: nó chậm hơn và có thể tạo nhiều dòng. Mặc định tắt; người dùng bật khi cần. Khi bật, parser phải giữ bảng hiện hành để đối chiếu, điều này tốn RAM — cần cân nhắc với ảnh lớn.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>read_chatcontent_db()</code> nhận <code class='inline'>recover</code>. Nếu bật, nó dùng <code class='inline'>load_table()</code> giữ toàn bộ bảng, gọi <code class='inline'>recovered_messages()</code>, rồi mới chuyển các dòng hiện hành thành <code class='inline'>Message</code>. Thứ tự này quan trọng: chuyển đổi có thể giải phóng bảng thô, nên phải phục hồi xong trước.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/platforms/common.py</b> · luồng phục hồi một DB hội thoại</div>
+<pre>if recover:
+    table = load_table(db, 'ChatContent', CHATCONTENT_COLUMNS)
+    out = []
+else:
+    out, table = read_table_messages(db, 'ChatContent', CHATCONTENT_COLUMNS, make)
+
+if recover:
+    recovered = recovered_messages(path, table, 'TimeStamp', reporter, make,
+                                   'MsgContent', CHATCONTENT_LABELS)
+    out.extend(convert_rows(table.live_rows, table.pick, make))
+    out.extend(recovered)</pre>
+  </figure>
+  <p>Mỗi <code>RecoveredRow</code> được <code class='inline'>describe()</code> chuyển thành <code class='inline'>(status, note)</code>, rồi <code class='inline'>make()</code> tạo <code class='inline'>Message</code> với <code class='inline'>origin</code>. <code>CaseWriter</code> ghi các trường này vào cột <code class='inline'>status</code>, <code class='inline'>origin</code>, <code class='inline'>note</code>. UI có bộ lọc “Tất cả tin phục hồi” và từng nhãn; tab chi tiết hiển thị nguồn.</p>
+  <p>Với danh bạ, <code>recover_contacts()</code> chỉ nhận bản ghi có UID hợp lệ và số điện thoại trông hợp lý; file &gt; 512 MB bị bỏ qua để tránh treo. Đây là ví dụ về <b>kiểm tra hợp lý theo miền dữ liệu</b>: số điện thoại phải bắt đầu bằng 0/+84 và có 9–15 chữ số, nhờ đó giảm rác từ vùng chưa cấp phát.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không trộn bản phục hồi vào bản hiện hành mà không đánh dấu.</b> Người đọc phải phân biệt được đâu là dữ liệu đang sống, đâu là phiên bản cũ.</li>
+    <li><b>Không bật phục hồi mặc định cho mọi ảnh.</b> Nó làm chậm và tăng RAM; chỉ bật khi có yêu cầu hoặc có nghi ngờ.</li>
+    <li><b>Không để một DB lỗi làm hỏng cả vụ việc.</b> Bọc từng DB, ghi log, tiếp tục DB khác; cuối cùng báo số DB lỗi.</li>
+    <li><b>Không quên giới hạn hiển thị.</b> Phục hồi có thể tạo hàng nghìn dòng; UI vẫn phải phân trang/lọc, không chèn tất cả.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.7</span> Giới hạn, dương tính giả và chống phục hồi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Phục hồi dữ liệu là <b>xác suất</b>, không phải phép màu. Khả năng thành công giảm khi: app bật <code class='inline'>secure_delete</code>; DB bị <code class='inline'>VACUUM</code>; WAL bị checkpoint/truncate; thiết bị TRIM; file bị ghi đè; DB mã hóa; hoặc chỉ copy mỗi file chính. Ngược lại, khả năng tăng khi: có WAL/journal, DB còn freeblock, ổ đĩa ít ghi đè, và bản sao được thu giữ đúng cách.</p>
+  <p><b>Dương tính giả</b> là bản ghi được báo “phục hồi” nhưng thực ra là rác hoặc dữ liệu của bảng khác. Nguyên nhân: vùng chưa cấp phát không có schema; byte ngẫu nhiên vô tình giống header; rowid bị tái sử dụng; bản ghi từ phiên bản app khác. Giảm bằng kiểm tra nhiều lớp: số cột, kiểu serial, khoảng thời gian, khóa, quan hệ với bảng khác, và đối chiếu thủ công.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Mỗi kết quả có <code class='inline'>origin</code> cụ thể (“WAL khung #12, trang 345 (đã commit), bản ghi”), không chỉ “đã phục hồi”. <code class='inline'>RecoveryStats</code> đếm số trang, frame, journal, freelist, deleted, modified và ghi chú lý do bỏ qua (page size khác, checksum lỗi). Những thông tin này cần đưa vào báo cáo, không chỉ giữ trong log.</p>
+  <table>
+    <thead><tr><th>Dấu hiệu</th><th>Có thể nghĩa là</th><th>Cách xử lý</th></tr></thead>
+    <tbody>
+      <tr><td>Freelist toàn số 0</td><td><code>secure_delete</code> hoặc đã bị ghi đè</td><td>Báo “không còn dữ liệu”, không kết luận không có tin</td></tr>
+      <tr><td>WAL rỗng, không có <code>-wal</code></td><td>Đã checkpoint/truncate hoặc app đóng sạch</td><td>Vẫn quét DB gốc; nêu giới hạn</td></tr>
+      <tr><td>Timestamp ngoài 2008–2100</td><td>Rác hoặc bảng khác</td><td>Loại; không hiển thị như tin thật</td></tr>
+      <tr><td>Rowid trùng nhưng nội dung lạ</td><td>Tái sử dụng rowid</td><td>Đối chiếu nội dung/khóa; ghi chú</td></tr>
+      <tr><td>Nhiều bản ghi giống nhau</td><td>WAL + DB + journal</td><td>Khử theo hash; giữ nguồn tốt nhất</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không khẳng định “đã xóa vĩnh viễn” chỉ vì không tìm thấy.</b> Không tìm thấy ≠ không tồn tại; nêu rõ phạm vi và giới hạn.</li>
+    <li><b>Không bỏ qua kiểm tra thủ công với kết quả quan trọng.</b> Mở DB gốc bằng công cụ khác, đối chiếu rowid/nội dung, kiểm tra timestamp.</li>
+    <li><b>Không làm việc trên bản gốc.</b> Luôn hash, sao lưu, thao tác trên bản sao; ghi chuỗi bảo toàn.</li>
+    <li><b>Không giấu dương tính giả.</b> Ghi rõ độ tin cậy/nguồn; người đọc cần biết kết quả nào là chắc chắn, kết quả nào là suy luận.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>5.8</span> Thực hành: tự tạo DB, xóa và phục hồi</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Cách tốt nhất để hiểu phục hồi là tự tay tạo một DB nhỏ, xóa một dòng, rồi chạy thuật toán. Bài tập này dùng SQLite thật, không mock. Mục tiêu: thấy bản ghi vẫn còn sau <code class='inline'>DELETE</code>; thấy nó biến mất sau <code class='inline'>VACUUM</code>; và hiểu vì sao thứ tự thao tác quyết định kết quả.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Tạo file <code>demo_recover.py</code> trong thư mục làm việc. Đoạn code dưới tạo bảng giống <code class='inline'>ChatContent</code> rút gọn, chèn ba tin, xóa một tin, đóng DB, rồi gọi <code class='inline'>recover_deleted()</code>. Chạy từ thư mục gốc dự án để import được package.</p>
+  <figure class='code'>
+    <div class='cap'><b>demo_recover.py</b> · bài thực hành tối thiểu</div>
+<pre>import sqlite3
+from pathlib import Path
+from zalo_analyzer.core.recovery.recover import recover_deleted
+from zalo_analyzer.core.reporter import NULL_REPORTER
+
+db = Path('demo.sqlite')
+db.unlink(missing_ok=True)
+con = sqlite3.connect(db)
+con.execute('PRAGMA secure_delete=OFF')
+con.execute('CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)')
+rows = [(1, 1700000000000, 'tin một', '', None),
+        (1, 1700000060000, 'tin hai', '', None),
+        (2, 1700000120000, 'tin ba', '', None)]
+con.executemany('INSERT INTO ChatContent VALUES (?,?,?,?,?)', rows)
+con.commit()
+con.execute('DELETE FROM ChatContent WHERE MsgContent = ?', ('tin hai',))
+con.commit()
+info = con.execute('PRAGMA table_info(ChatContent)').fetchall()
+live = con.execute('SELECT rowid, * FROM ChatContent ORDER BY rowid').fetchall()
+con.close()
+
+found, stats = recover_deleted(db, info, 'TimeStamp', live, NULL_REPORTER)
+for r in found:
+    print(r.kind, r.rowid, r.values[2], '|', r.origin)
+print('deleted =', stats.deleted, 'modified =', stats.modified)</pre>
+  </figure>
+  <p>Kết quả mong đợi: một dòng <code class='inline'>deleted</code> với nội dung “tin hai”, nguồn là freeblock hoặc trang DB. Sau đó thêm <code class='inline'>con.execute('VACUUM')</code> trước khi đóng và chạy lại: nhiều khả năng dòng đó biến mất, vì VACUUM đã xây lại file. Đây là minh chứng trực tiếp cho giới hạn ở mục 5.7.</p>
+  <div class='note warn'><b>Chỉ làm trên DB tự tạo.</b> Không bao giờ chạy thử nghiệm xóa/VACUUM trên chứng cứ thật. Nếu muốn thử với ảnh Zalo, hãy copy ra thư mục tạm, hash trước/sau và ghi lại mọi thao tác.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không quên <code>commit()</code> trước khi đóng.</b> Nếu không, dữ liệu có thể chỉ nằm trong transaction và bài tập không kiểm chứng được điều gì.</li>
+    <li><b>Không mở lại DB bằng chế độ đọc-ghi sau khi xóa.</b> Việc mở/đóng có thể checkpoint; hãy lấy <code>live</code> và đóng ngay, rồi mới phục hồi.</li>
+    <li><b>Không dùng <code>SELECT *</code> nếu schema thay đổi.</b> Bài tập dùng đúng thứ tự cột; với DB thật, luôn lấy <code>PRAGMA table_info</code>.</li>
+    <li><b>Không kết luận từ một lần chạy.</b> Thử nhiều page size, có/không WAL, có/không VACUUM để thấy độ nhạy của thuật toán.</li>
+  </ul>
+</div>
+
+<div class='note ok'>
+  <b>Tóm tắt chương 5 — năm điều giữ lại</b>
+  <ul>
+    <li><b>DELETE không xóa byte.</b> Nó giải phóng cell/trang; dữ liệu chỉ mất khi bị ghi đè, VACUUM hoặc secure_delete.</li>
+    <li><b>WAL và journal là nguồn quý nhất.</b> Chúng chứa bản trang nguyên vẹn; phải thu giữ cùng DB và không checkpoint trước khi phục hồi.</li>
+    <li><b>Phục hồi là đối chiếu, không chỉ quét.</b> So rowid và toàn bộ cột để phân biệt xóa, sửa, đổi trạng thái, đổi thuộc tính.</li>
+    <li><b>Nhãn phải trung thực.</b> “Đổi thuộc tính” không phải thuật ngữ pháp y chuẩn và không chứng minh hành vi người dùng.</li>
+    <li><b>Không tìm thấy không có nghĩa không tồn tại.</b> Nêu rõ nguồn, giới hạn và độ tin cậy trong báo cáo.</li>
+  </ul>
+</div>
+
+<table>
+  <thead><tr><th>Nguồn bằng chứng</th><th>Dùng để chứng minh</th><th>Không nên suy ra</th></tr></thead>
+  <tbody>
+    <tr><td>Trang DB đang sống</td><td>Dòng còn hiện hành, đọc được bằng SQLite.</td><td>Dòng chưa từng bị sửa hoặc chưa từng có phiên bản khác.</td></tr>
+    <tr><td>Freeblock / vùng chưa cấp phát</td><td>Có byte của một bản ghi từng tồn tại trong trang.</td><td>Bản ghi còn nguyên vẹn, đúng thời điểm hoặc do ai tạo.</td></tr>
+    <tr><td>WAL / rollback journal</td><td>Một phiên bản trang trước hoặc sau giao dịch.</td><td>Phiên bản đó là bản cuối cùng người dùng nhìn thấy.</td></tr>
+    <tr><td>Bản ghi phục hồi khớp rowid</td><td>Một phiên bản khác của cùng dòng, khác ở cột cụ thể.</td><td>Người dùng đã sửa nội dung hay cố ý che giấu.</td></tr>
+  </tbody>
+</table>
+<!-- ch6.html -->
+<section class='chapter-opener' data-title='Chương 6 · Kiểm thử, gỡ lỗi và hiệu năng'>
+  <div class='ghost'>06</div>
+  <div class='kicker'>Chương 06 · Chất lượng phần mềm</div>
+  <h1>Đừng tin phần mềm — hãy chứng minh nó đúng.</h1>
+  <p class='lede'>Phần mềm giám định sai không chỉ gây bực mình; nó có thể làm hỏng kết luận. Chương này nói về cách Zalo Analyzer được kiểm chứng: test bằng SQLite thật, đọc traceback đúng cách, đo hiệu năng thay vì đoán, và những cổng kiểm tra phải vượt qua trước khi phát hành.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Chọn đúng loại test cho từng lớp code.</li>
+      <li>Viết fixture SQLite/WAL/journal thật và kiểm tra kết quả phục hồi.</li>
+      <li>Đọc traceback, tái hiện lỗi và ghi log có ngữ cảnh.</li>
+      <li>Đo CPU/RAM, tìm điểm nghẽn trong UI và pipeline.</li>
+      <li>Thiết lập cổng kiểm thử trước khi đóng gói.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>unittest · fixture thật · cProfile · tracemalloc</div>
+</section>
+
+<h2><span class='num'>6.1</span> Chiến lược kiểm thử theo lớp</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Không phải code nào cũng cần cùng một loại test. <b>Unit test</b> kiểm tra hàm thuần, chạy nhanh, không I/O. <b>Integration test</b> kiểm tra nhiều thành phần thật (SQLite, file, parser). <b>End-to-end test</b> chạy gần như người dùng, chậm và dễ lỗi môi trường. Kim tự tháp hợp lý: nhiều unit, vừa integration, ít E2E.</p>
+  <p>Với phần mềm giám định, <b>integration test quan trọng hơn bình thường</b> vì phần dễ sai nhất là định dạng nhị phân, transaction, encoding, đường dẫn. Mock SQLite sẽ bỏ qua đúng những chỗ đó. Ngược lại, không cần E2E cho mọi nút bấm; chỉ cần vài luồng then chốt.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Dự án dùng <code>unittest</code> thuần, không cần plugin. Các tệp được chia theo mục tiêu: <code>test_core.py</code> (hàm thuần, định dạng), <code>test_store.py</code> (schema, truy vấn, hồ sơ), <code>test_recovery.py</code> (DB/WAL/journal thật), <code>test_services.py</code> (export, phân tích), <code>test_tasks.py</code> (tiến trình nền), <code>test_ui_pure.py</code> (logic UI tách khỏi Tk).</p>
+  <table>
+    <thead><tr><th>Loại</th><th>Ví dụ trong dự án</th><th>Chạy khi nào</th></tr></thead>
+    <tbody>
+      <tr><td>Hàm thuần</td><td><code>format_ms()</code>, <code>column_kind()</code>, <code>parse_day_ms()</code></td><td>Mỗi lần lưu, rất nhanh</td></tr>
+      <tr><td>SQLite thật</td><td><code>CaseStore</code>, <code>recover_deleted()</code></td><td>Trước commit, trong CI</td></tr>
+      <tr><td>Dịch vụ</td><td><code>AnalysisService</code>, <code>ExportService</code></td><td>Trước phát hành</td></tr>
+      <tr><td>Tiến trình</td><td><code>TaskRunner</code></td><td>Thủ công/CI không sandbox</td></tr>
+      <tr><td>Giao diện</td><td>Kiểm tra thủ công + logic thuần</td><td>Trước phát hành</td></tr>
+    </tbody>
+  </table>
+  <p>Quy ước: tên test mô tả <b>hành vi</b> (“test_secure_delete_leaves_nothing_to_carve”), không mô tả hàm. Mỗi test có một lý do tồn tại; nếu không thể viết assertion rõ ràng, có thể bạn đang test sai thứ.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không test implementation detail.</b> Test nên kiểm tra kết quả/tiền điều kiện, không kiểm tra tên biến nội bộ; nếu không, refactor nào cũng làm test đỏ.</li>
+    <li><b>Không mock thứ dễ sai nhất.</b> Với phục hồi, dùng SQLite thật; mock chỉ dành cho thứ chậm/không kiểm soát (mạng, thời gian).</li>
+    <li><b>Không để test phụ thuộc thứ tự.</b> Mỗi test tự tạo dữ liệu trong thư mục tạm; không dùng file dùng chung.</li>
+    <li><b>Không bỏ qua test flaky.</b> Nếu test lúc đỏ lúc xanh, đó là tín hiệu có race condition hoặc phụ thuộc thời gian — sửa gốc, đừng <code>skip</code>.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>6.2</span> Fixture SQLite, WAL và journal thật</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một fixture tốt phải <b>tái tạo được đúng cơ chế</b> mà code xử lý. Với phục hồi, cần tạo DB, chèn dữ liệu, bật WAL, xóa/sửa, commit, rồi <b>sao chép cả DB và sidecar</b> trước khi đóng connection. Nếu đóng trước khi copy, SQLite có thể checkpoint và xóa mất WAL — bài test sẽ “xanh” nhưng không kiểm tra gì.</p>
+  <p>Mỗi test cần ba phần: <b>arrange</b> (tạo DB), <b>act</b> (gọi hàm), <b>assert</b> (kiểm tra nội dung, nguồn, số đếm). Nên có ít nhất một test cho trường hợp sạch (không có dương tính giả), một test cho xóa, một test cho sửa, một test cho secure_delete, và một test cho dữ liệu hỏng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>tests/test_recovery.py</code> tạo DB 200 dòng, bật WAL, tắt autocheckpoint, xóa rowid 10–20, sửa rowid 50, commit, rồi <b>snapshot</b> DB + WAL sang thư mục khác trước khi đóng. Test kiểm tra đúng 11 dòng bị xóa, đúng một dòng bị sửa, và nguồn phải bắt đầu bằng “WAL”.</p>
+  <figure class='code'>
+    <div class='cap'><b>tests/test_recovery.py</b> · snapshot đúng thời điểm</div>
+<pre>a = self.root / 'a.db'
+make_db(a, 200).close()
+c = sqlite3.connect(a)
+c.execute('PRAGMA journal_mode=WAL')
+c.execute('PRAGMA wal_autocheckpoint=0')
+c.execute('DELETE FROM ChatContent WHERE rowid BETWEEN 10 AND 20')
+c.execute("UPDATE ChatContent SET MsgContent='ĐÃ SỬA' WHERE rowid=50")
+c.commit()
+db = self._snapshot_with_wal(a, 'snap')   # copy khi WAL còn nguyên
+c.close()
+
+live, rows, stats = run(db)
+self.assertEqual(len(live), 189)
+self.assertEqual(sorted(num(r) for r in rows if r.kind == 'deleted'), list(range(10, 21)))
+self.assertEqual([(num(r), r.rowid) for r in rows if r.kind == 'modified'], [(50, 50)])
+self.assertGreater(stats.wal_frames, 0)</pre>
+  </figure>
+  <p>Các test khác bao phủ: khung WAL cũ sau checkpoint (stale), carve freeblock khi không có WAL, <code>secure_delete=ON</code> trả rỗng, DB sạch không có dương tính giả, journal rollback, freelist trunk, journal/WAL hỏng. Đây là bộ test có giá trị nhất của dự án vì nó bảo vệ đúng phần khó nhất.</p>
+  <div class='note'><b>Môi trường:</b> trên một số sandbox Windows, test dùng <code>multiprocessing.Queue</code> có thể lỗi <code>PermissionError: [WinError 5]</code>. Đó là giới hạn sandbox, không phải lỗi logic; chạy test trên máy thật/CI không sandbox để có kết quả đầy đủ.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không đóng connection trước khi copy WAL.</b> Đóng có thể checkpoint và làm mất đúng artifact cần test.</li>
+    <li><b>Không dùng cùng một DB cho nhiều test.</b> Trạng thái rò rỉ giữa test gây kết quả không tất định; tạo <code>tempfile.TemporaryDirectory</code> mỗi test.</li>
+    <li><b>Không chỉ assert số lượng.</b> Kiểm tra cả nội dung, rowid, <code>kind</code>, <code>origin</code>; nếu không, một thuật toán sai vẫn có thể trả đúng số dòng.</li>
+    <li><b>Không quên dọn tài nguyên.</b> Đóng connection, xóa thư mục tạm trong <code>tearDown</code>; file rác làm test sau thất bại khó hiểu.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>6.3</span> Đọc traceback, tái hiện và ghi log</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Traceback đọc từ <b>dưới lên</b>: dòng cuối là loại lỗi và thông điệp, phía trên là chuỗi lời gọi. Dòng quan trọng nhất thường là dòng cuối cùng <i>trong code của bạn</i>, không phải dòng trong thư viện. Với lỗi trong tiến trình con, traceback có thể bị mất nếu không gửi về; vì vậy <code class='inline'>tasks.py</code> đóng gói <code class='inline'>traceback.format_exc()</code>.</p>
+  <p><b>Tái hiện</b> là bước bị bỏ qua nhiều nhất. Trước khi sửa, hãy tạo một test hoặc script nhỏ tái hiện lỗi. Nếu không tái hiện được, bạn đang sửa bằng phỏng đoán. Với lỗi dữ liệu, lưu lại file/tham số tối thiểu; với lỗi UI, ghi lại thao tác và trạng thái.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>main.py</code> bật <code>faulthandler</code> và ghi crash log vào <code>~/.zalo_analyzer/crash.log</code>; lỗi không bắt được trong tiến trình chính được ghi kèm traceback. Trong tiến trình nền, <code>_child_main()</code> gửi <code class='inline'>('error', traceback.format_exc())</code>; cha hiển thị và ghi audit. UI bọc từng callback trong <code>pump()</code> để một widget lỗi không làm chết vòng lặp.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/tasks.py</b> · không nuốt traceback</div>
+<pre>try:
+    fn = getattr(importlib.import_module(module), func)
+    q.put(('done', fn(Reporter(...), params)))
+except BaseException:
+    q.put(('error', traceback.format_exc()))</pre>
+  </figure>
+  <p>Khi gỡ lỗi cục bộ, chạy <code class='inline'>python -X faulthandler -m unittest tests.test_recovery -v</code>. Với lỗi treo, <code class='inline'>faulthandler.dump_traceback_later(30, repeat=True)</code> in stack sau 30 giây; với lỗi trong tiến trình con, thêm log ở <code class='inline'>_child_main</code> trước khi gửi. Không dùng <code class='inline'>print</code> trong code sản phẩm; dùng reporter/log.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không chỉ đọc dòng cuối của traceback.</b> Dòng cuối cho biết loại lỗi; dòng trong code bạn mới cho biết nguyên nhân.</li>
+    <li><b>Không <code>except Exception: pass</code>.</b> Nếu phải bỏ qua, ghi log lý do và ngữ cảnh; nếu không, lỗi sẽ biến mất.</li>
+    <li><b>Không log nội dung tin nhắn.</b> Log ghi số lượng, mã lỗi, đường dẫn; nội dung nhạy cảm thuộc case DB.</li>
+    <li><b>Không sửa nhiều thứ cùng lúc.</b> Mỗi lần một thay đổi, chạy test, rồi mới tiếp; nếu không, bạn không biết thay đổi nào có tác dụng.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>6.4</span> Đo hiệu năng và chống treo giao diện</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Tối ưu mà không đo là đoán. Ba chỉ số cần theo dõi: <b>thời gian</b> (một tác vụ mất bao lâu), <b>CPU</b> (ai đang chạy), <b>bộ nhớ</b> (RAM tăng bao nhiêu). Với UI, còn một chỉ số quan trọng: <b>độ trễ phản hồi</b> — người dùng bấm nút, bao lâu thấy phản hồi. Một tác vụ 10 giây vẫn ổn nếu UI phản hồi ngay và có tiến độ; một tác vụ 0,5 giây trên UI thread vẫn gây khó chịu.</p>
+  <p>Công cụ: <code class='inline'>time.perf_counter()</code> để đo, <code class='inline'>cProfile</code> để tìm hàm nóng, <code class='inline'>tracemalloc</code> để tìm chỗ cấp phát, Task Manager/Process Explorer để xem RAM thật. Với SQLite, <code class='inline'>EXPLAIN QUERY PLAN</code> cho biết có dùng index hay quét bảng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Controller dùng ngân sách <code>PUMP_BUDGET_S = 0.012</code> và tối đa 400 dòng log mỗi nhịp. Bảng tiến trình làm mới mỗi giây, không mỗi sự kiện. Ảnh thu nhỏ chỉ tải cho trang hiện tại. Case DB dùng <code>_stage</code> + <code>INSERT ... SELECT ... ORDER BY</code> để không giữ toàn bộ trong RAM.</p>
+  <figure class='code'>
+    <div class='cap'><b>Đo nhanh một tác vụ</b> · không cần thư viện ngoài</div>
+<pre>import cProfile, pstats, time
+from pathlib import Path
+
+t0 = time.perf_counter()
+cProfile.run("recover_deleted(db, info, 'TimeStamp', live)", 'prof.out')
+print('thời gian:', round(time.perf_counter() - t0, 3), 'giây')
+pstats.Stats('prof.out').sort_stats('cumulative').print_stats(15)</pre>
+  </figure>
+  <p>Với bộ nhớ, dùng <code>tracemalloc.start()</code>, chạy tác vụ, rồi <code>get_traced_memory()</code> và <code>snapshot()</code>. So sánh hai snapshot để biết dòng nào cấp phát nhiều nhất. Với UI, đo bằng cách bấm nút và quan sát thanh tiến trình; nếu chuột vẫn di chuyển và nút Hủy bấm được, UI chưa bị chặn.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không tối ưu khi chưa có số đo.</b> “Cảm giác chậm” có thể do một truy vấn thiếu index, không phải do Python.</li>
+    <li><b>Không chạy tác vụ nặng trên UI thread.</b> Dù chỉ 200 ms, nó vẫn làm giật; dùng tiến trình nền/after.</li>
+    <li><b>Không đo trong debugger.</b> Debugger làm chậm và thay đổi hành vi; đo ở chế độ chạy thường.</li>
+    <li><b>Không tối ưu vi mô trước khi sửa thuật toán.</b> Một thuật toán O(n²) không cứu được bằng cách đổi kiểu dữ liệu nhỏ.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>6.5</span> Dữ liệu lớn, RAM và streaming</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Với dữ liệu lớn, nguyên tắc là <b>đừng giữ tất cả trong RAM</b>. Ba kỹ thuật: <b>streaming</b> (đọc/ghi từng phần), <b>chunking</b> (chia lô), và <b>spill to disk</b> (dùng file/SQLite tạm). Đánh đổi là thời gian đĩa và độ phức tạp; nhưng đổi lại, ứng dụng không chết vì <code class='inline'>MemoryError</code>.</p>
+  <p>Cần biết ngưỡng: một <code class='inline'>Message</code> Python có thể vài trăm byte đến vài KB; một triệu tin là hàng trăm MB đến GB. DataFrame còn tốn hơn vì copy cột. Vì vậy case DB là nguồn sự thật, không phải list trong RAM.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>AnalysisService</code> gọi <code>sink</code> theo từng hội thoại; <code>CaseWriter.add()</code> ghi vào <code>_stage</code> và commit theo lô. Khi xuất, <code>SMALL_EXPORT=200_000</code> quyết định DataFrame hay streaming; <code>rows_in_pages(..., size=5000)</code> sinh từng lô. Với phục hồi, <code>_LiveIndex</code> dùng SQLite tạm khi bảng &gt; 50.000 dòng.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · chọn streaming theo ngưỡng</div>
+<pre>total = store.count(Query(), tz)
+df = store.to_dataframe(tz) if total &lt;= SMALL_EXPORT else None
+if df is not None:
+    out = svc.export_messages(df, p['dest'], p['fmt'], info, links=links)
+else:
+    out = svc.export_by_batches(headers, rows_in_pages(store, tz),
+                                p['dest'], p['fmt'], info, links=links)</pre>
+  </figure>
+  <p>Ba điểm dễ tràn RAM: (1) đọc cả bảng để phục hồi, (2) dựng DataFrame cho cả vụ việc, (3) chèn toàn bộ kết quả vào Treeview. Cả ba đều có biện pháp tương ứng: giới hạn/stream, ngưỡng, phân trang. Khi thêm tính năng mới, hãy tự hỏi nó thuộc điểm nào.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không dùng <code>list(store.page(...))</code> cho mọi trang rồi gộp.</b> Đó là cách vô tình nạp cả bảng.</li>
+    <li><b>Không đặt ngưỡng quá cao.</b> 200.000 dòng DataFrame có thể đã tốn hàng trăm MB; đo trên máy yếu nhất.</li>
+    <li><b>Không quên <code>gc</code>/giải phóng bảng thô.</b> Sau khi chuyển thành Message, bỏ tham chiếu để GC thu hồi.</li>
+    <li><b>Không dùng <code>fetchall()</code> cho truy vấn không giới hạn.</b> Dùng cursor iterator hoặc <code>fetchmany()</code>.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>6.6</span> Cổng kiểm thử trước phát hành</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Một bản phát hành tốt không chỉ là “test xanh”. Cần một <b>checklist</b> lặp lại được: test tự động, kiểm tra thủ công các luồng chính, kiểm tra đóng gói, kiểm tra dữ liệu nhạy cảm. Mỗi mục phải có tiêu chí đạt rõ ràng; nếu không, nó sẽ bị bỏ qua khi gấp.</p>
+  <p>Với ứng dụng desktop, đặc biệt cần test trên <b>máy sạch</b> (không có Python/môi trường dev) và với <b>ảnh thật đã ẩn danh</b>. Đóng gói có thể che giấu lỗi import, thiếu DLL, sai đường dẫn template.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <table>
+    <thead><tr><th>Cổng</th><th>Lệnh / thao tác</th><th>Tiêu chí đạt</th></tr></thead>
+    <tbody>
+      <tr><td>Test tự động</td><td><code>python -m unittest discover -s tests -v</code></td><td>Không lỗi, không bỏ qua ngoài lý do môi trường</td></tr>
+      <tr><td>Phục hồi</td><td><code>python -m unittest tests.test_recovery -v</code></td><td>Tất cả test WAL/journal/freeblock xanh</td></tr>
+      <tr><td>Phân tích mẫu</td><td>Mở ảnh ZIP và thư mục đã giải nén</td><td>Cùng số tin/liên hệ; hash đúng</td></tr>
+      <tr><td>Phục hồi mẫu</td><td>Bật phục hồi, so sánh với DB gốc</td><td>Có nhãn/nguồn; không có dòng trùng</td></tr>
+      <tr><td>Xuất</td><td>CSV/XLSX/HTML, hồ sơ, đính kèm</td><td>Mở được, tiếng Việt đúng, audit có hash</td></tr>
+      <tr><td>Đóng gói</td><td><code>pyinstaller ZaloAnalyzer.spec</code></td><td>Chạy trên máy sạch; có <code>freeze_support</code></td></tr>
+    </tbody>
+  </table>
+  <p>Trước khi phát hành, kiểm tra <code>git status</code> không có file rác, <code>docs/</code> không lẫn dữ liệu thật, và log không chứa nội dung nhạy cảm. Với bản đóng gói, chạy ít nhất một lần phân tích + phục hồi + xuất để chắc các module động được đóng gói đủ.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không coi “chạy được trên máy dev” là đủ.</b> Máy sạch mới phát hiện thiếu DLL/template/đường dẫn.</li>
+    <li><b>Không phát hành kèm dữ liệu thật.</b> Dùng ảnh mẫu đã ẩn danh; kiểm tra dung lượng repo và file rác.</li>
+    <li><b>Không bỏ qua cảnh báo.</b> Warning về encoding, thread, deprecation có thể là lỗi tương lai; ghi lại và xử lý dần.</li>
+    <li><b>Không phát hành mà không biết hash.</b> Ghi SHA-256 của gói phát hành và của case DB mẫu để đối chiếu.</li>
+  </ul>
+</div>
+<!-- ch7.html -->
+<section class='chapter-opener' data-title='Chương 7 · Đóng gói, bảo mật và phát hành'>
+  <div class='ghost'>07</div>
+  <div class='kicker'>Chương 07 · Đưa phần mềm ra thế giới</div>
+  <h1>Code chạy trên máy bạn chưa phải là sản phẩm.</h1>
+  <p class='lede'>Chương cuối nói về những việc ít hào hứng nhưng quyết định phần mềm có dùng được hay không: đóng gói thành file .exe, giữ toàn vẹn chứng cứ, bảo vệ dữ liệu nhạy cảm, và một checklist phát hành có thể lặp lại. Đây cũng là nơi các quyết định kỹ thuật gặp trách nhiệm nghề nghiệp.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Đóng gói ứng dụng Tkinter + multiprocessing bằng PyInstaller.</li>
+      <li>Giải thích chuỗi bảo toàn và vai trò của hash/audit.</li>
+      <li>Nhận diện rủi ro dữ liệu trong case DB, log, bản xuất và tệp đính kèm.</li>
+      <li>Đặt quy ước phiên bản và quy trình phát hành.</li>
+      <li>Dùng checklist trước khi giao phần mềm cho người dùng.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>PyInstaller · SHA-256 · Audit · Release</div>
+</section>
+
+<h2><span class='num'>7.1</span> Đóng gói bằng PyInstaller</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>PyInstaller đóng gói Python interpreter, thư viện và mã của bạn thành thư mục hoặc một file thực thi. Trên Windows, chế độ <code class='inline'>--onefile</code> tạo một .exe duy nhất nhưng khởi động chậm hơn vì phải giải nén vào thư mục tạm; <code class='inline'>--onedir</code> khởi động nhanh hơn, dễ chẩn đoán hơn. Với ứng dụng có template/tài nguyên, <code class='inline'>--onedir</code> thường thực tế hơn.</p>
+  <p>Ba vấn đề thường gặp: (1) <b>import động</b> không được phát hiện, phải thêm <code class='inline'>--hidden-import</code>; (2) <b>tài nguyên</b> như <code class='inline'>Report.docx</code>, theme, config không được copy, phải thêm <code class='inline'>--add-data</code>; (3) <b>multiprocessing</b> thiếu <code class='inline'>freeze_support()</code>, khiến bản đóng gói spawn lại chính nó. Cả ba đều có cách xử lý rõ ràng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>main.py</code> gọi <code class='inline'>multiprocessing.freeze_support()</code> ngay đầu chương trình. <code>constants.py</code> tính <code class='inline'>PROJECT_ROOT</code> theo <code class='inline'>sys.frozen</code> và <code class='inline'>sys.executable</code>, nên khi đóng gói, template và theme được tìm cạnh file .exe. Lệnh cơ bản trong README:</p>
+  <figure class='code'>
+    <div class='cap'><b>Đóng gói tối thiểu</b></div>
+<pre>pip install -r requirements-dev.txt
+pyinstaller --noconsole --name ZaloAnalyzer main.py</pre>
+  </figure>
+  <p>Lệnh này đủ để chạy thử, nhưng <b>chưa đủ để phát hành</b> nếu thiếu tài nguyên. Cách an toàn là dùng <code class='inline'>--add-data</code> cho <code class='inline'>Report.docx</code>, <code class='inline'>themes</code>, <code class='inline'>config</code> (nếu cần), và kiểm tra lại trên máy sạch. Với <code class='inline'>--onedir</code>, cấu trúc thường là <code class='inline'>dist/ZaloAnalyzer/</code>; hãy đặt tài nguyên vào đúng thư mục cạnh .exe.</p>
+  <div class='note warn'><b>Kiểm tra bắt buộc:</b> mở app đóng gói, chạy một lần phân tích có <b>phục hồi</b> và một lần <b>xuất báo cáo</b>. Ba lỗi thường chỉ xuất hiện trong bản đóng gói: thiếu template, thiếu module import động, và tiến trình con không khởi động được.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không quên <code>freeze_support()</code>.</b> Thiếu nó, bản .exe có thể treo hoặc spawn vô hạn khi dùng <code>spawn</code>.</li>
+    <li><b>Không giả định tài nguyên nằm trong thư mục làm việc.</b> Người dùng có thể chạy từ shortcut; dùng <code>PROJECT_ROOT</code>/<code>sys.executable</code>.</li>
+    <li><b>Không dùng <code>--onefile</code> nếu có nhiều tài nguyên lớn.</b> Mỗi lần chạy phải giải nén; chậm và dễ lỗi quyền ghi.</li>
+    <li><b>Không phát hành bản không có số phiên bản.</b> Ghi <code>APP_VERSION</code> và hash gói; người dùng cần biết họ đang chạy bản nào.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.2</span> Toàn vẹn chứng cứ và chuỗi bảo toàn</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Chuỗi bảo toàn</b> (chain of custody) là hồ sơ ghi lại ai đã tiếp xúc với chứng cứ, khi nào, làm gì. Về kỹ thuật, nó dựa trên ba việc: <b>hash</b> để chứng minh không đổi, <b>bản sao</b> để không sửa bản gốc, và <b>audit log</b> để ghi thao tác. Không có ba việc này, kết quả phân tích khó được chấp nhận.</p>
+  <p>SHA-256 là hàm băm mật mã: thay đổi một bit cũng làm hash khác hoàn toàn. Hash phải được tính trên <b>bản gốc</b> trước khi xử lý, ghi lại ở đâu đó độc lập, và tính lại khi cần đối chiếu. Với archive, hash cả file nén; với thư mục, hash từng file hoặc một manifest có thứ tự xác định.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>analyze_job()</code> tính SHA-256 của file ảnh song song với phân tích; kết quả được ghi vào meta/audit. <code>AuditLog</code> ghi các sự kiện <code class='inline'>scan_folder</code>, <code class='inline'>selective_extract</code>, <code class='inline'>parse</code>, <code class='inline'>export</code>, <code class='inline'>copy_attachments</code> với đường dẫn, số lượng, hash. Khi xuất, <code class='inline'>ExportService</code> tính hash của file đích và thêm vào audit.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · hash song song, không chặn UI</div>
+<pre>def _hash_async(path: Path):
+    box = {}
+    def work():
+        box['sha256'] = sha256_file(path)
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    return t, box</pre>
+  </figure>
+  <p>Nguyên tắc của dự án: <b>không bao giờ ghi vào ảnh gốc</b>. <code>SQLiteSource</code> mở ở chế độ chỉ đọc; nếu có sidecar, nó copy DB + WAL sang thư mục tạm rồi mới đọc. Case DB là file mới, không phải chứng cứ gốc. Khi xuất, mỗi file có hash và mục audit tương ứng.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không phân tích trực tiếp trên ổ chứng cứ.</b> Luôn dùng bản sao; nếu có thể, dùng write blocker.</li>
+    <li><b>Không chỉ ghi hash vào log của app.</b> Lưu hash ở hồ sơ độc lập (biên bản, giấy niêm phong) để có thể đối chiếu.</li>
+    <li><b>Không sửa case DB bằng tay.</b> Nếu cần sửa lỗi hiển thị, tạo bản mới và ghi rõ; đừng làm mất khả năng tái tạo.</li>
+    <li><b>Không quên hash file xuất.</b> Bản xuất cũng là tài liệu có thể bị chỉnh sửa; hash giúp chứng minh tính toàn vẹn.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.3</span> Bảo vệ dữ liệu nhạy cảm</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Dữ liệu chat chứa thông tin cá nhân, vị trí, tệp riêng tư. Mối đe dọa gồm: lộ case DB, log chứa nội dung, bản xuất gửi nhầm, tệp đính kèm độc hại, và người dùng khác trên cùng máy. Bảo vệ cần nhiều lớp: kiểm soát truy cập, mã hóa ổ đĩa, tối thiểu hóa dữ liệu, và đào tạo người dùng.</p>
+  <p>Nguyên tắc <b>tối thiểu hóa</b>: chỉ lưu/ghi những gì cần. Log không cần nội dung tin nhắn; bản xuất thử chỉ nên dùng dữ liệu ẩn danh; tệp đính kèm chỉ copy khi có yêu cầu. Nguyên tắc <b>phòng thủ theo chiều sâu</b>: kể cả khi một lớp thất bại, vẫn còn lớp khác.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Case DB hiện không mã hóa nội bộ; bảo vệ dựa vào quyền truy cập file và mã hóa ổ đĩa của hệ điều hành. Log ghi đường dẫn, số lượng, mã lỗi — không ghi nội dung tin nhắn. Tệp đính kèm được mở qua liên kết đã kiểm tra, không tự chạy. Archive được làm sạch tên mục (<code class='inline'>..</code>, đường dẫn tuyệt đối) trước khi trích xuất.</p>
+  <table>
+    <thead><tr><th>Dữ liệu</th><th>Rủi ro</th><th>Biện pháp</th></tr></thead>
+    <tbody>
+      <tr><td>Ảnh gốc</td><td>Sửa đổi ngoài ý muốn</td><td>Chỉ đọc, hash, bản sao</td></tr>
+      <tr><td>Case DB</td><td>Lộ toàn bộ nội dung</td><td>Quyền file, BitLocker, xóa khi hết hạn</td></tr>
+      <tr><td>Log</td><td>Lộ đường dẫn/UID</td><td>Không ghi nội dung; luân chuyển/xóa</td></tr>
+      <tr><td>Bản xuất</td><td>Gửi nhầm, chỉnh sửa</td><td>Hash, audit, kiểm tra người nhận</td></tr>
+      <tr><td>Tệp đính kèm</td><td>Mã độc</td><td>Không tự chạy; cảnh báo; quét AV</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không ghi nội dung tin nhắn vào log/crash report.</b> Crash log có thể bị gửi đi; chỉ ghi loại lỗi và ngữ cảnh.</li>
+    <li><b>Không mở tệp đính kèm tự động.</b> Hiển thị cảnh báo, yêu cầu người dùng xác nhận; quét virus nếu có thể.</li>
+    <li><b>Không để case DB trong thư mục chia sẻ công khai.</b> Mặc định lưu ở thư mục làm việc; người dùng phải chủ động chọn nơi an toàn.</li>
+    <li><b>Không hứa “an toàn tuyệt đối”.</b> Nêu rõ mô hình đe dọa và giới hạn; mã hóa ổ đĩa là trách nhiệm của tổ chức.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.4</span> Phiên bản, thay đổi và phân phối</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Semantic Versioning</b> (MAJOR.MINOR.PATCH) giúp người dùng hiểu mức độ thay đổi: MAJOR khi phá vỡ tương thích, MINOR khi thêm tính năng, PATCH khi sửa lỗi. Với ứng dụng giám định, cần thêm một quy ước: thay đổi cách diễn giải dữ liệu (nhãn, thời gian, phục hồi) phải được ghi rõ, vì nó ảnh hưởng đến kết luận.</p>
+  <p>Phân phối cần: gói cài đặt hoặc thư mục chạy được, tài liệu hướng dẫn, số phiên bản, hash, và kênh báo lỗi. Không nên tự động cập nhật mà không kiểm soát: trong môi trường giám định, thay đổi ngầm có thể làm sai lệch quy trình.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>APP_VERSION = '3.0.0'</code> hiển thị ở giao diện và có thể ghi vào meta case. README mô tả cấu trúc, cách chạy, cách đóng gói. Khi schema case DB thay đổi, cần tăng phiên bản và giữ khả năng đọc case cũ (ví dụ <code class='inline'>_contact_columns()</code> kiểm tra cột trước khi truy vấn).</p>
+  <figure class='code'>
+    <div class='cap'><b>Quy ước ghi phiên bản</b></div>
+<pre>APP_VERSION = '3.1.0'
+# 3.1.0: thêm cột phone vào contacts; case cũ vẫn đọc được (thiếu cột -> '')
+# 3.2.0: thêm nhãn 'Đổi thuộc tính'; không đổi schema
+# 4.0.0: đổi định dạng case DB; cần migrate</pre>
+  </figure>
+  <p>Khi phát hành, đóng gói kèm <code class='inline'>README.md</code>, tài liệu này, và một mẫu case DB nhỏ đã ẩn danh để người dùng thử. Ghi hash của gói phát hành; nếu tổ chức có ký số, ký file .exe/zip.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không đổi schema mà không có đường đọc case cũ.</b> Người dùng có thể còn case từ bản trước; luôn kiểm tra cột/bảng trước khi truy vấn.</li>
+    <li><b>Không phát hành bản “sửa nhanh” không ghi changelog.</b> Người dùng cần biết hành vi nào đã đổi.</li>
+    <li><b>Không tự động tải bản cập nhật từ Internet.</b> Trong môi trường giám định, kiểm soát phiên bản quan trọng hơn tiện lợi.</li>
+    <li><b>Không dùng chung một file cấu hình cho nhiều phiên bản.</b> Có thể gây lỗi khó hiểu; ghi phiên bản vào file cấu hình.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.5</span> Checklist phát hành và hướng phát triển</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Checklist là công cụ giảm sai sót dưới áp lực. Một checklist tốt ngắn, có thứ tự, mỗi mục kiểm tra được. Với phần mềm giám định, checklist cần bao phủ bốn nhóm: <b>đúng</b> (test, dữ liệu mẫu), <b>an toàn</b> (chứng cứ, dữ liệu nhạy cảm), <b>dùng được</b> (UI, tài liệu), và <b>tái tạo được</b> (phiên bản, hash, môi trường).</p>
+  <p>Hướng phát triển nên dựa trên giới hạn đã biết, không chỉ tính năng mới: mã hóa case DB, kiểm tra chéo kết quả phục hồi, hỗ trợ thêm phiên bản Zalo, cải thiện báo cáo, và tự động hóa kiểm thử trên nhiều mẫu.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <table>
+    <thead><tr><th>#</th><th>Kiểm tra</th><th>Bằng chứng</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>Test tự động xanh</td><td>Log unittest, không có lỗi ngoài môi trường</td></tr>
+      <tr><td>2</td><td>Phân tích ảnh mẫu</td><td>Số tin/liên hệ khớp bản trước; hash ảnh đúng</td></tr>
+      <tr><td>3</td><td>Phục hồi mẫu</td><td>Có nhãn/nguồn; không trùng; kiểm tra thủ công vài dòng</td></tr>
+      <tr><td>4</td><td>Xuất và mở lại</td><td>CSV/XLSX/HTML đọc được; tiếng Việt đúng</td></tr>
+      <tr><td>5</td><td>Đóng gói trên máy sạch</td><td>Chạy được phân tích + phục hồi + báo cáo</td></tr>
+      <tr><td>6</td><td>Dữ liệu nhạy cảm</td><td>Repo không có ảnh thật; log không có nội dung</td></tr>
+      <tr><td>7</td><td>Tài liệu</td><td>README, hướng dẫn, changelog, hash gói</td></tr>
+    </tbody>
+  </table>
+  <p>Hướng phát triển hợp lý: (1) mã hóa case DB bằng khóa do người dùng quản lý; (2) thêm chế độ “chỉ đọc tuyệt đối” cho ảnh gốc; (3) kiểm tra chéo phục hồi bằng hai công cụ; (4) hỗ trợ thêm schema Zalo/iOS; (5) cải thiện báo cáo có bảng nguồn/hash; (6) tự động hóa test trên nhiều mẫu ẩn danh.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không bỏ qua bước thử trên máy sạch.</b> Đây là nơi phát hiện thiếu DLL/template/import động.</li>
+    <li><b>Không phát hành kèm dữ liệu thật.</b> Kiểm tra <code>git status</code>, dung lượng, và nội dung <code>docs/</code> trước khi đóng gói.</li>
+    <li><b>Không chỉ dựa vào test tự động.</b> Kiểm tra thủ công vài kết quả phục hồi quan trọng; test không thay thế phán đoán.</li>
+    <li><b>Không thêm tính năng trước khi xử lý giới hạn đã biết.</b> Một tính năng mới trên nền phục hồi chưa chắc chắn chỉ làm tăng rủi ro.</li>
+  </ul>
+</div>
+<!-- phu-luc.html -->
+<section class='chapter-opener' data-title='Phụ lục · Tra cứu, checklist và bài tập'>
+  <div class='ghost'>A</div>
+  <div class='kicker'>Phụ lục · Dùng khi đang làm việc</div>
+  <h1>Tra nhanh, kiểm tra nhanh, làm thử.</h1>
+  <p class='lede'>Phần này không dạy thêm khái niệm mới. Nó gom thuật ngữ, checklist đọc mã, bài tập và nguồn tham khảo vào một chỗ để bạn dùng trong lúc code hoặc trước khi phát hành.</p>
+  <div class='chapter-tag'>Glossary · Checklist · Exercises · References</div>
+</section>
+
+<h2><span class='num'>A</span>Thuật ngữ cốt lõi</h2>
+
+<table>
+  <thead><tr><th style='width:22%'>Thuật ngữ</th><th>Giải thích ngắn</th></tr></thead>
+  <tbody>
+    <tr><td><b>Case DB</b></td><td>File SQLite do phần mềm tạo, chứa dữ liệu đã chuẩn hóa của một vụ việc. Không phải chứng cứ gốc.</td></tr>
+    <tr><td><b>Bản ghi / row</b></td><td>Một dòng trong bảng; trong SQLite là một record trong cell của trang b-tree.</td></tr>
+    <tr><td><b>Trang / page</b></td><td>Đơn vị lưu trữ cố định của SQLite (thường 4.096 byte).</td></tr>
+    <tr><td><b>Cell</b></td><td>Phần tử trong trang lá, chứa rowid và payload của một bản ghi.</td></tr>
+    <tr><td><b>Freeblock</b></td><td>Vùng trống bên trong trang, hình thành khi xóa/sửa; còn chứa byte cũ.</td></tr>
+    <tr><td><b>Freelist</b></td><td>Danh sách các trang SQLite đã trả về, chưa cấp phát lại.</td></tr>
+    <tr><td><b>WAL</b></td><td>Write-ahead log: file ghi thay đổi trước khi checkpoint vào DB chính.</td></tr>
+    <tr><td><b>Journal</b></td><td>Rollback journal: bản cũ của trang, dùng để hoàn tác transaction.</td></tr>
+    <tr><td><b>Checkpoint</b></td><td>Quá trình chuyển frame WAL vào DB chính; có thể làm mất khung cũ.</td></tr>
+    <tr><td><b>Carving</b></td><td>Dò cấu trúc bản ghi trong vùng không còn header/schema đầy đủ.</td></tr>
+    <tr><td><b>Varint</b></td><td>Số nguyên biến độ dài 1–9 byte của SQLite.</td></tr>
+    <tr><td><b>Serial type</b></td><td>Mã kiểu/kích thước của từng giá trị trong bản ghi.</td></tr>
+    <tr><td><b>Rowid</b></td><td>Khóa ẩn của bảng SQLite; dùng để phân biệt dòng.</td></tr>
+    <tr><td><b>Hash</b></td><td>Giá trị băm mật mã (ở đây SHA-256) để kiểm tra toàn vẹn.</td></tr>
+    <tr><td><b>Chain of custody</b></td><td>Hồ sơ ai tiếp xúc chứng cứ, khi nào, làm gì.</td></tr>
+    <tr><td><b>Dương tính giả</b></td><td>Kết quả được báo là dữ liệu phục hồi nhưng thực ra là rác/nhầm bảng.</td></tr>
+    <tr><td><b>Đổi thuộc tính</b></td><td>Nhãn nội bộ của phần mềm: bản ghi cũ khác bản hiện hành ở cột không phải nội dung/trạng thái gửi/xem.</td></tr>
+    <tr><td><b>Detect → Parse</b></td><td>Chuỗi phát hiện nền tảng, xác định DB, đọc và chuẩn hóa dữ liệu.</td></tr>
+  </tbody>
+</table>
+
+<h2><span class='num'>B</span>Checklist đọc và bảo trì mã</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Khi tiếp nhận một dự án, đừng đọc tuần tự từ dòng 1. Hãy đi theo <b>luồng dữ liệu</b>: điểm vào → nơi đọc dữ liệu → nơi ghi → nơi hiển thị. Với mỗi điểm, hỏi ba câu: dữ liệu vào đâu, ra đâu, lỗi thì sao? Checklist dưới giúp không bỏ sót các điểm thường gây lỗi.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <ul class='checklist'>
+    <li><b>Điểm vào:</b> <code>main.py</code> có <code>freeze_support()</code>, crash log, theme; không có logic nghiệp vụ.</li>
+    <li><b>Đọc chứng cứ:</b> chỉ đọc; có snapshot; không để SQLite tự checkpoint/rollback trên file gốc.</li>
+    <li><b>Chuẩn hóa:</b> mọi thời gian là UTC ms; tên cột/schema khác nhau được xử lý trong parser.</li>
+    <li><b>Ghi case:</b> một <code>CaseWriter</code>; bảng tạm; index; metadata phiên bản.</li>
+    <li><b>Truy vấn:</b> tham số hóa; <code>ORDER BY</code> xác định; có giới hạn; một connection một thread.</li>
+    <li><b>UI:</b> không I/O nặng; cập nhật qua <code>after/pump</code>; có trạng thái lọc và tiến độ.</li>
+    <li><b>Tiến trình:</b> chỉ truyền dict nhỏ; có timeout; có hủy; xử lý process chết.</li>
+    <li><b>Phục hồi:</b> có nhãn/nguồn; không trùng; không làm hỏng parse chính; có giới hạn.</li>
+    <li><b>Xuất:</b> đúng phạm vi; UTF-8 BOM; hash; audit; không copy mặc định.</li>
+    <li><b>Test:</b> fixture thật; không mock SQLite; tên test mô tả hành vi; dọn tài nguyên.</li>
+    <li><b>Đóng gói:</b> tài nguyên cạnh .exe; import động; chạy trên máy sạch.</li>
+    <li><b>Dữ liệu:</b> không có ảnh thật trong repo; log không chứa nội dung; case DB được bảo vệ.</li>
+  </ul>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Đừng sửa code mà chưa đọc test.</b> Test là đặc tả hành vi; sửa mà không chạy test dễ phá hợp đồng ngầm.</li>
+    <li><b>Đừng thêm try/except để “hết lỗi”.</b> Hãy tìm nguyên nhân; bắt rộng chỉ hợp lệ ở biên và phải log.</li>
+    <li><b>Đừng tối ưu trước khi có số đo.</b> Đọc <code>EXPLAIN QUERY PLAN</code> trước khi thêm index tràn lan.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>C</span>Bài tập thực hành</h2>
+
+<div class='exercise'>
+  <div class='ex-head'><span>01</span>Đếm tin nhắn theo tháng</div>
+  <p><b>Đề bài:</b> viết hàm thuần nhận danh sách <code class='inline'>Message</code> và trả về <code class='inline'>dict[str, int]</code> theo tháng UTC. Không dùng pandas.</p>
+  <p><b>Gợi ý:</b> dùng <code class='inline'>datetime.fromtimestamp(ms/1000, tz=timezone.utc).strftime('%Y-%m')</code>; bỏ qua <code>timestamp_ms &lt;= 0</code>.</p>
+  <p><b>Tiêu chí đạt:</b> có test cho tháng rỗng, thời gian 0, và múi giờ; kết quả không phụ thuộc máy.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>02</span>Thêm bộ lọc “chỉ tin phục hồi”</div>
+  <p><b>Đề bài:</b> thêm trạng thái lọc vào <code>Query</code> và UI, sao cho kết quả đếm/phân trang/xuất nhất quán.</p>
+  <p><b>Gợi ý:</b> dùng <code>status='*'</code> cho “có nhãn”; kiểm tra <code>count()</code> và <code>page()</code> dùng cùng <code>_where()</code>.</p>
+  <p><b>Tiêu chí đạt:</b> chuyển trang không mất/trùng dòng; xuất tôn trọng bộ lọc; có test.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>03</span>Đo và giảm RAM khi phục hồi</div>
+  <p><b>Đề bài:</b> tạo DB 200.000 dòng, đo RAM trước/sau <code>recover_deleted()</code>, tìm điểm tốn nhất.</p>
+  <p><b>Gợi ý:</b> dùng <code>tracemalloc</code>; thử <code>_LIVE_INDEX_ROWS</code>; kiểm tra xem có giữ <code>live_rows</code> quá lâu không.</p>
+  <p><b>Tiêu chí đạt:</b> RAM đỉnh giảm, kết quả không đổi; ghi lại số đo trước/sau.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>04</span>Tái hiện một dòng “Đổi thuộc tính”</div>
+  <p><b>Đề bài:</b> tạo DB có bảng 5 cột, sửa chỉ cột <code>BinNet</code> của một dòng, chạy phục hồi và kiểm tra nhãn.</p>
+  <p><b>Gợi ý:</b> dùng <code>describe()</code> trực tiếp; đảm bảo cột nội dung không đổi; thử cả trường hợp đổi <code>Status</code>.</p>
+  <p><b>Tiêu chí đạt:</b> nhãn là “Đổi thuộc tính”, note nêu rõ cột thay đổi, không gọi là “sửa nội dung”.</p>
+</div>
+
+<div class='exercise'>
+  <div class='ex-head'><span>05</span>Đóng gói và kiểm tra trên máy sạch</div>
+  <p><b>Đề bài:</b> đóng gói bằng PyInstaller, chạy trên máy không cài Python; phân tích một ảnh mẫu, phục hồi, xuất CSV.</p>
+  <p><b>Gợi ý:</b> dùng <code>--onedir</code>; copy <code>Report.docx</code>/<code>themes</code>; kiểm tra <code>freeze_support()</code>.</p>
+  <p><b>Tiêu chí đạt:</b> cả ba luồng chạy được; log không lỗi import; ghi lại hash gói.</p>
+</div>
+
+<h2><span class='num'>D</span>Nguồn tham khảo</h2>
+
+<ul class='refs'>
+  <li>SQLite. <i>Database File Format</i>. https://www.sqlite.org/fileformat2.html — đặc tả trang, cell, bản ghi, varint, serial type.</li>
+  <li>SQLite. <i>Write-Ahead Logging</i>. https://www.sqlite.org/wal.html — cơ chế WAL, checkpoint và giới hạn.</li>
+  <li>SQLite. <i>Rollback Journal</i>. https://www.sqlite.org/lockingv3.html — định dạng journal và transaction.</li>
+  <li>Python Software Foundation. <i>sqlite3 — DB-API 2.0 interface</i>. https://docs.python.org/3/library/sqlite3.html</li>
+  <li>Python Software Foundation. <i>tkinter — Python interface to Tcl/Tk</i>. https://docs.python.org/3/library/tkinter.html</li>
+  <li>PyInstaller. <i>Manual</i>. https://pyinstaller.org/en/stable/ — đóng gói, hidden import, tài nguyên.</li>
+  <li>NIST. <i>SP 800-86: Guide to Integrating Forensic Techniques into Incident Response</i>. https://csrc.nist.gov/pubs/sp/800/86/final</li>
+  <li>SWGDE. <i>Best Practices for Computer Forensic Acquisitions</i>. https://www.swgde.org/</li>
+</ul>
+
+<div class='note ok'><b>Lời kết:</b> điều làm nên một công cụ giám định không phải số tính năng, mà là sự trung thực với dữ liệu: không sửa chứng cứ, không che giấu giới hạn, không biến suy luận thành kết luận. Code tốt là code người khác có thể kiểm chứng.</div>
+  </div>
+  <div id='front-pages'></div>
+  <div id='content-pages'></div>
+</main>
+<script>
+(() => {
+  const BOOK_TITLE = 'Hướng dẫn xây dựng Zalo Analyzer 3.0';
+  const source = document.getElementById('source');
+  const contentRoot = document.getElementById('content-pages');
+  const frontRoot = document.getElementById('front-pages');
+  const tocSource = document.getElementById('toc-source');
+  if (!source || !contentRoot) return;
+
+  const mm = (v) => v;
+  let chapterTitle = 'GIỚI THIỆU';
+  let pageNo = 0;
+  let current = null;
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function newPage(kind = 'content') {
+    const page = el('section', 'page');
+    if (kind === 'front') page.classList.add('front');
+    const head = el('div', 'page-head');
+    const brand = el('div', 'brand', 'Zalo Analyzer 3.0');
+    const running = el('div', 'running', chapterTitle);
+    head.append(brand, running);
+    const body = el('div', 'page-body');
+    const foot = el('div', 'page-foot');
+    const left = el('div', 'foot-left', BOOK_TITLE);
+    const folio = el('div', 'folio', '');
+    foot.append(left, folio);
+    page.append(head, body, foot);
+    (kind === 'front' ? frontRoot : contentRoot).appendChild(page);
+    return { page, body, running, folio };
+  }
+
+  function setHeader(state) {
+    state.running.textContent = chapterTitle;
+  }
+
+  function ensurePage() {
+    if (!current) {
+      current = newPage();
+      pageNo += 1;
+      current.folio.textContent = String(pageNo);
+      setHeader(current);
+    }
+    return current;
+  }
+
+  function nextPage() {
+    current = null;
+    return ensurePage();
+  }
+
+  function isHeading(node) {
+    return node && /^H[23]$/.test(node.tagName);
+  }
+
+  function contentBottom(state) {
+    const box = state.body.getBoundingClientRect();
+    let bottom = box.top;
+    for (const child of state.body.children) {
+      bottom = Math.max(bottom, child.getBoundingClientRect().bottom);
+    }
+    return bottom;
+  }
+
+  function freeSpace(state) {
+    const box = state.body.getBoundingClientRect();
+    return box.bottom - contentBottom(state);
+  }
+
+  function isOverflowing(state) {
+    return freeSpace(state) < -1;
+  }
+
+  // Khối "Cần tránh" thường là một danh sách ngắn. Nếu nó không vừa phần còn lại của trang,
+  // chia danh sách theo từng mục thay vì đẩy cả khối sang trang mới (tránh trang gần trống).
+  function makeListPart(block, label, list, subset, target) {
+    const wrapper = block.cloneNode(false);
+    wrapper.appendChild(label.cloneNode(true));
+    const holder = list.cloneNode(false);
+    for (const item of subset) holder.appendChild(item.cloneNode(true));
+    wrapper.appendChild(holder);
+    target.body.appendChild(wrapper);
+    return wrapper;
+  }
+
+  function splitListPart(block, state) {
+    const label = block.querySelector(':scope > .label');
+    const list = block.querySelector(':scope > ul, :scope > ol');
+    if (!label || !list || !list.children.length) return false;
+    // Chỉ chia khối thuần danh sách; khối có đoạn văn/bảng/hình phải giữ nguyên để không mất nội dung.
+    if (block.children.length !== 2 || block.children[0] !== label || block.children[1] !== list) return false;
+    const items = Array.from(list.children);
+
+    // Đo thử: chỉ chia khi mỗi bên còn ít nhất 2 mục, tránh trang chỉ có một gạch đầu dòng lạc lõng.
+    const probe = makeListPart(block, label, list, [], state);
+    const probeList = probe.querySelector(':scope > ul, :scope > ol');
+    let fit = 0;
+    for (const item of items) {
+      probeList.appendChild(item.cloneNode(true));
+      if (isOverflowing(state)) {
+        probeList.lastElementChild.remove();
+        break;
+      }
+      fit += 1;
+    }
+    probe.remove();
+    if (fit < 2 || items.length - fit < 2) return false;
+
+    makeListPart(block, label, list, items.slice(0, fit), state);
+    const fresh = nextPage();
+    const cont = makeListPart(block, label, list, items.slice(fit), fresh);
+    cont.classList.add('continued');
+    const contLabel = cont.querySelector(':scope > .label');
+    if (contLabel) contLabel.insertAdjacentHTML('beforeend', '<span class="cont-mark"> · tiếp</span>');
+    return true;
+  }
+
+  function addBlock(block) {
+    const state = ensurePage();
+    const clone = block.cloneNode(true);
+    state.body.appendChild(clone);
+    if (isOverflowing(state)) {
+      // Danh sách trong khối ba phần được chia theo mục; các khối khác giữ nguyên.
+      if (block.classList.contains('part') && block.querySelector(':scope > ul, :scope > ol')) {
+        clone.remove();
+        if (splitListPart(block, state)) return;
+        state.body.appendChild(clone);
+      }
+      if (state.body.children.length === 1) {
+        // Khối duy nhất vẫn quá cao: giữ nguyên, CSS đã giới hạn nội dung.
+        return;
+      }
+      const move = [clone];
+      const prev = clone.previousElementSibling;
+      if (isHeading(prev)) move.unshift(prev);
+      move.forEach((n) => n.remove());
+      const fresh = nextPage();
+      move.forEach((n) => fresh.body.appendChild(n));
+    }
+  }
+
+  const blocks = Array.from(source.children);
+  for (const block of blocks) {
+    if (block.classList.contains('chapter-opener')) {
+      if (current && current.body.children.length) current = null;
+      chapterTitle = block.dataset.title || block.querySelector('h1')?.textContent || 'CHƯƠNG';
+      current = newPage();
+      pageNo += 1;
+      current.folio.textContent = String(pageNo);
+      setHeader(current);
+      current.body.appendChild(block.cloneNode(true));
+      current = null;
+      continue;
+    }
+    if (block.classList.contains('page-break')) {
+      current = null;
+      continue;
+    }
+    // Heading cấp 2 bắt đầu một mục mới: tránh để tiêu đề nằm cuối trang.
+    if (block.tagName === 'H2') {
+      const state = ensurePage();
+      if (state.body.children.length && freeSpace(state) < 28) current = null;
+    }
+    addBlock(block);
+  }
+
+  // ---- TOC: quét trang đã phân trang ----
+  const entries = [];
+  const pages = Array.from(contentRoot.querySelectorAll('.page'));
+  pages.forEach((page, index) => {
+    const op = page.querySelector('.chapter-opener');
+    if (op) {
+      entries.push({ level: 1, title: op.dataset.title || op.querySelector('h1')?.textContent || '', page: index + 1 });
+    }
+    page.querySelectorAll('h2').forEach((h) => {
+      entries.push({ level: 2, title: h.textContent.replace(/\s+/g, ' ').trim(), page: index + 1 });
+    });
+  });
+
+  // ---- trang bìa ----
+  const cover = el('section', 'page cover');
+  cover.innerHTML = `
+    <div class='cover-inner'>
+      <div class='badge'>Tài liệu thực hành · Bản 1.0</div>
+      <div class='eyebrow'>Từ Python căn bản đến ứng dụng giám định</div>
+      <h1>Xây dựng<br><span>Zalo Analyzer</span><br>3.0</h1>
+      <div class='rule'></div>
+      <p class='subtitle'>Hướng dẫn kiến trúc, luồng chức năng và phục hồi dữ liệu SQLite cho người mới học Python</p>
+      <div class='art'><div class='ring'></div><div class='ring'></div><div class='ring'></div><div class='core'>DB<br>WAL<br>UI</div></div>
+      <div class='meta'>
+        <div><b>Zalo Analyzer 3.0.0</b>Mã nguồn: commit 0ddfc19<br>Python 3.11 · Tkinter · SQLite</div>
+        <div style='text-align:right'><b>K3n</b>Thiết kế và phát triển<br>TP. Hồ Chí Minh · 30/11/2026</div>
+      </div>
+      <div class='footnote'>Tài liệu dành cho mục đích học tập và thực hành giám định kỹ thuật số.</div>
+    </div>`;
+  frontRoot.appendChild(cover);
+
+  // ---- lời nói đầu ----
+  const preface = el('section', 'page front');
+  preface.innerHTML = `
+    <div class='page-head'><div class='brand'>Zalo Analyzer 3.0</div><div class='running'>Lời nói đầu</div></div>
+    <div class='page-body'>
+      <div class='kicker' style='font-size:8pt;letter-spacing:.2em;text-transform:uppercase;color:#1f6f78;font-weight:800'>Lời nói đầu</div>
+      <h1 style='font-size:24pt;line-height:1.15;color:#132a3a;margin:3mm 0 5mm;letter-spacing:-.03em'>Một phần mềm giám định<br>được xây dựng như thế nào?</h1>
+      <p class='lead'>Tài liệu này kể lại quá trình xây dựng <b>Zalo Analyzer 3.0</b> từ góc nhìn của người viết mã: không chỉ “dùng thư viện nào”, mà là vì sao chọn kiến trúc đó, dữ liệu đi qua những đâu, và những quyết định nào giữ cho phần mềm không treo, không làm hỏng chứng cứ.</p>
+      <p>Độc giả mục tiêu là người đã biết Python ở mức cơ bản: biến, hàm, lớp, danh sách, từ điển, <code class='inline'>pip</code> và môi trường ảo. Không cần kinh nghiệm giám định. Các khái niệm pháp y số sẽ được giải thích từ đầu, nhưng không thay thế khóa đào tạo chuyên môn.</p>
+      <p>Mỗi mục trong tài liệu được chia thành ba phần cố định. <b>Lý thuyết cơ bản</b> giải thích khái niệm và lý do. <b>Thực tế trong phần mềm</b> chỉ ra đoạn mã, tên tệp và luồng chạy thật. <b>Cần tránh &amp; tối ưu</b> tổng hợp các bẫy thường gặp và cách cải thiện. Cách trình bày này giúp người mới đọc được cả “bản đồ” lẫn “đường đi”.</p>
+      <div class='note ok'><b>Phạm vi:</b> tài liệu mô tả phiên bản 3.0.0 tại commit <code class='inline'>0ddfc19</code>. Một số đoạn mã được rút gọn để tập trung vào ý chính; mã đầy đủ nằm trong kho lưu trữ. Tài liệu không hướng dẫn vượt qua cơ chế bảo vệ thiết bị, không kèm dữ liệu vụ việc thật và không thay thế quy trình pháp lý.</div>
+      <p class='small' style='margin-top:5mm'>Tài liệu được biên soạn ngày 30/11/2026. Mọi tên người, số điện thoại, nội dung tin nhắn trong ví dụ đều đã được loại bỏ hoặc thay bằng dữ liệu giả lập.</p>
+    </div>
+    <div class='page-foot'><div class='foot-left'>Hướng dẫn xây dựng Zalo Analyzer 3.0</div><div class='folio'>i</div></div>`;
+  frontRoot.appendChild(preface);
+
+  // ---- cách đọc ----
+  const howto = el('section', 'page front');
+  howto.innerHTML = `
+    <div class='page-head'><div class='brand'>Zalo Analyzer 3.0</div><div class='running'>Cách đọc tài liệu</div></div>
+    <div class='page-body'>
+      <h1 style='font-size:23pt;color:#132a3a;margin:0 0 2mm;letter-spacing:-.03em'>Cách đọc tài liệu</h1>
+      <p class='small' style='margin-bottom:5mm'>Ba khối màu xuất hiện ở mọi mục. Đọc theo thứ tự để hiểu lý thuyết, đối chiếu mã nguồn rồi rút ra bài học thiết kế.</p>
+      <div class='legend'>
+        <div class='item'><div class='swatch t'></div><div><b>Lý thuyết cơ bản</b><p>Khái niệm, nguyên lý và mô hình tư duy. Phần này độc lập với mã nguồn, có thể đọc trước.</p></div></div>
+        <div class='item'><div class='swatch a'></div><div><b>Thực tế trong phần mềm</b><p>Tệp, hàm, đoạn mã và luồng chạy tương ứng. Đây là cầu nối giữa lý thuyết và sản phẩm.</p></div></div>
+        <div class='item'><div class='swatch v'></div><div><b>Cần tránh &amp; tối ưu</b><p>Các bẫy, giới hạn và cách cải thiện. Ghi chú này hữu ích cả khi bảo trì lẫn khi viết báo cáo giám định.</p></div></div>
+      </div>
+      <h3 style='margin-top:6mm'>Quy ước trình bày</h3>
+      <ul>
+        <li><b>Đoạn mã</b> có nền tối, kèm đường dẫn tệp ở phía trên. Dấu <code class='inline'>…</code> biểu thị phần đã lược bỏ.</li>
+        <li><b>Hộp ghi chú</b> viền xanh là kinh nghiệm thực hành; viền đỏ là cảnh báo có thể làm sai kết luận giám định.</li>
+        <li><b>Thuật ngữ</b> được giữ nguyên tiếng Anh trong ngoặc khi cần tra cứu, ví dụ <i>write-ahead log</i> (WAL).</li>
+        <li><b>Đường dẫn</b> dùng dấu <code class='inline'>/</code> cho dễ đọc; trên Windows, Python chấp nhận cả <code class='inline'>/</code>.</li>
+      </ul>
+      <div class='note'><b>Lộ trình gợi ý:</b> người mới nên đọc chương 1 → 2 → 3, làm lại ví dụ nhỏ; sau đó đọc chương 4 để hiểu giao diện, chương 5 để hiểu phục hồi, chương 6–7 để kiểm thử và vận hành. Người đã quen Python có thể đọc chương 3 và 5 trước.</div>
+    </div>
+    <div class='page-foot'><div class='foot-left'>Hướng dẫn xây dựng Zalo Analyzer 3.0</div><div class='folio'>ii</div></div>`;
+  frontRoot.appendChild(howto);
+
+  // ---- mục lục ----
+  let tocPage = null;
+  let tocBody = null;
+  let tocIndex = 0;
+  function newTocPage() {
+    tocIndex += 1;
+    const page = el('section', 'page front toc');
+    page.innerHTML = `
+      <div class='page-head'><div class='brand'>Zalo Analyzer 3.0</div><div class='running'>Mục lục</div></div>
+      <div class='page-body'></div>
+      <div class='page-foot'><div class='foot-left'>Hướng dẫn xây dựng Zalo Analyzer 3.0</div><div class='folio'>${roman(tocIndex + 2)}</div></div>`;
+    frontRoot.appendChild(page);
+    tocBody = page.querySelector('.page-body');
+    if (tocIndex === 1) {
+      const h = el('h1', '', 'Mục lục');
+      h.style.cssText = 'font-size:23pt;color:#132a3a;margin:0 0 1mm;letter-spacing:-.03em';
+      const sub = el('div', 'sub', 'Bảy chương · phụ lục tra cứu · bài tập và checklist');
+      sub.style.cssText = 'color:#5d6d79;font-size:8.8pt;margin-bottom:5mm';
+      tocBody.append(h, sub);
+    }
+    tocPage = page;
+  }
+
+  function roman(n) {
+    const map = [[10,'x'],[9,'ix'],[5,'v'],[4,'iv'],[1,'i']];
+    let out = '';
+    for (const [v, s] of map) while (n >= v) { out += s; n -= v; }
+    return out;
+  }
+
+  newTocPage();
+  for (const entry of entries) {
+    const row = el('div', 'toc-row ' + (entry.level === 1 ? 'lvl1' : 'lvl2'));
+    const t = el('div', 't');
+    t.textContent = entry.title;
+    const dots = el('div', 'dots');
+    const p = el('div', 'p', String(entry.page));
+    row.append(t, dots, p);
+    tocBody.appendChild(row);
+    if (tocBody.scrollHeight > tocBody.clientHeight + 1) {
+      row.remove();
+      newTocPage();
+      tocBody.appendChild(row);
+    }
+  }
+
+  // Đưa front matter lên trước content trong DOM in.
+  const book = document.getElementById('book');
+  book.insertBefore(frontRoot, contentRoot);
+  document.body.classList.add('ready');
+})();
+</script>
+</body>
+</html>

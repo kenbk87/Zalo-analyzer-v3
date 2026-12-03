@@ -1,0 +1,180 @@
+<section class='chapter-opener' data-title='Chương 7 · Đóng gói, bảo mật và phát hành'>
+  <div class='ghost'>07</div>
+  <div class='kicker'>Chương 07 · Đưa phần mềm ra thế giới</div>
+  <h1>Code chạy trên máy bạn chưa phải là sản phẩm.</h1>
+  <p class='lede'>Chương cuối nói về những việc ít hào hứng nhưng quyết định phần mềm có dùng được hay không: đóng gói thành file .exe, giữ toàn vẹn chứng cứ, bảo vệ dữ liệu nhạy cảm, và một checklist phát hành có thể lặp lại. Đây cũng là nơi các quyết định kỹ thuật gặp trách nhiệm nghề nghiệp.</p>
+  <div class='objectives'>
+    <b>Sau chương này, bạn có thể</b>
+    <ul>
+      <li>Đóng gói ứng dụng Tkinter + multiprocessing bằng PyInstaller.</li>
+      <li>Giải thích chuỗi bảo toàn và vai trò của hash/audit.</li>
+      <li>Nhận diện rủi ro dữ liệu trong case DB, log, bản xuất và tệp đính kèm.</li>
+      <li>Đặt quy ước phiên bản và quy trình phát hành.</li>
+      <li>Dùng checklist trước khi giao phần mềm cho người dùng.</li>
+    </ul>
+  </div>
+  <div class='chapter-tag'>PyInstaller · SHA-256 · Audit · Release</div>
+</section>
+
+<h2><span class='num'>7.1</span> Đóng gói bằng PyInstaller</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>PyInstaller đóng gói Python interpreter, thư viện và mã của bạn thành thư mục hoặc một file thực thi. Trên Windows, chế độ <code class='inline'>--onefile</code> tạo một .exe duy nhất nhưng khởi động chậm hơn vì phải giải nén vào thư mục tạm; <code class='inline'>--onedir</code> khởi động nhanh hơn, dễ chẩn đoán hơn. Với ứng dụng có template/tài nguyên, <code class='inline'>--onedir</code> thường thực tế hơn.</p>
+  <p>Ba vấn đề thường gặp: (1) <b>import động</b> không được phát hiện, phải thêm <code class='inline'>--hidden-import</code>; (2) <b>tài nguyên</b> như <code class='inline'>Report.docx</code>, theme, config không được copy, phải thêm <code class='inline'>--add-data</code>; (3) <b>multiprocessing</b> thiếu <code class='inline'>freeze_support()</code>, khiến bản đóng gói spawn lại chính nó. Cả ba đều có cách xử lý rõ ràng.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>main.py</code> gọi <code class='inline'>multiprocessing.freeze_support()</code> ngay đầu chương trình. <code>constants.py</code> tính <code class='inline'>PROJECT_ROOT</code> theo <code class='inline'>sys.frozen</code> và <code class='inline'>sys.executable</code>, nên khi đóng gói, template và theme được tìm cạnh file .exe. Lệnh cơ bản trong README:</p>
+  <figure class='code'>
+    <div class='cap'><b>Đóng gói tối thiểu</b></div>
+<pre>pip install -r requirements-dev.txt
+pyinstaller --noconsole --name ZaloAnalyzer main.py</pre>
+  </figure>
+  <p>Lệnh này đủ để chạy thử, nhưng <b>chưa đủ để phát hành</b> nếu thiếu tài nguyên. Cách an toàn là dùng <code class='inline'>--add-data</code> cho <code class='inline'>Report.docx</code>, <code class='inline'>themes</code>, <code class='inline'>config</code> (nếu cần), và kiểm tra lại trên máy sạch. Với <code class='inline'>--onedir</code>, cấu trúc thường là <code class='inline'>dist/ZaloAnalyzer/</code>; hãy đặt tài nguyên vào đúng thư mục cạnh .exe.</p>
+  <div class='note warn'><b>Kiểm tra bắt buộc:</b> mở app đóng gói, chạy một lần phân tích có <b>phục hồi</b> và một lần <b>xuất báo cáo</b>. Ba lỗi thường chỉ xuất hiện trong bản đóng gói: thiếu template, thiếu module import động, và tiến trình con không khởi động được.</div>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không quên <code>freeze_support()</code>.</b> Thiếu nó, bản .exe có thể treo hoặc spawn vô hạn khi dùng <code>spawn</code>.</li>
+    <li><b>Không giả định tài nguyên nằm trong thư mục làm việc.</b> Người dùng có thể chạy từ shortcut; dùng <code>PROJECT_ROOT</code>/<code>sys.executable</code>.</li>
+    <li><b>Không dùng <code>--onefile</code> nếu có nhiều tài nguyên lớn.</b> Mỗi lần chạy phải giải nén; chậm và dễ lỗi quyền ghi.</li>
+    <li><b>Không phát hành bản không có số phiên bản.</b> Ghi <code>APP_VERSION</code> và hash gói; người dùng cần biết họ đang chạy bản nào.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.2</span> Toàn vẹn chứng cứ và chuỗi bảo toàn</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Chuỗi bảo toàn</b> (chain of custody) là hồ sơ ghi lại ai đã tiếp xúc với chứng cứ, khi nào, làm gì. Về kỹ thuật, nó dựa trên ba việc: <b>hash</b> để chứng minh không đổi, <b>bản sao</b> để không sửa bản gốc, và <b>audit log</b> để ghi thao tác. Không có ba việc này, kết quả phân tích khó được chấp nhận.</p>
+  <p>SHA-256 là hàm băm mật mã: thay đổi một bit cũng làm hash khác hoàn toàn. Hash phải được tính trên <b>bản gốc</b> trước khi xử lý, ghi lại ở đâu đó độc lập, và tính lại khi cần đối chiếu. Với archive, hash cả file nén; với thư mục, hash từng file hoặc một manifest có thứ tự xác định.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>analyze_job()</code> tính SHA-256 của file ảnh song song với phân tích; kết quả được ghi vào meta/audit. <code>AuditLog</code> ghi các sự kiện <code class='inline'>scan_folder</code>, <code class='inline'>selective_extract</code>, <code class='inline'>parse</code>, <code class='inline'>export</code>, <code class='inline'>copy_attachments</code> với đường dẫn, số lượng, hash. Khi xuất, <code class='inline'>ExportService</code> tính hash của file đích và thêm vào audit.</p>
+  <figure class='code'>
+    <div class='cap'><b>zalo_analyzer/core/jobs.py</b> · hash song song, không chặn UI</div>
+<pre>def _hash_async(path: Path):
+    box = {}
+    def work():
+        box['sha256'] = sha256_file(path)
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    return t, box</pre>
+  </figure>
+  <p>Nguyên tắc của dự án: <b>không bao giờ ghi vào ảnh gốc</b>. <code>SQLiteSource</code> mở ở chế độ chỉ đọc; nếu có sidecar, nó copy DB + WAL sang thư mục tạm rồi mới đọc. Case DB là file mới, không phải chứng cứ gốc. Khi xuất, mỗi file có hash và mục audit tương ứng.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không phân tích trực tiếp trên ổ chứng cứ.</b> Luôn dùng bản sao; nếu có thể, dùng write blocker.</li>
+    <li><b>Không chỉ ghi hash vào log của app.</b> Lưu hash ở hồ sơ độc lập (biên bản, giấy niêm phong) để có thể đối chiếu.</li>
+    <li><b>Không sửa case DB bằng tay.</b> Nếu cần sửa lỗi hiển thị, tạo bản mới và ghi rõ; đừng làm mất khả năng tái tạo.</li>
+    <li><b>Không quên hash file xuất.</b> Bản xuất cũng là tài liệu có thể bị chỉnh sửa; hash giúp chứng minh tính toàn vẹn.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.3</span> Bảo vệ dữ liệu nhạy cảm</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Dữ liệu chat chứa thông tin cá nhân, vị trí, tệp riêng tư. Mối đe dọa gồm: lộ case DB, log chứa nội dung, bản xuất gửi nhầm, tệp đính kèm độc hại, và người dùng khác trên cùng máy. Bảo vệ cần nhiều lớp: kiểm soát truy cập, mã hóa ổ đĩa, tối thiểu hóa dữ liệu, và đào tạo người dùng.</p>
+  <p>Nguyên tắc <b>tối thiểu hóa</b>: chỉ lưu/ghi những gì cần. Log không cần nội dung tin nhắn; bản xuất thử chỉ nên dùng dữ liệu ẩn danh; tệp đính kèm chỉ copy khi có yêu cầu. Nguyên tắc <b>phòng thủ theo chiều sâu</b>: kể cả khi một lớp thất bại, vẫn còn lớp khác.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p>Case DB hiện không mã hóa nội bộ; bảo vệ dựa vào quyền truy cập file và mã hóa ổ đĩa của hệ điều hành. Log ghi đường dẫn, số lượng, mã lỗi — không ghi nội dung tin nhắn. Tệp đính kèm được mở qua liên kết đã kiểm tra, không tự chạy. Archive được làm sạch tên mục (<code class='inline'>..</code>, đường dẫn tuyệt đối) trước khi trích xuất.</p>
+  <table>
+    <thead><tr><th>Dữ liệu</th><th>Rủi ro</th><th>Biện pháp</th></tr></thead>
+    <tbody>
+      <tr><td>Ảnh gốc</td><td>Sửa đổi ngoài ý muốn</td><td>Chỉ đọc, hash, bản sao</td></tr>
+      <tr><td>Case DB</td><td>Lộ toàn bộ nội dung</td><td>Quyền file, BitLocker, xóa khi hết hạn</td></tr>
+      <tr><td>Log</td><td>Lộ đường dẫn/UID</td><td>Không ghi nội dung; luân chuyển/xóa</td></tr>
+      <tr><td>Bản xuất</td><td>Gửi nhầm, chỉnh sửa</td><td>Hash, audit, kiểm tra người nhận</td></tr>
+      <tr><td>Tệp đính kèm</td><td>Mã độc</td><td>Không tự chạy; cảnh báo; quét AV</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không ghi nội dung tin nhắn vào log/crash report.</b> Crash log có thể bị gửi đi; chỉ ghi loại lỗi và ngữ cảnh.</li>
+    <li><b>Không mở tệp đính kèm tự động.</b> Hiển thị cảnh báo, yêu cầu người dùng xác nhận; quét virus nếu có thể.</li>
+    <li><b>Không để case DB trong thư mục chia sẻ công khai.</b> Mặc định lưu ở thư mục làm việc; người dùng phải chủ động chọn nơi an toàn.</li>
+    <li><b>Không hứa “an toàn tuyệt đối”.</b> Nêu rõ mô hình đe dọa và giới hạn; mã hóa ổ đĩa là trách nhiệm của tổ chức.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.4</span> Phiên bản, thay đổi và phân phối</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p><b>Semantic Versioning</b> (MAJOR.MINOR.PATCH) giúp người dùng hiểu mức độ thay đổi: MAJOR khi phá vỡ tương thích, MINOR khi thêm tính năng, PATCH khi sửa lỗi. Với ứng dụng giám định, cần thêm một quy ước: thay đổi cách diễn giải dữ liệu (nhãn, thời gian, phục hồi) phải được ghi rõ, vì nó ảnh hưởng đến kết luận.</p>
+  <p>Phân phối cần: gói cài đặt hoặc thư mục chạy được, tài liệu hướng dẫn, số phiên bản, hash, và kênh báo lỗi. Không nên tự động cập nhật mà không kiểm soát: trong môi trường giám định, thay đổi ngầm có thể làm sai lệch quy trình.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <p><code>APP_VERSION = '3.0.0'</code> hiển thị ở giao diện và có thể ghi vào meta case. README mô tả cấu trúc, cách chạy, cách đóng gói. Khi schema case DB thay đổi, cần tăng phiên bản và giữ khả năng đọc case cũ (ví dụ <code class='inline'>_contact_columns()</code> kiểm tra cột trước khi truy vấn).</p>
+  <figure class='code'>
+    <div class='cap'><b>Quy ước ghi phiên bản</b></div>
+<pre>APP_VERSION = '3.1.0'
+# 3.1.0: thêm cột phone vào contacts; case cũ vẫn đọc được (thiếu cột -> '')
+# 3.2.0: thêm nhãn 'Đổi thuộc tính'; không đổi schema
+# 4.0.0: đổi định dạng case DB; cần migrate</pre>
+  </figure>
+  <p>Khi phát hành, đóng gói kèm <code class='inline'>README.md</code>, tài liệu này, và một mẫu case DB nhỏ đã ẩn danh để người dùng thử. Ghi hash của gói phát hành; nếu tổ chức có ký số, ký file .exe/zip.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không đổi schema mà không có đường đọc case cũ.</b> Người dùng có thể còn case từ bản trước; luôn kiểm tra cột/bảng trước khi truy vấn.</li>
+    <li><b>Không phát hành bản “sửa nhanh” không ghi changelog.</b> Người dùng cần biết hành vi nào đã đổi.</li>
+    <li><b>Không tự động tải bản cập nhật từ Internet.</b> Trong môi trường giám định, kiểm soát phiên bản quan trọng hơn tiện lợi.</li>
+    <li><b>Không dùng chung một file cấu hình cho nhiều phiên bản.</b> Có thể gây lỗi khó hiểu; ghi phiên bản vào file cấu hình.</li>
+  </ul>
+</div>
+
+<h2><span class='num'>7.5</span> Checklist phát hành và hướng phát triển</h2>
+
+<div class='part theory'>
+  <div class='label'><span class='ico'>L</span>Lý thuyết cơ bản</div>
+  <p>Checklist là công cụ giảm sai sót dưới áp lực. Một checklist tốt ngắn, có thứ tự, mỗi mục kiểm tra được. Với phần mềm giám định, checklist cần bao phủ bốn nhóm: <b>đúng</b> (test, dữ liệu mẫu), <b>an toàn</b> (chứng cứ, dữ liệu nhạy cảm), <b>dùng được</b> (UI, tài liệu), và <b>tái tạo được</b> (phiên bản, hash, môi trường).</p>
+  <p>Hướng phát triển nên dựa trên giới hạn đã biết, không chỉ tính năng mới: mã hóa case DB, kiểm tra chéo kết quả phục hồi, hỗ trợ thêm phiên bản Zalo, cải thiện báo cáo, và tự động hóa kiểm thử trên nhiều mẫu.</p>
+</div>
+
+<div class='part actual'>
+  <div class='label'><span class='ico'>T</span>Thực tế trong phần mềm</div>
+  <table>
+    <thead><tr><th>#</th><th>Kiểm tra</th><th>Bằng chứng</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>Test tự động xanh</td><td>Log unittest, không có lỗi ngoài môi trường</td></tr>
+      <tr><td>2</td><td>Phân tích ảnh mẫu</td><td>Số tin/liên hệ khớp bản trước; hash ảnh đúng</td></tr>
+      <tr><td>3</td><td>Phục hồi mẫu</td><td>Có nhãn/nguồn; không trùng; kiểm tra thủ công vài dòng</td></tr>
+      <tr><td>4</td><td>Xuất và mở lại</td><td>CSV/XLSX/HTML đọc được; tiếng Việt đúng</td></tr>
+      <tr><td>5</td><td>Đóng gói trên máy sạch</td><td>Chạy được phân tích + phục hồi + báo cáo</td></tr>
+      <tr><td>6</td><td>Dữ liệu nhạy cảm</td><td>Repo không có ảnh thật; log không có nội dung</td></tr>
+      <tr><td>7</td><td>Tài liệu</td><td>README, hướng dẫn, changelog, hash gói</td></tr>
+    </tbody>
+  </table>
+  <p>Hướng phát triển hợp lý: (1) mã hóa case DB bằng khóa do người dùng quản lý; (2) thêm chế độ “chỉ đọc tuyệt đối” cho ảnh gốc; (3) kiểm tra chéo phục hồi bằng hai công cụ; (4) hỗ trợ thêm schema Zalo/iOS; (5) cải thiện báo cáo có bảng nguồn/hash; (6) tự động hóa test trên nhiều mẫu ẩn danh.</p>
+</div>
+
+<div class='part avoid'>
+  <div class='label'><span class='ico'>!</span>Cần tránh &amp; tối ưu</div>
+  <ul>
+    <li><b>Không bỏ qua bước thử trên máy sạch.</b> Đây là nơi phát hiện thiếu DLL/template/import động.</li>
+    <li><b>Không phát hành kèm dữ liệu thật.</b> Kiểm tra <code>git status</code>, dung lượng, và nội dung <code>docs/</code> trước khi đóng gói.</li>
+    <li><b>Không chỉ dựa vào test tự động.</b> Kiểm tra thủ công vài kết quả phục hồi quan trọng; test không thay thế phán đoán.</li>
+    <li><b>Không thêm tính năng trước khi xử lý giới hạn đã biết.</b> Một tính năng mới trên nền phục hồi chưa chắc chắn chỉ làm tăng rủi ro.</li>
+  </ul>
+</div>
