@@ -14,11 +14,11 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
 from ..components.cards import InfoBanner, Panel
 from ..components.table import SimpleTable
 from ...domain.entities import ReportRequest
-from ..qt_job_listener import QtJobListener
+from ..job_listener import QtJobListener
 from ..theme.icons import make_icon
 
 if TYPE_CHECKING:
-    from ..app_context import AppContext
+    from ...context import AppContext
 
 
 class ReportsPage(QWidget):

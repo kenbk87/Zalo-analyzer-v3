@@ -14,13 +14,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QTableView, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..theme.tokens import COLOR, FONT_FAMILY, FONT_SIZE, current_theme
+from ..theme.tokens import FONT_FAMILY, FONT_SIZE, color
 
 _NUMBER = re.compile(r"^[-+]?\d+$")
 
-
-def _c(key: str) -> str:
-    return COLOR[current_theme()][key]
 
 
 def sort_key(value) -> tuple:
@@ -96,7 +93,7 @@ class _TupleModel(QAbstractTableModel):
                 }
                 key = mapping.get(status)
                 if key:
-                    return QColor(_c(key))
+                    return QColor(color(key))
         return None
 
     def sort(self, column: int, order: Qt.SortOrder = Qt.AscendingOrder) -> None:

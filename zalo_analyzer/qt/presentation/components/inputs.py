@@ -5,11 +5,8 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 
-from ..theme.tokens import COLOR, FONT_FAMILY, FONT_SIZE, current_theme
+from ..theme.tokens import FONT_FAMILY, FONT_SIZE
 
-
-def _c(key: str) -> str:
-    return COLOR[current_theme()][key]
 
 
 class SearchInput(QLineEdit):

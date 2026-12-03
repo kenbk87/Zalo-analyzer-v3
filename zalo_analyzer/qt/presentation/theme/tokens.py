@@ -138,6 +138,11 @@ def current_theme() -> str:
     return _STATE["current"]
 
 
+def color(key: str) -> str:
+    """Mã màu của token trong theme hiện hành (dùng chung cho mọi widget)."""
+    return COLOR[current_theme()][key]
+
+
 def set_theme(name: str) -> str:
     name = (name or Theme.LIGHT.value).lower()
     if name not in (Theme.LIGHT.value, Theme.DARK.value):

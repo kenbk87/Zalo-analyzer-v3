@@ -30,7 +30,7 @@ def _configure_logging() -> None:
     stream.setFormatter(fmt)
     root.addHandler(stream)
     try:
-        from ..presentation.app_context import _default_data_dir
+        from ..context import _default_data_dir
         logs = _default_data_dir() / "logs"
         logs.mkdir(parents=True, exist_ok=True)
         handler = logging.FileHandler(logs / "qt_app.log", encoding="utf-8")
@@ -42,7 +42,7 @@ def _configure_logging() -> None:
 
 def create_app(argv: list[str] | None = None) -> tuple[QApplication, "MainWindow"]:
     """Tạo ứng dụng và cửa sổ chính (không gọi exec)."""
-    from ..presentation.app_context import AppContext
+    from ..context import AppContext
     from ..presentation.main_window import MainWindow
     from ..presentation.theme.qss import build_qss
     from ..presentation.theme.tokens import set_theme

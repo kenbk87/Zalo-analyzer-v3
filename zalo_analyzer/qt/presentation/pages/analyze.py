@@ -12,17 +12,14 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel,
                                 QPushButton, QVBoxLayout, QWidget)
 
 from ..components.cards import InfoBanner, Panel
-from ..qt_job_listener import QtJobListener
+from ..job_listener import QtJobListener
 from ..theme.icons import make_icon
-from ..theme.tokens import COLOR, FONT_SIZE, current_theme
+from ..theme.tokens import FONT_SIZE
 
 if TYPE_CHECKING:
-    from ..app_context import AppContext
+    from ...context import AppContext
     from ...domain.entities import AnalyzeRequest
 
-
-def _c(key: str) -> str:
-    return COLOR[current_theme()][key]
 
 
 class AnalyzePage(QWidget):

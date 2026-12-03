@@ -20,17 +20,17 @@ from pathlib import Path
 
 from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS, PROJECT_ROOT
 
-from ..application.analyze_case import AnalyzeCaseUseCase
-from ..application.dashboard_stats import DashboardStatsUseCase
-from ..application.export_data import ExportDataUseCase
-from ..application.generate_report import GenerateReportUseCase
-from ..domain.protocols import (CaseRepository, EvidenceRepository,
+from .application.analyze_case import AnalyzeCaseUseCase
+from .application.dashboard_stats import DashboardStatsUseCase
+from .application.export_data import ExportDataUseCase
+from .application.generate_report import GenerateReportUseCase
+from .domain.protocols import (CaseRepository, EvidenceRepository,
                                JobRunner, SettingsStore)
-from ..infrastructure.auth_service import AuthService, SettingsAccountStore
-from ..infrastructure.case_repository import CaseRepository as CaseRepoImpl
-from ..infrastructure.evidence_repository import JsonEvidenceRepository
-from ..infrastructure.job_runner import JobRunner as JobRunnerImpl
-from ..infrastructure.settings_store import QtSettingsStore
+from .infrastructure.auth_service import AuthService, SettingsAccountStore
+from .infrastructure.case_repository import CaseRepository as CaseRepoImpl
+from .infrastructure.evidence_repository import JsonEvidenceRepository
+from .infrastructure.job_runner import JobRunner as JobRunnerImpl
+from .infrastructure.settings_store import QtSettingsStore
 
 
 def _default_data_dir() -> Path:
@@ -101,6 +101,8 @@ class AppContext:
         except (TypeError, ValueError):
             self.tz_hours = float(DEFAULT_TZ_HOURS)
         self.theme = self.settings.get("theme", "light") or "light"
+        collapsed = str(self.settings.get("sidebar_collapsed", "")).strip().lower()
+        self.sidebar_collapsed = collapsed in ("1", "true", "yes", "on")
 
         # Đăng nhập: bắt buộc trước khi xuất dữ liệu / tạo báo cáo
         self.auth = AuthService(SettingsAccountStore(self.settings))
@@ -127,4 +129,8 @@ class AppContext:
 
     def save_tz(self) -> None:
         self.settings.set("tz_hours", f"{self.tz_hours:g}")
+
+    def save_sidebar_collapsed(self) -> None:
+        self.settings.set("sidebar_collapsed",
+                          "1" if self.sidebar_collapsed else "0")
 

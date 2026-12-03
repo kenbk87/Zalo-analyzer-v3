@@ -13,10 +13,10 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
 
 from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.table import SimpleTable
-from ..dialogs.detail_dialog import RecordDetailDialog
+from ..dialogs.detail import RecordDetailDialog
 
 if TYPE_CHECKING:
-    from ..app_context import AppContext
+    from ...context import AppContext
 
 
 def _fmt_int(n) -> str:

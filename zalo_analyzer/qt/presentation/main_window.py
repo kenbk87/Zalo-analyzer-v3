@@ -13,39 +13,17 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QMainWindow,
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION
 
 from .components.header import AppHeader
-from .components.sidebar import Sidebar, SidebarItem
+from .components.sidebar import Sidebar
 from .components.toast import ToastHost
 from .dialogs import LoginDialog
+from .navigation import NAV_ITEMS, PAGE_META, page_meta
 from .pages import (AnalyzePage, CasesPage, DashboardPage, EvidencePage,
                     ExplorerPage, RecoveryPage, ReportsPage, SettingsPage)
 from .theme.qss import build_qss
 from .theme.tokens import Theme, set_theme
 
 if TYPE_CHECKING:
-    from .app_context import AppContext
-
-NAV_ITEMS = [
-    SidebarItem("dashboard", "Tổng quan", "dashboard", "Tổng quan"),
-    SidebarItem("cases", "Hồ sơ vụ việc", "cases", "Tổng quan"),
-    SidebarItem("evidence", "Bằng chứng", "evidence", "Tổng quan"),
-    SidebarItem("analyze", "Phân tích ảnh", "analyze", "Thu thập"),
-    SidebarItem("data", "Dữ liệu vụ việc", "file", "Phân tích"),
-    SidebarItem("recovery", "Phục hồi dữ liệu", "recovery", "Phân tích"),
-    SidebarItem("reports", "Báo cáo", "reports", "Hệ thống"),
-    SidebarItem("settings", "Cài đặt", "settings", "Hệ thống"),
-]
-
-PAGE_META = {
-    "dashboard": ("Tổng quan", "Theo dõi hồ sơ, dữ liệu và hoạt động gần đây."),
-    "cases": ("Hồ sơ vụ việc", "Danh sách các hồ sơ đã phân tích và trạng thái."),
-    "evidence": ("Bằng chứng", "Quản lý ảnh nén, thư mục và case DB kèm SHA-256."),
-    "analyze": ("Phân tích ảnh", "Quét SQLite, phục hồi bản ghi và tạo case DB."),
-    "data": ("Dữ liệu vụ việc", "Tra cứu tin nhắn, danh bạ, cuộc gọi."),
-    "recovery": ("Phục hồi dữ liệu", "Các bản ghi đã xóa / sửa / thu hồi."),
-    "reports": ("Báo cáo", "Sinh báo cáo .docx từ metadata vụ việc."),
-    "settings": ("Cài đặt", "Giao diện, múi giờ và vị trí dữ liệu."),
-}
-
+    from ..context import AppContext
 
 class MainWindow(QMainWindow):
     """Cửa sổ chính của Zalo Analyzer (giao diện PySide6)."""
@@ -65,7 +43,8 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        self.sidebar = Sidebar(NAV_ITEMS, initial_key="dashboard")
+        self.sidebar = Sidebar(NAV_ITEMS, initial_key="dashboard",
+                               expanded=not ctx.sidebar_collapsed)
         root.addWidget(self.sidebar)
 
         right = QWidget()
@@ -73,7 +52,7 @@ class MainWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
 
-        self.header = AppHeader(*PAGE_META["dashboard"])
+        self.header = AppHeader(*page_meta("dashboard"))
         right_layout.addWidget(self.header)
 
         self.stack = QStackedWidget()
@@ -123,6 +102,7 @@ class MainWindow(QMainWindow):
 
     def _wire(self) -> None:
         self.sidebar.itemSelected.connect(self._navigate)
+        self.sidebar.collapsedChanged.connect(self._on_sidebar_collapsed)
         self.header.searchChanged.connect(self._on_search)
         self.header.themeToggleRequested.connect(self._toggle_theme)
         self.header.notificationsRequested.connect(self._show_jobs)
@@ -152,7 +132,8 @@ class MainWindow(QMainWindow):
         self._shortcuts = []
         for seq, slot in (("Ctrl+K", self._focus_search),
                           ("Ctrl+R", self._refresh_current),
-                          ("Ctrl+F", self._focus_search)):
+                          ("Ctrl+F", self._focus_search),
+                          ("Ctrl+B", self.sidebar.toggle)):
             sc = QShortcut(QKeySequence(seq), self)
             sc.activated.connect(slot)
             self._shortcuts.append(sc)
@@ -168,7 +149,7 @@ class MainWindow(QMainWindow):
             return
         if self.stack.currentWidget() is not page:
             self.stack.setCurrentWidget(page)
-        title, subtitle = PAGE_META.get(key, (key, ""))
+        title, subtitle = page_meta(key)
         self.header.set_title(title, subtitle)
         if self.sidebar.selected_key() != key:
             self.sidebar.blockSignals(True)
@@ -328,6 +309,10 @@ class MainWindow(QMainWindow):
     def _focus_search(self) -> None:
         self.header.search.setFocus()
         self.header.search.selectAll()
+
+    def _on_sidebar_collapsed(self, collapsed: bool) -> None:
+        self._ctx.sidebar_collapsed = bool(collapsed)
+        self._ctx.save_sidebar_collapsed()
 
     def _on_search(self, text: str) -> None:
         page = self.stack.currentWidget()

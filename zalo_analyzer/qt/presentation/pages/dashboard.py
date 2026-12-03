@@ -9,17 +9,13 @@ from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QHeaderView,
                                 QLabel, QPushButton, QTableWidget,
                                 QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..components.cards import (ActivityChart, BarChart, DonutChart, InfoBanner,
-                                  Panel, StatCard, _Slice)
+from ..components.cards import InfoBanner, Panel, StatCard
+from ..components.charts import ActivityChart, BarChart, DonutChart, _Slice
 from ..components.table import SimpleTable
-from ..theme.tokens import COLOR, current_theme
 
 if TYPE_CHECKING:
-    from ..app_context import AppContext
+    from ...context import AppContext
 
-
-def _c(key: str) -> str:
-    return COLOR[current_theme()][key]
 
 
 def _format_int(n: int) -> str:

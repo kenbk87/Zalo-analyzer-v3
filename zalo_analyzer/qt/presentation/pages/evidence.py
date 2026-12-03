@@ -17,7 +17,7 @@ from ..theme.icons import make_icon
 from ...domain.entities import Evidence
 
 if TYPE_CHECKING:
-    from ..app_context import AppContext
+    from ...context import AppContext
 
 
 def _fmt_int(n: int) -> str:

@@ -6,12 +6,8 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                                 QVBoxLayout, QWidget)
 
 from ..theme.icons import make_icon
-from ..theme.tokens import COLOR, current_theme
 from .inputs import SearchInput
 
-
-def _c(key: str) -> str:
-    return COLOR[current_theme()][key]
 
 
 class AppHeader(QFrame):

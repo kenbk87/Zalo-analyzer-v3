@@ -1,0 +1,35 @@
+"""Bản đồ điều hướng: mục sidebar và tiêu đề của từng trang.
+
+Tách khỏi MainWindow để việc thêm/bớt trang chỉ sửa một chỗ, và test kiểm
+tra danh sách mục mà không cần dựng cửa sổ.
+"""
+from __future__ import annotations
+
+from .components.sidebar import SidebarItem
+
+NAV_ITEMS = [
+    SidebarItem("dashboard", "Tổng quan", "dashboard", "Tổng quan"),
+    SidebarItem("cases", "Hồ sơ vụ việc", "cases", "Tổng quan"),
+    SidebarItem("evidence", "Bằng chứng", "evidence", "Tổng quan"),
+    SidebarItem("analyze", "Phân tích ảnh", "analyze", "Thu thập"),
+    SidebarItem("data", "Dữ liệu vụ việc", "file", "Phân tích"),
+    SidebarItem("recovery", "Phục hồi dữ liệu", "recovery", "Phân tích"),
+    SidebarItem("reports", "Báo cáo", "reports", "Hệ thống"),
+    SidebarItem("settings", "Cài đặt", "settings", "Hệ thống"),
+]
+
+PAGE_META = {
+    "dashboard": ("Tổng quan", "Theo dõi hồ sơ, dữ liệu và hoạt động gần đây."),
+    "cases": ("Hồ sơ vụ việc", "Danh sách các hồ sơ đã phân tích và trạng thái."),
+    "evidence": ("Bằng chứng", "Quản lý ảnh nén, thư mục và case DB kèm SHA-256."),
+    "analyze": ("Phân tích ảnh", "Quét SQLite, phục hồi bản ghi và tạo case DB."),
+    "data": ("Dữ liệu vụ việc", "Tra cứu tin nhắn, danh bạ, cuộc gọi."),
+    "recovery": ("Phục hồi dữ liệu", "Các bản ghi đã xóa / sửa / thu hồi."),
+    "reports": ("Báo cáo", "Sinh báo cáo .docx từ metadata vụ việc."),
+    "settings": ("Cài đặt", "Giao diện, múi giờ và vị trí dữ liệu."),
+}
+
+
+def page_meta(key: str) -> tuple[str, str]:
+    """Trả về (tiêu đề, phụ đề) của trang; lùi về tên key nếu chưa khai báo."""
+    return PAGE_META.get(key, (key, ""))

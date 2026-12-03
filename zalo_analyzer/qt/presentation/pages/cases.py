@@ -14,7 +14,7 @@ from ..components.inputs import TagChip
 from ..theme.icons import make_icon
 
 if TYPE_CHECKING:
-    from ..app_context import AppContext
+    from ...context import AppContext
 
 
 def _fmt_int(n: int) -> str:

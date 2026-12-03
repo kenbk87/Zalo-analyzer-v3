@@ -27,12 +27,13 @@ class QtShellTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        from zalo_analyzer.qt.presentation.app_context import AppContext, _paths_for
+        from zalo_analyzer.qt.context import AppContext, _paths_for
+        from zalo_analyzer.qt.infrastructure.settings_store import InMemorySettingsStore
         from zalo_analyzer.qt.presentation.main_window import MainWindow
 
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self.ctx = AppContext(_paths_for(self.root))
+        self.ctx = AppContext(_paths_for(self.root), settings=InMemorySettingsStore())
         self.window = MainWindow(self.ctx)
         self.window.resize(1280, 800)
         self.app.processEvents()
@@ -62,12 +63,42 @@ class QtShellTest(unittest.TestCase):
         self.assertIn(self.ctx.theme, ("light", "dark"))
 
     def test_sidebar_collapse(self) -> None:
+        from PySide6.QtTest import QTest
+
         sidebar = self.window.sidebar
         sidebar.toggle()
-        self.app.processEvents()
+        QTest.qWait(sidebar.ANIMATION_MS + 120)
         self.assertTrue(sidebar.is_collapsed())
+        self.assertEqual(sidebar.width(), sidebar.COLLAPSED_WIDTH)
+        self.assertTrue(sidebar._title_widget.isHidden())
+        self.assertEqual(sidebar._buttons["dashboard"].text(), "")
+        self.assertEqual(sidebar._buttons["dashboard"].toolTip(), "Tổng quan")
+
         sidebar.toggle()
+        QTest.qWait(sidebar.ANIMATION_MS + 120)
         self.assertFalse(sidebar.is_collapsed())
+        self.assertEqual(sidebar.width(), sidebar.EXPANDED_WIDTH)
+        self.assertFalse(sidebar._title_widget.isHidden())
+        self.assertEqual(sidebar._buttons["dashboard"].text(), "Tổng quan")
+
+    def test_sidebar_collapse_is_remembered(self) -> None:
+        from zalo_analyzer.qt.presentation.main_window import MainWindow
+
+        sidebar = self.window.sidebar
+        sidebar.set_expanded(False, animate=False)
+        self.app.processEvents()
+        self.assertEqual(self.ctx.settings.get("sidebar_collapsed"), "1")
+
+        other = MainWindow(self.ctx)
+        other.resize(1280, 800)
+        self.app.processEvents()
+        try:
+            self.assertTrue(other.sidebar.is_collapsed())
+            self.assertEqual(other.sidebar.width(), sidebar.COLLAPSED_WIDTH)
+        finally:
+            other.close()
+            other.deleteLater()
+            self.app.processEvents()
 
     def test_toast_host_does_not_swallow_clicks(self) -> None:
         """Lỗi cũ: ToastHost phủ kín cửa sổ nên mọi cú click đều rơi vào nó."""
@@ -105,14 +136,14 @@ class DatasetTabTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        from zalo_analyzer.qt.presentation.pages.explorer_page import (
-            MESSAGE_COLUMNS, _DatasetTab, _message_cells)
-        self.cells = _message_cells
-        self.tab = _DatasetTab(MESSAGE_COLUMNS, with_status=True)
+        from zalo_analyzer.qt.presentation.pages.explorer import (
+            MESSAGE_COLUMNS, DatasetTab, message_cells)
+        self.cells = message_cells
+        self.tab = DatasetTab(MESSAGE_COLUMNS, with_status=True)
         self.tab.resize(1000, 420)
         self.tab.show()
         self.app.processEvents()
-        self.tab.append_rows(self._rows(), _message_cells)
+        self.tab.append_rows(self._rows(), message_cells)
         self.app.processEvents()
 
     def tearDown(self) -> None:

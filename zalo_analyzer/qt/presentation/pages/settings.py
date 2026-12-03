@@ -24,7 +24,7 @@ from ..components.cards import InfoBanner, Panel
 from ..theme.tokens import FONT_SIZE
 
 if TYPE_CHECKING:
-    from ..app_context import AppContext
+    from ...context import AppContext
 
 
 # Tên vùng giờ quen thuộc: người dùng chọn theo tên, không phải đoán số.

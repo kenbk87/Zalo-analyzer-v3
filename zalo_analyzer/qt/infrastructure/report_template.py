@@ -18,7 +18,7 @@ from pathlib import Path
 from zalo_analyzer.config.constants import (APP_AUTHOR, APP_NAME, APP_VERSION,
                                             PROJECT_ROOT)
 
-from ..presentation.app_context import _default_data_dir
+from ..context import _default_data_dir
 
 
 def user_template_path() -> Path:

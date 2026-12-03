@@ -94,7 +94,7 @@ class LoginGateTest(unittest.TestCase):
         from zalo_analyzer.qt.infrastructure.settings_store import (
             InMemorySettingsStore,
         )
-        from zalo_analyzer.qt.presentation.app_context import (
+        from zalo_analyzer.qt.context import (
             AppContext,
             _paths_for,
         )
@@ -130,7 +130,7 @@ class LoginGateTest(unittest.TestCase):
         self.assertIn("Đang đăng nhập", self.window.header.account_btn.toolTip())
 
     def test_explorer_export_returns_before_dialog(self) -> None:
-        from zalo_analyzer.qt.presentation.pages import explorer_page
+        from zalo_analyzer.qt.presentation.pages.explorer import page as explorer_page
 
         opened: list[str] = []
 
@@ -206,7 +206,7 @@ class SettingsPageTest(unittest.TestCase):
         from zalo_analyzer.qt.infrastructure.settings_store import (
             InMemorySettingsStore,
         )
-        from zalo_analyzer.qt.presentation.app_context import (
+        from zalo_analyzer.qt.context import (
             AppContext,
             _paths_for,
         )
