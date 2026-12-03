@@ -91,3 +91,25 @@ COLUMN_LABELS = {
 OPTIONAL_COLUMNS = ("direction", "status", "attachment", "note", "local_path", "binnet", "metadata", "origin")
 # Tham số kỹ thuật của BinNet không còn là cột của bảng; xem trong hộp thoại chi tiết (nhấp đúp dòng)
 BINNET_DETAIL_LABEL = "BinNet - tham số"
+
+# --------------------------------------------------------------------------- #
+# Nguồn bằng chứng ngoài ảnh Full File System
+# --------------------------------------------------------------------------- #
+# Android Backup (adb backup): tar nằm sau header "ANDROID BACKUP", đường dẫn trong tar có dạng
+# apps/<gói>/<miền>/..., với miền db=databases, sp=shared_prefs, f=files, r=thư mục gốc, ef=external files.
+ANDROID_BACKUP_MAGIC = b"ANDROID BACKUP"
+ANDROID_BACKUP_PACKAGES = ("com.zing.zalo",)
+ANDROID_BACKUP_DOMAINS = {
+    "db": "databases",
+    "sp": "shared_prefs",
+    "f": "files",
+    "r": "",
+    "ef": "sdcard/Android/data/com.zing.zalo/files",
+    "no_backup": "no_backup",
+}
+
+# iTunes / Finder backup: Manifest.db liệt kê tệp theo domain; file vật lý tên là SHA-1.
+BACKUP_MANIFEST_DB = "Manifest.db"
+BACKUP_MANIFEST_PLIST = "Manifest.plist"
+BACKUP_STATUS_FILE = "Status.plist"
+BACKUP_INFO_FILE = "Info.plist"

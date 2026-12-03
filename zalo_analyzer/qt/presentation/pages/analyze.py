@@ -48,7 +48,7 @@ class AnalyzePage(QWidget):
 
         title = QLabel("Phân tích bằng chứng")
         title.setObjectName("PageTitle")
-        sub = QLabel("Trỏ tới file ảnh nén (.zip/.tar/.tar.gz) hoặc thư mục Zalo đã giải nén; công cụ sẽ quét DB, phục hồi bản ghi đã xóa và lập hồ sơ vụ việc.")
+        sub = QLabel("Trỏ tới file ảnh nén (.zip/.tar/.tar.gz), Android Backup (.ab), thư mục Zalo đã giải nén hoặc thư mục sao lưu iTunes/Finder; công cụ sẽ quét DB, phục hồi bản ghi đã xóa và lập hồ sơ vụ việc.")
         sub.setObjectName("PageSubtitle")
         sub.setWordWrap(True)
         layout.addWidget(title)
@@ -58,7 +58,7 @@ class AnalyzePage(QWidget):
         src_panel = Panel("Nguồn bằng chứng")
         src_row = QHBoxLayout()
         self.source_edit = QLineEdit()
-        self.source_edit.setPlaceholderText("Chọn file ảnh nén (.zip/.tar/.tar.gz) hoặc thư mục…")
+        self.source_edit.setPlaceholderText("Chọn file ảnh nén, Android Backup (.ab), thư mục Zalo hoặc thư mục sao lưu iTunes…")
         self.btn_pick_file = QPushButton("Chọn file…")
         self.btn_pick_file.clicked.connect(self._pick_file)
         self.btn_pick_folder = QPushButton("Chọn thư mục…")
@@ -77,7 +77,7 @@ class AnalyzePage(QWidget):
 
         # tùy chọn
         opt_row = QHBoxLayout()
-        self.cb_full = QCheckBox("Giải nén đầy đủ ảnh nén (cần cho thư mục đính kèm)")
+        self.cb_full = QCheckBox("Giải nén đầy đủ ảnh nén (áp dụng cho .zip/.tar; ảnh sao lưu luôn chỉ lấy dữ liệu Zalo)")
         self.cb_recover = QCheckBox("Phục hồi bản ghi đã xóa (khuyến nghị)")
         self.cb_recover.setChecked(True)
         opt_row.addWidget(self.cb_recover)
@@ -128,12 +128,12 @@ class AnalyzePage(QWidget):
     def _pick_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Chọn ảnh nén",
-            "", "Ảnh nén (*.zip *.tar *.gz *.tgz);;Tất cả (*.*)")
+            "", "Ảnh nén và Android Backup (*.zip *.tar *.gz *.tgz *.ab);;Tất cả (*.*)")
         if path:
             self.source_edit.setText(path)
 
     def _pick_folder(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Chọn thư mục Zalo")
+        path = QFileDialog.getExistingDirectory(self, "Chọn thư mục Zalo hoặc thư mục sao lưu iTunes")
         if path:
             self.source_edit.setText(path)
 

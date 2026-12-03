@@ -194,6 +194,20 @@ Với file ảnh `.zip` / `.tar` / `.tar.gz`, công cụ **quét danh sách mụ
 (DB Zalo, file `-wal`/`-shm`/`-journal` đi kèm, 2 file danh bạ `.bin`, `applicationState.db`...).
 Quy tắc nằm trong `core/evidence/selection.py`.
 
+Cùng một pipeline đó nhận thêm hai loại sao lưu thường gặp khi thu thập bằng thao tác chuẩn của máy:
+
+* **Android Backup (`.ab`)** do `adb backup` tạo ra (không đặt mật khẩu): đọc tiêu đề, giải nén luồng tar/zlib,
+  chỉ lấy các mục `apps/com.zing.zalo/...` và đổi về cây `data/data/com.zing.zalo/databases|files|shared_prefs`,
+  `sdcard/Android/data/com.zing.zalo/files`, kèm `-wal`/`-shm`/`-journal`; sau đó chạy đúng parser và bộ phục hồi Android.
+* **Sao lưu iTunes / Finder (thư mục có `Manifest.db`, hoặc file `.zip` của cả thư mục đó)** không mã hóa: đọc bảng
+  `Files`, ghép `fileID = SHA-1(domain-relativePath)` với tệp vật lý, dựng lại `private/var/mobile/Library/FrontBoard/`
+  và hộp cát Zalo (`Documents/chat_dbs`, `chat.sqlite`, `chatgroup.sqlite`, `profile.sqlite`...) rồi chạy parser iOS.
+  Nhờ vậy tin nhắn, danh bạ, cuộc gọi và cả dữ liệu trong WAL/journal vẫn được phục hồi như ảnh Full File System.
+
+Ảnh Android Backup / iTunes **có mật khẩu** hiện bị từ chối với hướng dẫn cụ thể (tạo lại bản không mã hóa hoặc
+giải mã bằng công cụ chuyên dụng trước), không đọc sai dữ liệu. Mã nguồn: `core/evidence/android_backup.py`,
+`core/evidence/itunes_backup.py`.
+
 * Tệp đính kèm (ảnh, video...) **không** được giải nén lúc phân tích; chỉ ghi nhớ vị trí trong archive và
   trích xuất trực tiếp vào thư mục xuất khi bạn bấm "Xuất".
 * ZIP truy cập ngẫu nhiên nên rất nhanh. `.tar.gz` vẫn phải giải nén luồng một lần (do định dạng nén) nhưng không

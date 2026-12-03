@@ -11,7 +11,6 @@ from datetime import datetime
 from pathlib import Path
 
 from zalo_analyzer.core.evidence.archive import ArchiveReader
-from zalo_analyzer.core.evidence.extractor import extract_archive
 from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
 from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.reporter import Reporter
@@ -70,19 +69,9 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
         hasher, box = _hash_async(source)
     try:
         svc = AnalysisService(rp, audit)
-        if source.is_dir():
-            with rp.stage("Đọc dữ liệu Zalo", 0, 72):
-                result = svc.run(source, recover, sink=writer.add)
-        elif p.get("full_extract"):
-            with rp.stage("Giải nén ảnh", 0, 35):
-                folder = extract_archive(source, p["work_dir"], rp)
-            extracted = str(folder)
-            audit.add("extract", {"archive": str(source), "to": extracted})
-            with rp.stage("Đọc dữ liệu Zalo", 35, 72):
-                result = svc.run(folder, recover, sink=writer.add)
-        else:
-            with rp.stage("Đọc dữ liệu Zalo trong ảnh", 0, 72):
-                result, folder = svc.run_archive(source, p["work_dir"], recover, sink=writer.add)
+        result, folder = svc.run_source(source, p["work_dir"], recover,
+                                        bool(p.get("full_extract")), sink=writer.add)
+        if svc.last_source_kind in ("archive", "android_backup", "itunes_backup"):
             extracted = str(folder)
         rp.log("Đang sắp xếp tin nhắn theo thời gian và tạo chỉ mục tra cứu...")
         with rp.stage("Sắp xếp tin nhắn và tạo chỉ mục tra cứu", 72, 100):

@@ -3,8 +3,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from zalo_analyzer.core.evidence.android_backup import (
+    is_android_backup, extract_zalo as extract_android_backup,
+)
 from zalo_analyzer.core.evidence.archive import ArchiveReader
-from zalo_analyzer.core.evidence.extractor import prepare_workdir
+from zalo_analyzer.core.evidence.extractor import extract_archive, prepare_workdir
+from zalo_analyzer.core.evidence.itunes_backup import (
+    extract_zalo as extract_itunes_backup, extract_zalo_from_archive, is_backup_dir,
+)
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
@@ -25,6 +31,7 @@ class AnalysisService:
     def __init__(self, reporter: Reporter = NULL_REPORTER, audit: AuditLog | None = None):
         self.reporter = reporter
         self.audit = audit or AuditLog()
+        self.last_source_kind = ""
 
     def run(self, folder: str | Path, recover: bool = False, sink=None) -> ParseResult:
         """Phân tích thư mục. sink(messages): nếu có, tin nhắn được chuyển đi ngay theo từng hội thoại
@@ -123,3 +130,75 @@ class AnalysisService:
                                   + ("..." if len(result.attachments) > 6 else "") + ")")
             self.reporter.emit(100)
         return result, work
+
+    # ------------------------------------------------------------ mọi nguồn
+    def run_source(self, source: str | Path, work_root: str | Path,
+                   recover: bool = False, full_extract: bool = False,
+                   sink=None) -> tuple[ParseResult, Path]:
+        """Phân tích mọi nguồn bằng chứng: thư mục, ảnh nén, Android Backup hoặc iTunes Backup.
+
+        Với ảnh sao lưu, dữ liệu Zalo được trích xuất vào thư mục làm việc theo cấu trúc của ảnh
+        Full File System rồi mới chạy parser hiện có, nhờ vậy phần phục hồi WAL/journal dùng lại
+        nguyên vẹn. Trả về (kết quả, thư mục chứa dữ liệu đã trích xuất).
+        """
+        source = Path(source)
+        self.last_source_kind = ""
+        if source.is_dir():
+            if is_backup_dir(source):
+                work = prepare_workdir(work_root, source, self.reporter)
+                with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
+                    scan = extract_itunes_backup(source, work, self.reporter)
+                self.audit.add("itunes_backup", {
+                    "source": str(source), "to": str(work),
+                    "files": len(scan.files), "domains": scan.domains,
+                })
+                with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
+                    result = self.run(work, recover, sink)
+                self.last_source_kind = "itunes_backup"
+                return result, work
+            self.last_source_kind = "folder"
+            return self.run(source, recover, sink), source
+
+        if not source.is_file():
+            raise FileNotFoundError(f"Không tìm thấy nguồn bằng chứng: {source}")
+
+        if is_android_backup(source):
+            work = prepare_workdir(work_root, source, self.reporter)
+            with self.reporter.stage("Trích xuất Android Backup", 0, 25):
+                stats = extract_android_backup(source, work, self.reporter)
+            self.audit.add("android_backup", {
+                "source": str(source), "to": str(work),
+                "entries": stats["entries"], "files": stats["selected"],
+            })
+            with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
+                result = self.run(work, recover, sink)
+            self.last_source_kind = "android_backup"
+            return result, work
+
+        reader = ArchiveReader(source)
+        names = reader.member_names()
+        lower = [n.replace(chr(92), "/").lower() for n in names]
+        if any(n == "manifest.db" or n.endswith("/manifest.db") for n in lower):
+            work = prepare_workdir(work_root, source, self.reporter)
+            with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
+                scan = extract_zalo_from_archive(reader, work, work, self.reporter)
+            self.audit.add("itunes_backup", {
+                "source": str(source), "to": str(work),
+                "files": len(scan.files), "domains": scan.domains,
+            })
+            with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
+                result = self.run(work, recover, sink)
+            self.last_source_kind = "itunes_backup"
+            return result, work
+
+        if full_extract:
+            with self.reporter.stage("Giải nén ảnh", 0, 35):
+                folder = extract_archive(source, work_root, self.reporter)
+            self.audit.add("extract", {"archive": str(source), "to": str(folder)})
+            self.last_source_kind = "archive"
+            with self.reporter.stage("Đọc dữ liệu Zalo", 35, 88):
+                result = self.run(folder, recover, sink)
+            return result, folder
+
+        self.last_source_kind = "archive"
+        return self.run_archive(source, work_root, recover, sink)

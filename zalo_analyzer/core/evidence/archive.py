@@ -117,6 +117,14 @@ class ArchiveReader:
             reporter.log(f"Bỏ qua {stats.skipped_unsafe} mục có đường dẫn không an toàn")
         return stats
 
+    def member_names(self) -> list[str]:
+        """Danh sách tên mục (tệp) trong ảnh; dùng để dò Manifest.db của sao lưu iTunes."""
+        if self.kind == "zip":
+            with zipfile.ZipFile(self.path) as zf:
+                return [i.filename for i in zf.infolist() if not i.is_dir()]
+        with tarfile.open(self.path, mode="r:*") as tf:
+            return [m.name for m in tf.getmembers() if m.isfile()]
+
     def extract_member(self, member: str, dest_file: str | Path) -> bool:
         """Trích xuất đúng MỘT tệp (đường dẫn trong archive, không phân biệt hoa/thường); dừng ngay khi thấy."""
         want = (safe_relative(member) or "").lower()
