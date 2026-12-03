@@ -112,6 +112,8 @@ class MainWindow(QMainWindow):
         self.page_cases.case_open_requested.connect(self._open_case)
         self.page_cases.case_deleted.connect(self._on_case_deleted)
         self.page_cases.notify.connect(self.notify)
+        self.page_evidence.analyze_requested.connect(self._on_analyze_requested)
+        self.page_evidence.case_open_requested.connect(self._open_case)
         self.page_analyze.analyze_completed.connect(self._on_analyzed)
         self.page_data.notify.connect(self.notify)
         self.page_data.case_opened.connect(self._on_case_opened)
@@ -198,12 +200,20 @@ class MainWindow(QMainWindow):
         self.page_cases.refresh()
         self.page_data.refresh_cases()
         self.notify("Đã tạo hồ sơ: " + Path(case_path).name, "success")
-        try:
-            self.page_evidence.add_path(Path(case_path), "case_db")
-        except Exception:  # noqa: BLE001
-            pass
+        # Hồ sơ là kết quả đã xử lý nên chỉ nằm ở Hồ sơ vụ việc / Dữ liệu,
+        # không trộn vào sổ vật chứng gốc.
         if Path(case_path).is_file():
             self._open_case(case_path)
+
+    def _on_analyze_requested(self, path: str) -> None:
+        """Từ sổ vật chứng: nạp nguồn vào trang Phân tích và chuyển trang."""
+        source = Path(path)
+        if not source.exists():
+            self.notify("Không tìm thấy vật chứng: " + path, "danger")
+            return
+        self.page_analyze.analyze_path(source)
+        self._navigate("analyze")
+        self.notify("Đã chọn nguồn để phân tích: " + source.name, "info")
 
     def _on_case_deleted(self, path: str) -> None:
         """Hồ sơ đã bị xóa: làm mới mọi trang còn giữ tham chiếu cũ."""
@@ -370,4 +380,3 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
         super().closeEvent(event)
-

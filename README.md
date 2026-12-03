@@ -61,6 +61,10 @@ Vì vậy:
   `~/.zalo_analyzer/thumbs` nên lần sau hiện ngay. Với ảnh nén, các tệp cần thiết của cả trang được trích xuất trong **một lượt duyệt**
   (ảnh `.tar.gz` vẫn phải đọc xuôi cả file nên trang đầu tiên có thể chậm). Cần thư viện **Pillow**; không có Pillow thì ô này ẩn.
 * Khung *Nguồn dữ liệu* **tự thu gọn** sau khi phân tích (bấm "▸ Nguồn dữ liệu" để mở lại) nhường chỗ cho bảng.
+* Tab **Bằng chứng** là **sổ đăng ký vật chứng gốc**, tách hẳn khỏi hồ sơ kết quả: **Đăng ký ảnh nén…** / **Đăng ký thư mục…** thêm nguồn và băm SHA-256 ở luồng nền;
+  chọn một dòng rồi bấm **Phân tích bằng chứng…** để chuyển đúng nguồn đó sang tab Phân tích (không phải chọn lại đường dẫn).
+  **Mở case DB…** chỉ dùng để mở lại hồ sơ đã phân tích trong tab Dữ liệu. Kết quả phân tích nằm ở **Hồ sơ vụ việc**, không tự trộn vào sổ vật chứng;
+  cột **Bước tiếp theo** cho biết mỗi dòng đang ở đâu trong luồng *đăng ký → băm → phân tích → hồ sơ → dữ liệu/báo cáo*.
 * **Thanh hội thoại** bên trái tab Tin nhắn: bấm để lọc theo hội thoại, có ô tìm nhanh theo tên/ID, đồng bộ hai chiều với bộ lọc của bảng.
 * Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; bảng chiếm trọn chiều cao tab (khung "Nội dung đầy đủ của dòng đang
   chọn" đã bỏ, toàn văn vẫn xem trong hộp thoại chi tiết);

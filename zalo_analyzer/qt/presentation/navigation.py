@@ -21,7 +21,7 @@ NAV_ITEMS = [
 PAGE_META = {
     "dashboard": ("Tổng quan", "Theo dõi hồ sơ, dữ liệu và hoạt động gần đây."),
     "cases": ("Hồ sơ vụ việc", "Danh sách các hồ sơ đã phân tích và trạng thái."),
-    "evidence": ("Bằng chứng", "Quản lý ảnh nén, thư mục và case DB kèm SHA-256."),
+    "evidence": ("Bằng chứng", "Sổ đăng ký vật chứng gốc: băm SHA-256 rồi chuyển sang phân tích."),
     "analyze": ("Phân tích ảnh", "Quét SQLite, phục hồi bản ghi và tạo case DB."),
     "data": ("Dữ liệu vụ việc", "Tra cứu tin nhắn, danh bạ, cuộc gọi."),
     "recovery": ("Phục hồi dữ liệu", "Các bản ghi đã xóa / sửa / thu hồi."),
