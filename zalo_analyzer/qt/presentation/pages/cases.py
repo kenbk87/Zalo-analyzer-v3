@@ -79,6 +79,7 @@ class CasesPage(QWidget):
         self.table = SimpleTable(headers)
         self.table.set_stretch_column(0)
         self.table.set_column_widths({1: 110, 2: 96, 3: 96, 4: 150, 5: 110})
+        self.table.rowSelected.connect(self._on_row_selected)
         self.table.rowActivated.connect(self._on_row_activated)
         left.addWidget(self.table, 1)
         layout.addLayout(left, 2)
@@ -171,13 +172,23 @@ class CasesPage(QWidget):
         self.table.table.clearSelection()
         self.detail_panel.show_placeholder()
 
+    def _on_row_selected(self, row: int) -> None:
+        """Cập nhật panel chi tiết ngay khi người dùng chọn một dòng."""
+        visible = self._visible_cases()
+        if not 0 <= row < len(visible):
+            self._current = None
+            self.detail_panel.show_placeholder()
+            return
+        c = visible[row]
+        self._current = Path(c.case_path)
+        self.detail_panel.show_case(c)
+        self.case_selected.emit(str(c.case_path))
+
     def _on_row_activated(self, row: int) -> None:
         visible = self._visible_cases()
         if 0 <= row < len(visible):
-            c = visible[row]
-            self._current = Path(c.case_path)
-            self.detail_panel.show_case(c)
-            self.case_open_requested.emit(str(c.case_path))
+            self._on_row_selected(row)
+            self.case_open_requested.emit(str(visible[row].case_path))
 
     def _delete_case(self, path: str) -> None:
         """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""

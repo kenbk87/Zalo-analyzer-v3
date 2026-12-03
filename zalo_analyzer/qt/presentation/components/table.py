@@ -124,7 +124,8 @@ class _TupleModel(QAbstractTableModel):
 class SimpleTable(QWidget):
     """Bảng danh sách: lọc nhanh, sắp xếp theo cột, kéo giãn được từng cột."""
 
-    rowActivated = Signal(int)  # row index trong bảng hiện tại
+    rowSelected = Signal(int)  # người dùng chọn dòng (click hoặc phím)
+    rowActivated = Signal(int)  # mở dòng (double-click / Enter)
 
     def __init__(self, headers: Sequence[str], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -172,6 +173,7 @@ class SimpleTable(QWidget):
         header.setToolTip("Bấm để sắp xếp · kéo vạch phân cách để đổi độ rộng")
         header.sectionClicked.connect(self._on_header_clicked)
         self.table.doubleClicked.connect(self._on_double_click)
+        self.table.clicked.connect(self._on_clicked)
         layout.addWidget(self.table)
 
     # ------------------------------------------------------------------ api
@@ -247,8 +249,13 @@ class SimpleTable(QWidget):
         else:
             self.count_lbl.setText(f"{total:,}")
 
+    def _on_clicked(self, index) -> None:
+        if index.isValid():
+            self.rowSelected.emit(index.row())
+
     def _on_double_click(self, index) -> None:
         if index.isValid():
+            self.rowSelected.emit(index.row())
             self.rowActivated.emit(index.row())
 
     def current_row_index(self) -> int:
