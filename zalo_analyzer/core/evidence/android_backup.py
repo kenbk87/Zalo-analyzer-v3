@@ -272,6 +272,33 @@ def map_member(name: str) -> str | None:
     return "data/data/" + pkg + "/" + "/".join(tail)
 
 
+def verify_password(source: str | Path, password: str) -> bool:
+    """Kiểm tra nhanh mật khẩu của ảnh Android Backup mà không trích xuất dữ liệu.
+
+    Chỉ thử mở master key/checksum; trả False khi sai mật khẩu. Mật khẩu không
+    được đưa vào thông điệp lỗi, log hay audit.
+    """
+    p = Path(source)
+    if not is_android_backup(p):
+        raise AndroidBackupError("Không phải file Android Backup (.ab)")
+    try:
+        with open(p, "rb") as fh:
+            header = read_header(fh)
+        if header.encryption.lower() == "none":
+            return True
+        if not password:
+            return False
+        try:
+            _master_key(header, password)
+        except AndroidBackupLockedError:
+            return False
+        return True
+    except AndroidBackupError:
+        raise
+    except OSError as exc:
+        raise AndroidBackupError(f"Không đọc được file Android Backup: {exc}") from exc
+
+
 def extract_zalo(backup: str | Path, dest: str | Path,
                  reporter: Reporter = NULL_REPORTER, password: str = "") -> dict:
     """Trích xuất các mục Zalo trong .ab vào `dest`; trả về thống kê."""

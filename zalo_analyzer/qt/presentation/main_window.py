@@ -110,6 +110,8 @@ class MainWindow(QMainWindow):
 
         self.page_dashboard.case_open_requested.connect(self._open_case)
         self.page_cases.case_open_requested.connect(self._open_case)
+        self.page_cases.case_deleted.connect(self._on_case_deleted)
+        self.page_cases.notify.connect(self.notify)
         self.page_analyze.analyze_completed.connect(self._on_analyzed)
         self.page_data.notify.connect(self.notify)
         self.page_data.case_opened.connect(self._on_case_opened)
@@ -202,6 +204,20 @@ class MainWindow(QMainWindow):
             pass
         if Path(case_path).is_file():
             self._open_case(case_path)
+
+    def _on_case_deleted(self, path: str) -> None:
+        """Hồ sơ đã bị xóa: làm mới mọi trang còn giữ tham chiếu cũ."""
+        for name in ("page_dashboard", "page_data", "page_reports", "page_evidence"):
+         page = getattr(self, name, None)
+         if page is None:
+          continue
+         try:
+          if name == "page_data" or name == "page_reports":
+           page.refresh_cases()
+          else:
+           page.refresh()
+         except Exception as exc: # noqa: BLE001 - một trang lỗi không chặn các trang khác
+          self.notify(f"Không làm mới được {name}: {exc}", "warning")
 
     def _on_case_opened(self, path: str) -> None:
         self.statusBar().showMessage("Đang mở: " + Path(path).name)

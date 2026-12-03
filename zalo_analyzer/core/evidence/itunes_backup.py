@@ -490,6 +490,60 @@ def extract_zalo_from_archive(reader, work: str | Path, temp_dir: str | Path,
         shutil.rmtree(enc_dir, ignore_errors=True)
 
 
+def verify_password(source: str | Path, password: str) -> bool:
+    """Kiểm tra nhanh mật khẩu ảnh sao lưu iTunes/Finder đã giải nén.
+
+    Chỉ mở khóa keybag và giải mã Manifest.db, không trích xuất dữ liệu Zalo.
+    Trả False khi sai mật khẩu; không để lộ mật khẩu trong thông điệp lỗi.
+    """
+    root = Path(source)
+    if not is_backup_dir(root):
+        raise BackupError("Không thấy " + BACKUP_MANIFEST_DB
+                          + " trong thư mục sao lưu: " + str(root))
+    info = read_info(root)
+    manifest = root / BACKUP_MANIFEST_DB
+    encrypted = manifest_encrypted(manifest) or bool(info.get("IsEncrypted"))
+    if not encrypted:
+        return True
+    if not password:
+        return False
+    decryptor = None
+    try:
+        decryptor = BackupDecryptor(root, info, password)
+        return True
+    except (BackupLockedError, BackupWrongPasswordError):
+        return False
+    except BackupError:
+        return False
+    finally:
+        if decryptor is not None:
+            decryptor.close()
+
+
+def verify_archive_password(reader, temp_dir: str | Path, password: str) -> bool:
+    """Kiểm tra mật khẩu của file .zip chứa thư mục sao lưu iTunes."""
+    names = reader.member_names()
+    lower = {n.lower(): n for n in names}
+    manifest = next((n for n in names
+                     if (n.replace(chr(92), "/").lower() == BACKUP_MANIFEST_DB.lower()
+                         or n.replace(chr(92), "/").lower().endswith(
+                             "/" + BACKUP_MANIFEST_DB.lower()))), None)
+    if manifest is None:
+        raise BackupError("File zip không chứa ảnh sao lưu iTunes ("
+                          + BACKUP_MANIFEST_DB + ")")
+    norm = manifest.replace(chr(92), "/")
+    prefix = norm.rsplit("/", 1)[0] + "/" if "/" in norm else ""
+    tmp = Path(temp_dir)
+    tmp.mkdir(parents=True, exist_ok=True)
+    if not reader.extract_member(manifest, tmp / BACKUP_MANIFEST_DB):
+        raise BackupError("Không giải nén được " + BACKUP_MANIFEST_DB
+                          + " từ file zip")
+    plist = lower.get((prefix + BACKUP_MANIFEST_PLIST).lower())
+    if plist:
+        reader.extract_member(plist, tmp / BACKUP_MANIFEST_PLIST)
+    return verify_password(tmp, password)
+
+
 def encryption_status(source: str | Path) -> tuple[bool, str]:
     """Dò nhanh nguồn có mã hóa hay không. Trả (cần mật khẩu, tên loại ảnh)."""
     p = Path(source)

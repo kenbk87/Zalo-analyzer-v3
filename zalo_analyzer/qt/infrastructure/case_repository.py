@@ -11,10 +11,12 @@ viết SQL trực tiếp — để giữ logic phân trang / lọc / sort ở co
 """
 from __future__ import annotations
 
+import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS
+from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER, default_work_root
 from zalo_analyzer.core.store.case_store import CaseStore, Query
 
 from ..domain.entities import (
@@ -329,6 +331,75 @@ class CaseRepository:
             updated_at=meta.get("updated_at") or _file_time(path),
             state=meta.get("state") or "active",
         )
+
+    def delete_case(self, path: Path) -> dict:
+        """Xóa hồ sơ cùng dữ liệu do công cụ tạo ra cho hồ sơ đó.
+
+        Chỉ xóa case DB (kèm -wal/-shm/-journal) và thư mục giải nén có dấu
+        EXTRACT_MARKER nằm trong thư mục làm việc; không đụng tới ảnh bằng chứng
+        gốc hay đường dẫn lạ do meta bị sửa. Trả về thống kê để UI báo kết quả.
+        """
+        case = Path(path)
+        if not case.is_file():
+            raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(case))
+        meta: dict = {}
+        try:
+            store = CaseStore(case)
+            try:
+                meta = store.meta()
+            finally:
+                store.close()
+        except Exception:  # noqa: BLE001 - vẫn xóa được case hỏng
+            meta = {}
+        extracted_raw = str(meta.get("extracted_dir") or "")
+        errors: list[str] = []
+        for target in (case, Path(str(case) + "-journal"),
+                       Path(str(case) + "-wal"), Path(str(case) + "-shm")):
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as exc:
+                errors.append(f"{target.name}: {exc}")
+        extracted_removed = False
+        if extracted_raw:
+            extracted_removed = self._remove_extracted(Path(extracted_raw))
+            if not extracted_removed:
+                errors.append("Không xóa được thư mục giải nén: " + extracted_raw)
+        for key in (case, case.resolve()):
+            self._known.pop(key, None)
+        return {
+            "case_path": str(case),
+            "extracted_dir": extracted_raw,
+            "extracted_removed": extracted_removed,
+            "errors": errors,
+        }
+
+    def _remove_extracted(self, path: Path) -> bool:
+        """Chỉ xóa thư mục giải nén do công cụ tạo, nằm trong vùng làm việc."""
+        try:
+            target = Path(path).resolve()
+        except OSError:
+            return False
+        if not target.exists():
+            return True
+        if not target.is_dir() or not (target / EXTRACT_MARKER).is_file():
+            return False
+        roots: list[Path] = []
+        if self._root is not None:
+            roots.append(self._root.parent / "work")
+        roots.append(default_work_root())
+        allowed = False
+        for root in roots:
+            try:
+                root = Path(root).resolve()
+            except OSError:
+                continue
+            if target == root or root in target.parents:
+                allowed = True
+                break
+        if not allowed:
+            return False
+        shutil.rmtree(target, ignore_errors=True)
+        return not target.exists()
 
 
 def _file_time(path: Path) -> str:

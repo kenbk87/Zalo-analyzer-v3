@@ -83,6 +83,7 @@ Vì vậy:
   giá trị trông như số điện thoại trong bảng danh bạ (`contact/friend/buddy/profile/user/phone...`), số lồng trong JSON của cột
   metadata, tệp `.bin` danh bạ (kể cả tệp bọc `{"data": [...]}` và số nằm trong dict con), và **CSDL danh bạ phụ** như
   `zalo.db`, `contact.db`, `friend.db`. Khi bật phục hồi, số của liên hệ đã xóa được lấy thêm từ WAL / journal / vùng trống.
+* **Xóa hồ sơ**: trong tab Hồ sơ, chọn hồ sơ rồi bấm **Xóa hồ sơ…**. Công cụ chỉ xóa case DB (kèm `-wal`/`-shm`/`-journal`) và thư mục giải nén do chính công cụ tạo (có dấu `.zalo_analyzer_extracted` trong vùng làm việc); ảnh bằng chứng gốc và dữ liệu ngoài vùng làm việc không bị xóa.
 * Tab **Tổng quan**: các **thẻ chỉ số**, thông tin phân tích, SHA-256, thống kê theo hội thoại (nhấp đúp để lọc).
 * **Thanh tiến độ bo tròn hiển thị số %** ngay trên thanh; tác vụ chưa báo tiến độ hiện thanh chạy "Đang xử lý…".
   Mỗi bước (trích xuất, đọc tin nhắn, sắp xếp, tạo chỉ mục) có một đoạn riêng trên thanh và **tên bước hiện sau tên tác vụ**
@@ -205,8 +206,9 @@ Cùng một pipeline đó nhận thêm hai loại sao lưu thường gặp khi t
  Nhờ vậy tin nhắn, danh bạ, cuộc gọi và cả dữ liệu trong WAL/journal vẫn được phục hồi như ảnh Full File System.
 
 Ảnh Android Backup AES-256 và sao lưu iTunes **có mật khẩu** được phát hiện trước khi phân tích. Giao diện sẽ hỏi
-mật khẩu đã đặt khi tạo bản sao lưu, giải mã trong bộ nhớ rồi tiếp tục pipeline bình thường. Mật khẩu sai báo
-"Mật khẩu không đúng" bằng tiếng Việt; mật khẩu không được ghi vào log, audit hay case DB. Cần cài
+mật khẩu đã đặt khi tạo bản sao lưu, giải mã trong bộ nhớ rồi tiếp tục pipeline bình thường. Hộp thoại kiểm tra
+mật khẩu ở luồng nền nên giao diện không bị đóng băng, báo rõ **đúng** hoặc **sai** ngay sau khi nhập và chỉ đóng khi mật khẩu đúng.
+Mật khẩu sai báo "Mật khẩu không đúng" bằng tiếng Việt; mật khẩu không được ghi vào log, audit hay case DB. Cần cài
 `cryptography>=41` theo `requirements.txt`. Mã nguồn: `core/evidence/android_backup.py`,
 `core/evidence/itunes_backup.py`, `qt/presentation/pages/analyze.py`.
 

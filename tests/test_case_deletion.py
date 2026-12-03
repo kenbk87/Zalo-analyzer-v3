@@ -1,0 +1,80 @@
+"""Test xóa hồ sơ: chỉ xóa case DB và vùng giải nén do công cụ tạo."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.test_backups import android_chat_db, build_android_backup
+from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER
+from zalo_analyzer.core.jobs import analyze_job
+from zalo_analyzer.core.reporter import NULL_REPORTER
+from zalo_analyzer.core.store.case_store import update_meta
+from zalo_analyzer.qt.infrastructure.case_repository import CaseRepository
+
+
+class CaseDeletionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.case_dir = self.root / "cases"
+        self.work_dir = self.root / "work"
+        db = self.root / "zalo.db"
+        android_chat_db(db)
+        self.source = self.root / "phone.ab"
+        build_android_backup(self.source, [
+            ("apps/com.zing.zalo/db/zalo", db.read_bytes())])
+        out = analyze_job(NULL_REPORTER, {
+            "source": str(self.source),
+            "work_dir": str(self.work_dir),
+            "case_dir": str(self.case_dir),
+            "recover": False,
+            "full_extract": False,
+        })
+        self.case_path = Path(out["case_path"])
+        self.repo = CaseRepository(self.case_dir)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_list_cases_and_dashboard_include_analyzed_case(self) -> None:
+        cases = self.repo.list_cases()
+        self.assertEqual(len(cases), 1)
+        self.assertEqual(cases[0].case_path, self.case_path)
+        self.assertEqual(self.repo.dashboard_stats().total_cases, 1)
+    def test_delete_case_removes_db_sidecars_and_extracted_workdir(self) -> None:
+        extracted = Path(self.repo.meta(self.case_path)["extracted_dir"])
+        self.assertTrue((extracted / EXTRACT_MARKER).is_file())
+        for suffix in ("-wal", "-shm", "-journal"):
+            Path(str(self.case_path) + suffix).write_bytes(b"")
+        result = self.repo.delete_case(self.case_path)
+        self.assertEqual(result["errors"], [])
+        self.assertTrue(result["extracted_removed"])
+        self.assertFalse(self.case_path.exists())
+        for suffix in ("-wal", "-shm", "-journal"):
+            self.assertFalse(Path(str(self.case_path) + suffix).exists())
+        self.assertFalse(extracted.exists())
+        self.assertTrue(self.source.is_file())
+        self.assertEqual(self.repo.list_cases(), [])
+
+    def test_delete_case_never_removes_tampered_external_directory(self) -> None:
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / EXTRACT_MARKER).write_text("x", encoding="utf-8")
+        update_meta(self.case_path, {"extracted_dir": str(outside)})
+        result = self.repo.delete_case(self.case_path)
+        self.assertTrue(outside.is_dir())
+        self.assertFalse(result["extracted_removed"])
+        self.assertTrue(result["errors"])
+        self.assertFalse(self.case_path.exists())
+
+    def test_delete_case_without_extracted_dir_has_no_warning(self) -> None:
+        update_meta(self.case_path, {"extracted_dir": ""})
+        result = self.repo.delete_case(self.case_path)
+        self.assertEqual(result["errors"], [])
+        self.assertFalse(result["extracted_removed"])
+    def test_delete_case_missing_db_raises(self) -> None:
+        with self.assertRaises(FileNotFoundError):
+            self.repo.delete_case(self.case_dir / "missing.zalocase.sqlite")
+
+
+if __name__ == "__main__":
+    unittest.main()

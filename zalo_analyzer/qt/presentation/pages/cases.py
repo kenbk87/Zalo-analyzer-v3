@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
 from ..components.cards import InfoBanner, Panel
@@ -26,6 +26,8 @@ class CasesPage(QWidget):
 
     case_selected = Signal(str)  # path
     case_open_requested = Signal(str)
+    case_deleted = Signal(str)  # path đã xóa
+    notify = Signal(str, str)  # (thông điệp, loại)
 
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -209,7 +211,46 @@ class CasesPage(QWidget):
         btn_open.clicked.connect(
             lambda: self.case_open_requested.emit(str(c.case_path)))
         self.detail_panel.add(btn_open)
+        btn_delete = QPushButton("Xóa hồ sơ…")
+        btn_delete.setObjectName("DangerButton")
+        btn_delete.clicked.connect(self._delete_current)
+        self.detail_panel.add(btn_delete)
         self.detail_panel.body_layout.addStretch(1)
+
+    def _delete_current(self) -> None:
+        """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""
+        if self._current is None:
+            return
+        current = Path(self._current)
+        case = next((c for c in self._cases if str(c.case_path) == str(current)), None)
+        name = case.name if case is not None else current.stem
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Xóa hồ sơ")
+        box.setText(f"Xóa hồ sơ \"{name}\"?")
+        box.setInformativeText(
+            "Toàn bộ dữ liệu của hồ sơ sẽ bị xóa và không thể khôi phục. "
+            "Ảnh bằng chứng gốc không bị xóa.")
+        btn_delete = box.addButton("Xóa hồ sơ", QMessageBox.DestructiveRole)
+        btn_cancel = box.addButton("Hủy", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_cancel)
+        box.exec()
+        if box.clickedButton() is not btn_delete:
+            return
+        try:
+            result = self._ctx.case_repo.delete_case(current)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit(f"Không xóa được hồ sơ: {exc}", "danger")
+            return
+        self._current = None
+        self.refresh()
+        self._show_placeholder()
+        errors = list(result.get("errors") or [])
+        if errors:
+            self.notify.emit("Đã xóa hồ sơ nhưng còn lỗi: " + "; ".join(errors), "warning")
+        else:
+            self.notify.emit("Đã xóa hồ sơ: " + name, "success")
+        self.case_deleted.emit(str(current))
 
     def _kv(self, label: str, value: str) -> QFrame:
         row = QFrame()

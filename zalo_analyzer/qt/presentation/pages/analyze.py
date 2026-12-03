@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from threading import Thread
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
-                                QLineEdit, QPlainTextEdit, QProgressBar,
-                                QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout,
+                               QLabel, QLineEdit, QPlainTextEdit, QProgressBar,
+                               QPushButton, QVBoxLayout, QWidget)
 
 from ..components.cards import InfoBanner, Panel
+from ..dialogs import PasswordDialog
 from ..job_listener import QtJobListener
 from ..theme.icons import make_icon
 from ..theme.tokens import FONT_SIZE
@@ -20,6 +22,12 @@ if TYPE_CHECKING:
     from ...context import AppContext
     from ...domain.entities import AnalyzeRequest
 
+
+
+class _ProbeSignals(QObject):
+    """Tín hiệu từ luồng dò mã hóa về giao diện."""
+
+    finished = Signal(int, object, object)  # (token, (encrypted, kind), lỗi)
 
 
 class AnalyzePage(QWidget):
@@ -41,6 +49,12 @@ class AnalyzePage(QWidget):
         self._buffer_log: list[str] = []
         self._listener = QtJobListener(self)
         self._listener.event.connect(self._on_event)
+        self._probe_signals = _ProbeSignals(self)
+        self._probe_signals.finished.connect(self._on_probe_done)
+        self._probe_token = 0
+        self._probe_inflight = False
+        self._pending_source: Path | None = None
+        self._busy = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -138,6 +152,8 @@ class AnalyzePage(QWidget):
             self.source_edit.setText(path)
 
     def _start(self) -> None:
+        if self._busy or self._probe_inflight:
+            return
         text = self.source_edit.text().strip()
         if not text:
             self.log_view.appendPlainText("Vui lòng chọn file hoặc thư mục.")
@@ -146,35 +162,92 @@ class AnalyzePage(QWidget):
         if not source.exists():
             self.log_view.appendPlainText(f"Không tìm thấy: {source}")
             return
-        encrypted, kind = self._ctx.use_analyze.password_required(source)
-        password = ""
-        if encrypted:
-            password, ok = QInputDialog.getText(
-                self, "Mật khẩu giải mã",
-                f"Ảnh {kind} đã được mã hóa. Nhập mật khẩu đã đặt khi tạo bản sao lưu:",
-                QLineEdit.Password)
-            if not ok:
-                self.log_view.appendPlainText("[UI] Đã hủy: chưa nhập mật khẩu.")
-                return
-            if not password:
-                self.log_view.appendPlainText("Vui lòng nhập mật khẩu giải mã.")
-                return
+        self._begin_probe(source)
 
+    def _begin_probe(self, source: Path) -> None:
+        self._busy = True
+        self._probe_inflight = True
+        self._probe_token += 1
+        self._pending_source = source
+        self.progress.setRange(0, 0)
+        self.status_lbl.setText("Đang kiểm tra ảnh sao lưu…")
+        self.btn_analyze.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+        thread = Thread(target=self._run_probe, args=(self._probe_token, source), daemon=True, name="backup-probe")
+        thread.start()
+
+    def _run_probe(self, token: int, source: Path) -> None:
+        try:
+            result = self._ctx.use_analyze.password_required(source)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi qua tín hiệu
+            self._probe_signals.finished.emit(token, None, str(exc))
+            return
+        self._probe_signals.finished.emit(token, result, None)
+
+    def _on_probe_done(self, token: int, result, error) -> None:
+        if token != self._probe_token:
+            return
+        self._probe_inflight = False
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        source = self._pending_source
+        self._pending_source = None
+        if error or source is None:
+            self._busy = False
+            self.btn_analyze.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
+            self.status_lbl.setText("Không kiểm tra được ảnh")
+            self.log_view.appendPlainText(
+                "[ERROR] Không kiểm tra được ảnh sao lưu: " + str(error or ""))
+            return
+        encrypted, kind = result
+        if not encrypted:
+            self._begin_analysis(source, "")
+            return
+        self.status_lbl.setText("Đang chờ mật khẩu giải mã…")
+        dialog = PasswordDialog(
+            str(source), str(kind),
+            lambda pw: self._ctx.use_analyze.verify_password(source, kind, pw),
+            self)
+        if dialog.exec() != QDialog.Accepted:
+            self._busy = False
+            self.btn_analyze.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
+            self.status_lbl.setText("Đã hủy")
+            self.log_view.appendPlainText("[UI] Đã hủy: chưa nhập mật khẩu.")
+            return
+        self._begin_analysis(source, dialog.password)
+
+    def _begin_analysis(self, source: Path, password: str) -> None:
         self.log_view.clear()
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self._buffer_log.clear()
-
-        req = _build_request(self._ctx, source,
-                             full_extract=self.cb_full.isChecked(),
-                             recover=self.cb_recover.isChecked(),
- backup_password=password)
-        self._job_id = self._ctx.use_analyze.execute(req, self._listener)
+        req = _build_request(
+            self._ctx, source,
+            full_extract=self.cb_full.isChecked(),
+            recover=self.cb_recover.isChecked(),
+            backup_password=password)
+        try:
+            self._job_id = self._ctx.use_analyze.execute(req, self._listener)
+        except Exception as exc:  # noqa: BLE001 - không để UI chết
+            self._busy = False
+            self.btn_analyze.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
+            self.status_lbl.setText("Không chạy được tác vụ")
+            self.log_view.appendPlainText("[ERROR] " + str(exc))
+            return
         if self._job_id:
+            self._busy = True
             self._started_at = time.monotonic()
             self._timer.start()
             self.btn_analyze.setEnabled(False)
             self.btn_cancel.setEnabled(True)
             self.status_lbl.setText("Đang chạy…")
+        else:
+            self._busy = False
+            self.btn_analyze.setEnabled(True)
+            self.btn_cancel.setEnabled(False)
 
     def _cancel(self) -> None:
         if self._job_id is not None:
@@ -207,6 +280,7 @@ class AnalyzePage(QWidget):
             self.status_lbl.setText(self._last_status)
         elif event == "done":
             self._timer.stop()
+            self._busy = False
             self.btn_analyze.setEnabled(True)
             self.btn_cancel.setEnabled(False)
             self.progress.setValue(100)
@@ -222,6 +296,7 @@ class AnalyzePage(QWidget):
                 self.analyze_completed.emit(self._case_path)
         elif event == "error":
             self._timer.stop()
+            self._busy = False
             self.btn_analyze.setEnabled(True)
             self.btn_cancel.setEnabled(False)
             self.status_lbl.setText("Lỗi")
@@ -233,6 +308,7 @@ class AnalyzePage(QWidget):
                 self.log_view.appendPlainText("[ERROR]\n" + msg)
         elif event == "cancelled":
             self._timer.stop()
+            self._busy = False
             self.btn_analyze.setEnabled(True)
             self.btn_cancel.setEnabled(False)
             self.status_lbl.setText("Đã hủy")

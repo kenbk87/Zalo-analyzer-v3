@@ -8,9 +8,14 @@ from tests.test_backups import (
     android_chat_db, build_encrypted_android_backup, ios_source_files,
     write_encrypted_itunes_manifest,
 )
-from zalo_analyzer.core.evidence.android_backup import AndroidBackupLockedError
+from zalo_analyzer.core.evidence.android_backup import (
+    AndroidBackupLockedError,
+    verify_password as verify_android_password,
+)
+from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.itunes_backup import (
     BackupLockedError, encryption_status,
+    verify_archive_password, verify_password as verify_itunes_password,
 )
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 
@@ -98,6 +103,42 @@ class EncryptedBackupTests(unittest.TestCase):
                 backup, self.root / "work", backup_password="sai mật khẩu")
         self.assertIn("Mật khẩu không đúng", str(caught.exception))
         self.assertNotIn("sai mật khẩu", str(caught.exception))
+
+
+class BackupPasswordProbeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_android_verify_password_accepts_only_correct(self) -> None:
+        db = self.root / "zalo.db"
+        android_chat_db(db)
+        ab = self.root / "locked.ab"
+        build_encrypted_android_backup(
+            ab, [("apps/com.zing.zalo/db/zalo", db.read_bytes())], PASSWORD)
+        self.assertTrue(verify_android_password(ab, PASSWORD))
+        self.assertFalse(verify_android_password(ab, "sai mật khẩu"))
+        self.assertFalse(verify_android_password(ab, ""))
+
+    def test_itunes_verify_password_folder_and_zip(self) -> None:
+        rows = ios_source_files(self.root)
+        backup = self.root / "backup"
+        backup.mkdir()
+        write_encrypted_itunes_manifest(backup, rows, PASSWORD)
+        self.assertTrue(verify_itunes_password(backup, PASSWORD))
+        self.assertFalse(verify_itunes_password(backup, "sai mật khẩu"))
+        archive = self.root / "backup.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for path in backup.rglob("*"):
+                if path.is_file():
+                    zf.write(path, path.relative_to(backup).as_posix())
+        probe = self.root / "probe"
+        self.assertTrue(verify_archive_password(ArchiveReader(archive), probe, PASSWORD))
+        self.assertFalse(
+            verify_archive_password(ArchiveReader(archive), probe, "sai mật khẩu"))
 
 
 if __name__ == "__main__":
