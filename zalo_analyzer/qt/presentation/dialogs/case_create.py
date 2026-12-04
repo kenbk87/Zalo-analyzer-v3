@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
                                QPlainTextEdit, QPushButton, QVBoxLayout,
                                QWidget)
 
+from ..components.image_picker import SampleImagePicker
 from ..theme.icons import make_icon
 
 
@@ -29,7 +30,7 @@ class NewCaseDialog(QDialog):
         title.setObjectName("PageTitle")
         layout.addWidget(title)
         hint = QLabel(
-            "Đặt tên và điền thông tin vụ việc trước khi phân tích. "
+            "Đặt tên, điền thông tin vụ việc và đính kèm ảnh mẫu trước khi phân tích. "
             "Hồ sơ mới sẽ xuất hiện trong mục Hồ sơ vụ việc.")
         hint.setObjectName("PageSubtitle")
         hint.setWordWrap(True)
@@ -87,6 +88,9 @@ class NewCaseDialog(QDialog):
             "Giải nén đầy đủ ảnh nén (áp dụng cho .zip/.tar)")
         form.addRow("", self.cb_full)
 
+        self.image_picker = SampleImagePicker()
+        form.addRow("Ảnh mẫu cần giám định", self.image_picker)
+
         self.edit_note = QPlainTextEdit()
         self.edit_note.setPlaceholderText(
             "Ghi chú về vụ việc: diễn biến, yêu cầu giám định, điểm cần lưu ý…")
@@ -128,6 +132,7 @@ class NewCaseDialog(QDialog):
                      if tag.strip()],
             "priority": self.priority_box.currentData() or "normal",
             "note": self.edit_note.toPlainText().strip(),
+            "sample_images": self.image_picker.new_paths(),
             "source": Path(self.source_edit.text().strip()),
             "recover": self.cb_recover.isChecked(),
             "full_extract": self.cb_full.isChecked(),

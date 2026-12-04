@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
                                QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from ..components.cards import InfoBanner, Panel
-from ..components.table import SimpleTable
 from ...domain.entities import ReportRequest
 from ..job_listener import QtJobListener
 from ..theme.icons import make_icon
@@ -121,14 +120,9 @@ class ReportsPage(QWidget):
         run.body_layout.addWidget(self.log)
         layout.addWidget(run)
 
-        recent = Panel("Báo cáo đã tạo")
-        self.table = SimpleTable(["Tệp", "Kích thước", "Tạo lúc"])
-        self.table.set_column_widths({0: 380, 1: 120, 2: 170})
-        recent.add(self.table)
-        layout.addWidget(recent, 1)
+        layout.addStretch(1)
 
         self.refresh_cases()
-        self._reload_recent()
 
     # ------------------------------------------------------------------ API
     def refresh_cases(self) -> None:
@@ -218,7 +212,6 @@ class ReportsPage(QWidget):
         self.banner.setText("Đã xuất PDF tóm tắt: " + str(target))
         self.banner.setVisible(True)
         self.notify.emit("Đã xuất PDF: " + target.name, "success")
-        self._reload_recent()
 
     def _run(self) -> None:
         if self.require_auth is not None and not self.require_auth():
@@ -263,7 +256,6 @@ class ReportsPage(QWidget):
             self._last_dir = out.parent
             self.banner.setText("Đã tạo báo cáo: " + str(out))
             self.notify.emit("Đã tạo báo cáo: " + out.name, "success")
-            self._reload_recent()
         elif event in ("error", "cancelled"):
             self.btn_run.setEnabled(True)
             self.banner.setText("Tạo báo cáo thất bại — kiểm tra mẫu và thư mục lưu.")
@@ -274,29 +266,3 @@ class ReportsPage(QWidget):
     def _open_last(self) -> None:
         if self._last_dir and self._last_dir.is_dir():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._last_dir)))
-
-    def _reload_recent(self) -> None:
-        root = self._ctx.paths.data_dir / "reports"
-        rows = []
-        tz = timezone(timedelta(
-            hours=float(getattr(self._ctx, "tz_hours", 7.0))))
-        if root.is_dir():
-            files = sorted(root.glob("*.docx"), key=lambda p: p.stat().st_mtime,
-                           reverse=True)[:30]
-            for f in files:
-                st = f.stat()
-                when = datetime.fromtimestamp(
-                    st.st_mtime, tz=timezone.utc).astimezone(tz).strftime(
-                        "%Y-%m-%d %H:%M")
-                rows.append((f.name, _human_size(st.st_size), when))
-        self.table.set_rows(rows)
-
-
-def _human_size(n: int) -> str:
-    value = float(n)
-    for unit in ("B", "KB", "MB", "GB"):
-        if value < 1024:
-            return f"{value:,.1f} {unit}".replace(",", ".")
-        value /= 1024
-    return f"{value:,.1f} TB".replace(",", ".")
-

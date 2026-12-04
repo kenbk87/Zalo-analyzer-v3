@@ -18,6 +18,7 @@ from tests.test_backups import android_chat_db, build_android_backup
 from zalo_analyzer.core.jobs import analyze_job
 from zalo_analyzer.core.reporter import NULL_REPORTER
 from zalo_analyzer.core.services.report_service import ReportService
+from zalo_analyzer.core.store.case_store import CaseStore
 from zalo_analyzer.core.timeutil import format_iso, to_tz
 from zalo_analyzer.qt.infrastructure.case_repository import CaseRepository
 
@@ -58,6 +59,11 @@ class NewCaseDialogTests(unittest.TestCase):
             dialog.edit_tags.setText("khẩn, đối chiếu")
             dialog.priority_box.setCurrentIndex(2)
             dialog.edit_note.setPlainText("Ghi chú")
+            image_a = Path(tmp) / "anh-a.png"
+            image_a.write_bytes(b"png-a")
+            image_b = Path(tmp) / "anh-b.jpg"
+            image_b.write_bytes(b"jpg-b")
+            dialog.image_picker.add_paths([image_a, image_b])
             dialog._accept()
             self.assertEqual(dialog.result(), QDialog.Accepted)
             values = dialog.values()
@@ -73,6 +79,30 @@ class NewCaseDialogTests(unittest.TestCase):
         self.assertEqual(values["priority"], "urgent")
         self.assertEqual(values["source"], source)
         self.assertTrue(values["recover"])
+        self.assertEqual(values["sample_images"], [image_a, image_b])
+
+    def test_case_info_dialog_stages_multiple_image_changes(self) -> None:
+        from zalo_analyzer.qt.domain.entities import CaseSummary
+        from zalo_analyzer.qt.presentation.dialogs.case_info import (
+            CaseInfoDialog)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            added = Path(tmp) / "anh-moi.png"
+            added.write_bytes(b"new")
+            existing = {"id": 7, "name": "anh-cu.png", "mime": "image/png",
+                        "size_bytes": 12, "sha256": "abc", "added_at": ""}
+            dialog = CaseInfoDialog(CaseSummary(
+                case_path=Path(tmp) / "case.db", name="Hồ sơ A",
+                sample_images=(existing,)))
+            self.assertEqual(dialog.image_picker.count(), 1)
+            dialog.image_picker.list.item(0).setSelected(True)
+            dialog.image_picker.remove_selected()
+            dialog.image_picker.add_paths([added])
+            new_images, removed_ids = dialog.image_changes()
+            self.assertEqual(new_images, [added])
+            self.assertEqual(removed_ids, [7])
+            self.assertEqual(dialog.image_picker.count(), 1)
+            dialog.deleteLater()
 
 
 class CaseMetadataPersistenceTests(unittest.TestCase):
@@ -84,6 +114,10 @@ class CaseMetadataPersistenceTests(unittest.TestCase):
         self.source = self.root / "phone.ab"
         build_android_backup(self.source, [
             ("apps/com.zing.zalo/db/zalo", db.read_bytes())])
+        self.image_a = self.root / "anh-mau-1.png"
+        self.image_a.write_bytes(b"\x89PNG\r\n\x1a\nnoi-dung-a")
+        self.image_b = self.root / "anh-mau-2.jpg"
+        self.image_b.write_bytes(b"\xff\xd8noi-dung-b")
         self.case_dir = self.root / "cases"
         out = analyze_job(NULL_REPORTER, {
             "source": str(self.source),
@@ -99,6 +133,7 @@ class CaseMetadataPersistenceTests(unittest.TestCase):
             "note": "Ghi chú vụ án",
             "tags": ["quan-trong"],
             "priority": "high",
+            "sample_images": [str(self.image_a), str(self.image_b)],
         })
         self.case_path = Path(out["case_path"])
         self.repo = CaseRepository(self.case_dir)
@@ -119,6 +154,42 @@ class CaseMetadataPersistenceTests(unittest.TestCase):
 
     def test_case_name_is_used_in_filename(self) -> None:
         self.assertIn("Vụ_án_Alpha", self.case_path.name)
+
+    def test_sample_images_are_embedded_in_case_db(self) -> None:
+        meta = self.repo.meta(self.case_path)
+        images = meta["sample_images"]
+        self.assertEqual([item["name"] for item in images],
+                         ["anh-mau-1.png", "anh-mau-2.jpg"])
+        self.assertEqual([item["size_bytes"] for item in images],
+                         [len(self.image_a.read_bytes()), len(self.image_b.read_bytes())])
+        self.assertEqual(self.repo.list_cases(7.0)[0].sample_images, tuple(images))
+        store = CaseStore(self.case_path)
+        try:
+            self.assertEqual(store.sample_image_bytes(images[0]["id"]),
+                             self.image_a.read_bytes())
+        finally:
+            store.close()
+
+    def test_case_info_update_adds_and_removes_sample_images(self) -> None:
+        images = self.repo.meta(self.case_path)["sample_images"]
+        image_c = self.root / "anh-mau-3.webp"
+        image_c.write_bytes(b"webp-noi-dung-c")
+        updated = self.repo.update_case_info(
+            self.case_path, {"note": "Đã bổ sung ảnh mẫu"},
+            actor="tester", add_sample_images=[image_c],
+            remove_sample_image_ids=[images[0]["id"]], tz_hours=7.0)
+        names = [item["name"] for item in updated.sample_images]
+        self.assertEqual(names, ["anh-mau-2.jpg", "anh-mau-3.webp"])
+        actions = [entry.get("action")
+                   for entry in self.repo.audit_entries(self.case_path)]
+        self.assertIn("case_images_add", actions)
+        self.assertIn("case_images_remove", actions)
+        store = CaseStore(self.case_path)
+        try:
+            self.assertIsNone(store.sample_image_bytes(images[0]["id"]))
+            self.assertEqual(len(store.sample_images()), 2)
+        finally:
+            store.close()
 
     def test_summary_times_are_rendered_in_utc_plus_7(self) -> None:
         summary = self.repo.list_cases(7.0)[0]

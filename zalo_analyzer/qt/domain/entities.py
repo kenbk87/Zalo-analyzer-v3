@@ -77,6 +77,7 @@ class CaseSummary:
     state_history: tuple[dict, ...] = ()
     tags: tuple[str, ...] = ()
     priority: str = "normal"
+    sample_images: tuple[dict, ...] = ()
 
     @property
     def is_closed(self) -> bool:
@@ -108,6 +109,7 @@ class CaseSummary:
             ("Lý do đóng", self.close_reason),
             ("Nhãn", ", ".join(self.tags)),
             ("Ưu tiên", self.priority_label if self.priority != "normal" else ""),
+            ("Ảnh mẫu", f"{len(self.sample_images)} ảnh" if self.sample_images else ""),
         ]
         return [(label, value.strip()) for label, value in rows
                 if value and value.strip()]
@@ -202,6 +204,7 @@ class AnalyzeRequest:
     note: str = ""
     tags: tuple[str, ...] = ()
     priority: str = "normal"
+    sample_images: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)

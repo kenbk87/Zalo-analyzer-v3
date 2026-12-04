@@ -9,7 +9,9 @@ Các cột *_l là bản chữ thường của cột văn bản để tìm kiế
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import mimetypes
 import sqlite3
 import threading
 import time
@@ -59,6 +61,16 @@ CREATE TABLE calls (msg_id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, peer
                     conversation_id TEXT, peer_name_l TEXT, call_type_l TEXT, outcome_l TEXT);
 CREATE INDEX idx_contact_name ON contacts(name);
 CREATE INDEX idx_calls_ts ON calls(ts);
+CREATE TABLE sample_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mime TEXT, size_bytes INTEGER,
+  sha256 TEXT, added_at TEXT, data BLOB NOT NULL);
+CREATE INDEX idx_sample_images_name ON sample_images(name);
+"""
+_SAMPLE_DDL = """
+CREATE TABLE IF NOT EXISTS sample_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mime TEXT, size_bytes INTEGER,
+  sha256 TEXT, added_at TEXT, data BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_sample_images_name ON sample_images(name);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
 # Bảng tạm trên đĩa: nhận tin nhắn ngay khi phân tích, chưa cần tên hiển thị/đính kèm (chỉ biết sau khi xong).
@@ -316,6 +328,62 @@ def update_meta(path: str | Path, values: dict) -> None:
     con.close()
 
 
+def add_sample_images(path: str | Path, files, added_at: str = "") -> list[dict]:
+    """Sao chép ảnh mẫu vào case DB (BLOB) và trả về metadata của từng ảnh.
+
+    Hồ sơ là một tệp duy nhất nên ảnh mẫu đi kèm khi sao chép/xuất gói và bị
+    xóa cùng hồ sơ; không phụ thuộc đường dẫn ngoài. Lỗi đọc tệp được báo
+    nguyên nhân để giao diện hiển thị, không làm hỏng case DB.
+    """
+    case_path = Path(path)
+    if not case_path.is_file():
+        raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(case_path))
+    stamp = added_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    payload: list[tuple] = []
+    for file in files:
+        source = Path(file)
+        if not source.is_file():
+            raise FileNotFoundError("Không tìm thấy ảnh mẫu: " + str(source))
+        data = source.read_bytes()
+        if not data:
+            raise ValueError("Ảnh mẫu rỗng: " + source.name)
+        mime = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        payload.append((source.name, mime, len(data),
+                        hashlib.sha256(data).hexdigest(), stamp, data))
+    if not payload:
+        return []
+    con = sqlite3.connect(str(case_path))
+    try:
+        con.executescript(_SAMPLE_DDL)
+        entries = []
+        for name, mime, size, digest, when, data in payload:
+            cur = con.execute(
+                "INSERT INTO sample_images (name, mime, size_bytes, sha256, added_at, data)"
+                " VALUES (?, ?, ?, ?, ?, ?)", (name, mime, size, digest, when, data))
+            entries.append({"id": int(cur.lastrowid), "name": name, "mime": mime,
+                            "size_bytes": size, "sha256": digest, "added_at": when})
+        con.commit()
+        return entries
+    finally:
+        con.close()
+
+
+def delete_sample_images(path: str | Path, image_ids) -> int:
+    """Xóa các ảnh mẫu khỏi case DB; trả về số dòng đã xóa."""
+    ids = [int(i) for i in image_ids]
+    if not ids:
+        return 0
+    con = sqlite3.connect(str(Path(path)))
+    try:
+        con.executescript(_SAMPLE_DDL)
+        before = con.total_changes
+        con.executemany("DELETE FROM sample_images WHERE id = ?", [(i,) for i in ids])
+        con.commit()
+        return con.total_changes - before
+    finally:
+        con.close()
+
+
 def attachments_from_meta(meta: dict) -> list[AttachmentSource]:
     return [AttachmentSource(a["label"], Path(a["path"]) if a.get("path") else None,
                              Path(a["archive"]) if a.get("archive") else None, a.get("archive_prefix"))
@@ -343,7 +411,33 @@ class CaseStore:
             except sqlite3.Error as exc:
                 raise ValueError(f"Không phải file kết quả của {APP_NAME}: {exc}") from exc
             self._meta = {k: json.loads(v) for k, v in rows}
+            if "sample_images" not in self._meta:
+                images = self.sample_images()
+                if images:
+                    self._meta["sample_images"] = images
         return self._meta
+
+    def sample_images(self) -> list[dict]:
+        """Metadata ảnh mẫu (không nạp BLOB) để hiển thị và sao lưu."""
+        try:
+            rows = self.con.execute(
+                "SELECT id, name, mime, size_bytes, sha256, added_at"
+                " FROM sample_images ORDER BY id").fetchall()
+        except sqlite3.Error:
+            return []
+        return [{"id": int(r[0]), "name": r[1] or "", "mime": r[2] or "",
+                 "size_bytes": int(r[3] or 0), "sha256": r[4] or "",
+                 "added_at": r[5] or ""} for r in rows]
+
+    def sample_image_bytes(self, image_id: int) -> bytes | None:
+        """Dữ liệu gốc của một ảnh mẫu, dùng khi cần xem/xuất ảnh."""
+        try:
+            row = self.con.execute(
+                "SELECT data FROM sample_images WHERE id = ?",
+                (int(image_id),)).fetchone()
+        except sqlite3.Error:
+            return None
+        return bytes(row[0]) if row and row[0] is not None else None
 
     def visible_keys(self) -> list[str]:
         vis = self.meta().get("visible", KEYS)

@@ -18,7 +18,10 @@ from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.export_service import ExportService
 from zalo_analyzer.core.services.report_service import ReportService
 from zalo_analyzer.core.thumbnails import make_thumbnail, source_identity, thumb_key, thumb_path
-from zalo_analyzer.core.store.case_store import CaseStore, CaseWriter, Query, attachments_from_meta, update_meta
+from zalo_analyzer.core.store.case_store import (
+    CaseStore, CaseWriter, Query, add_sample_images, attachments_from_meta,
+    update_meta,
+)
 from zalo_analyzer.core.timeutil import format_ms, format_tz
 
 
@@ -106,6 +109,23 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
         sha = box["sha"]
         audit.add("evidence_hash", {"file": str(source), "sha256": sha})
         rp.log(f"SHA-256 file ảnh: {sha}")
+    sample_images = [Path(item) for item in (p.get("sample_images") or [])]
+    if sample_images:
+        rp.status("Lưu ảnh mẫu cần giám định")
+        try:
+            stored = add_sample_images(case, sample_images,
+                                       added_at=str(meta.get("created_utc") or ""))
+            if stored:
+                update_meta(case, {"sample_images": stored})
+                meta = dict(meta or {})
+                meta["sample_images"] = stored
+                audit.add("case_images_add", {
+                    "count": len(stored),
+                    "images": [item["name"] for item in stored],
+                })
+        except Exception as exc:  # noqa: BLE001 - không làm mất kết quả phân tích
+            audit.add("case_images_error", {"error": str(exc)})
+            rp.log("Không lưu được ảnh mẫu: " + str(exc))
     audit.add("case_db", str(case))
     rp.status("Lưu thông tin vụ việc")
     values = {"sha256": sha, "audit": audit.entries, "extracted_dir": extracted,

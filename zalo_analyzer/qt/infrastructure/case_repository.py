@@ -18,7 +18,10 @@ from pathlib import Path
 from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS
 from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER, default_work_root
 from zalo_analyzer.core.evidence.integrity import AuditLog
-from zalo_analyzer.core.store.case_store import CaseStore, Query
+from zalo_analyzer.core.store.case_store import (
+    CaseStore, Query, add_sample_images as _store_add_sample_images,
+    delete_sample_images as _store_delete_sample_images,
+)
 from zalo_analyzer.core.timeutil import format_iso
 
 from ..domain.entities import (
@@ -299,17 +302,25 @@ class CaseRepository:
         finally:
             store.close()
 
+    def _editable_meta(self, path: Path) -> dict:
+        # Chặn sửa metadata (kể cả thêm/xóa ảnh mẫu) khi hồ sơ đã đóng và khóa.
+        meta = self.meta(path)
+        if meta.get("edit_locked") and (meta.get("state") or "active") in ("closed", "archived"):
+            raise PermissionError(
+                "Hồ sơ đã đóng và được khóa sửa. Mở lại hồ sơ trước khi sửa thông tin.")
+        return meta
+
     def update_case_info(self, case: Path, values: dict,
-                         actor: str = "") -> CaseSummary:
+                         actor: str = "",
+                         add_sample_images: list[Path] | None = None,
+                         remove_sample_image_ids: list[int] | None = None,
+                         tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary:
         # Sửa tên/thông tin/ghi chú của hồ sơ: chỉ ghi vào meta, không đụng
         # tới dữ liệu bằng chứng hay kết quả phân tích; mọi thay đổi vào audit.
         path = Path(case)
         if not path.is_file():
             raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(path))
-        meta = self.meta(path)
-        if meta.get("edit_locked") and (meta.get("state") or "active") in ("closed", "archived"):
-            raise PermissionError(
-                "Hồ sơ đã đóng và được khóa sửa. Mở lại hồ sơ trước khi sửa thông tin.")
+        meta = self._editable_meta(path)
         clean: dict = {}
         for key, value in values.items():
             if key not in CASE_INFO_FIELDS:
@@ -330,25 +341,58 @@ class CaseRepository:
                    if (meta.get(key) if meta.get(key) is not None else
                        ([] if key == "tags" else "normal" if key == "priority" else "")
                        ) != value}
-        if not changed:
-            return self._to_summary(path, meta)
-        action = "case_clean" if set(changed) == {"note"} else "case_edit"
-        detail = {
-            "fields": sorted(changed),
-            "before": {key: meta.get(key) or "" for key in changed},
-            "after": {key: changed[key] for key in changed},
-        }
-        if actor:
-            detail["actor"] = actor
+        add_images = [Path(item) for item in (add_sample_images or [])]
+        remove_ids = sorted({int(item) for item in (remove_sample_image_ids or [])})
+        if not changed and not add_images and not remove_ids:
+            return self._to_summary(path, meta, tz_hours)
+
         audit = AuditLog.from_entries(meta.get("audit") or [])
-        audit.add(action, detail)
+        if changed:
+            action = "case_clean" if set(changed) == {"note"} else "case_edit"
+            detail = {
+                "fields": sorted(changed),
+                "before": {key: meta.get(key) or "" for key in changed},
+                "after": {key: changed[key] for key in changed},
+            }
+            if actor:
+                detail["actor"] = actor
+            audit.add(action, detail)
+
+        images = list(meta.get("sample_images") or [])
+        image_changed = False
+        if add_images:
+            stored = _store_add_sample_images(path, add_images, added_at=_utc_iso())
+            if stored:
+                images.extend(stored)
+                image_changed = True
+                detail = {"count": len(stored),
+                          "images": [item["name"] for item in stored]}
+                if actor:
+                    detail["actor"] = actor
+                audit.add("case_images_add", detail)
+        if remove_ids:
+            removed = _store_delete_sample_images(path, remove_ids)
+            if removed:
+                remove_set = set(remove_ids)
+                images = [item for item in images
+                          if int(item.get("id") or 0) not in remove_set]
+                image_changed = True
+                detail = {"count": removed, "ids": remove_ids}
+                if actor:
+                    detail["actor"] = actor
+                audit.add("case_images_remove", detail)
+
+        if not changed and not image_changed:
+            return self._to_summary(path, meta, tz_hours)
         values_to_write = dict(changed)
+        if image_changed:
+            values_to_write["sample_images"] = images
         values_to_write["updated_at"] = _now_iso()
         values_to_write["audit"] = audit.entries
         from zalo_analyzer.core.store.case_store import update_meta
         update_meta(path, values_to_write)
         meta.update(values_to_write)
-        return self._to_summary(path, meta)
+        return self._to_summary(path, meta, tz_hours)
 
     def close_case(self, case: Path, reason: str = "", actor: str = "",
                    lock_edit: bool = False) -> CaseSummary:
@@ -474,6 +518,7 @@ class CaseRepository:
             state_history=tuple(history),
             tags=tuple(meta.get("tags") or ()),
             priority=str(meta.get("priority") or "normal"),
+            sample_images=tuple(meta.get("sample_images") or ()),
         )
 
     def delete_case(self, path: Path) -> dict:

@@ -356,6 +356,7 @@ def _build_request(ctx, source: Path, full_extract: bool, recover: bool,
         note=str(info.get("note") or ""),
         tags=tuple(str(tag) for tag in (info.get("tags") or ())),
         priority=str(info.get("priority") or "normal"),
+        sample_images=tuple(Path(item) for item in (info.get("sample_images") or ())),
     )
 
 

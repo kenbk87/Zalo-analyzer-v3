@@ -1,15 +1,18 @@
 """CaseInfoDialog: sửa tên, thông tin vụ việc và ghi chú của một hồ sơ."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
 from ...domain.entities import CaseSummary
+from ..components.image_picker import SampleImagePicker
 
 
 class CaseInfoDialog(QDialog):
-    """Chỉ sửa phần mô tả của hồ sơ (meta); không đụng dữ liệu hay bằng chứng."""
+    """Sửa mô tả và ảnh mẫu của hồ sơ; không đụng dữ liệu hay bằng chứng gốc."""
 
     def __init__(self, case: CaseSummary, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -24,8 +27,9 @@ class CaseInfoDialog(QDialog):
         title = QLabel("Thông tin hồ sơ")
         title.setObjectName("PageTitle")
         layout.addWidget(title)
-        hint = QLabel(            "Chỉ cập nhật phần mô tả của hồ sơ. Dữ liệu đã phân tích, "
-            "ảnh bằng chứng gốc và kết quả xuất không bị thay đổi.")
+        hint = QLabel(
+            "Cập nhật phần mô tả và ảnh mẫu cần giám định của hồ sơ. "
+            "Dữ liệu đã phân tích, ảnh bằng chứng gốc và kết quả xuất không bị thay đổi.")
         hint.setObjectName("PageSubtitle")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -63,6 +67,9 @@ class CaseInfoDialog(QDialog):
         index = self.priority_box.findData(case.priority or "normal")
         self.priority_box.setCurrentIndex(index if index >= 0 else 0)
         form.addRow("Ưu tiên", self.priority_box)
+
+        self.image_picker = SampleImagePicker(case.sample_images)
+        form.addRow("Ảnh mẫu cần giám định", self.image_picker)
 
         self.edit_note = QPlainTextEdit(case.note)
         self.edit_note.setPlaceholderText(
@@ -106,6 +113,10 @@ class CaseInfoDialog(QDialog):
             "priority": self.priority_box.currentData() or "normal",
             "note": self.edit_note.toPlainText(),
         }
+
+    def image_changes(self) -> tuple[list[Path], list[int]]:
+        """Ảnh mới cần thêm và id ảnh đã lưu cần xóa khi bấm Lưu."""
+        return self.image_picker.new_paths(), self.image_picker.removed_ids()
 
     # ------------------------------------------------------------- internal
     def _show_error(self, message: str) -> None:

@@ -165,6 +165,7 @@ class JobRunner:
             "note": req.note,
             "tags": list(req.tags),
             "priority": req.priority,
+            "sample_images": [str(item) for item in req.sample_images],
         }
         result = self._invoke(jobs.analyze_job, params, listener, job_id)
         if result:

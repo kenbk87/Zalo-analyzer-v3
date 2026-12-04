@@ -301,9 +301,15 @@ class CasesPage(QWidget):
         dialog = CaseInfoDialog(case, self)
         if dialog.exec() != QDialog.Accepted:
             return
+        new_images, removed_images = dialog.image_changes()
+        extra = {}
+        if new_images or removed_images:
+            extra = {"add_sample_images": new_images,
+                     "remove_sample_image_ids": removed_images,
+                     "tz_hours": self._ctx.tz_hours}
         try:
             updated = self._ctx.case_repo.update_case_info(
-                current, dialog.values(), actor=self._actor())
+                current, dialog.values(), actor=self._actor(), **extra)
         except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
             self.notify.emit("Không lưu được thông tin hồ sơ: %s" % exc,
                              "danger")

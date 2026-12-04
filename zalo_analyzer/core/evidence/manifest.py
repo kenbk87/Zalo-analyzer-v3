@@ -17,7 +17,7 @@ from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
 
 MANIFEST_SUFFIX = ".manifest.json"
 MANIFEST_VERSION = 1
-CASE_SCHEMA_VERSION = 2
+CASE_SCHEMA_VERSION = 3
 
 
 def manifest_path(case: str | Path) -> Path:
