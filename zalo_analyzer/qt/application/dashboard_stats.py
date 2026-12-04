@@ -15,5 +15,5 @@ class DashboardStatsUseCase:
     def __init__(self, cases: CaseRepository) -> None:
         self._cases = cases
 
-    def execute(self) -> DashboardStats:
-        return self._cases.dashboard_stats()
+    def execute(self, tz_hours: float = 7.0) -> DashboardStats:
+        return self._cases.dashboard_stats(tz_hours)

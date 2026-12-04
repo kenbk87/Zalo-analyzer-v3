@@ -37,8 +37,9 @@ def rows_in_pages(store: CaseStore, tz: float, size: int = 5000):
         offset += len(page)
 
 
-def _case_path(source: Path, case_dir: Path) -> Path:
-    stem = re.sub(r"[^\w.-]+", "_", source.stem or source.name or "case")
+def _case_path(source: Path, case_dir: Path, case_name: str = "") -> Path:
+    label = (case_name or "").strip() or source.stem or source.name or "case"
+    stem = re.sub(r"[^\w.-]+", "_", label).strip("._") or "case"
     return case_dir / f"{stem}_{datetime.now():%Y%m%d_%H%M%S}.zalocase.sqlite"
 
 
@@ -57,13 +58,29 @@ def _hash_async(path: Path):
 
 
 def analyze_job(rp: Reporter, p: dict) -> dict:
-    """p: source, work_dir, case_dir, full_extract, recover."""
+    """p: source, work_dir, case_dir, full_extract, recover, thông tin hồ sơ."""
     source, recover = Path(p["source"]), bool(p.get("recover"))
     backup_password = str(p.get("backup_password") or "")
+    case_name = str(p.get("case_name") or "").strip()
+    tags = p.get("tags") or []
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    case_info = {
+        "case_name": case_name or source.stem or source.name or "Hồ sơ",
+        "case_number": str(p.get("case_number") or "").strip(),
+        "owner": str(p.get("owner") or "").strip(),
+        "device": str(p.get("device") or "").strip(),
+        "officer": str(p.get("officer") or "").strip(),
+        "note": str(p.get("note") or "").strip(),
+        "tags": [str(tag).strip() for tag in tags if str(tag).strip()],
+        "priority": str(p.get("priority") or "normal").strip().lower(),
+    }
+    if case_info["priority"] not in ("normal", "high", "urgent"):
+        case_info["priority"] = "normal"
     audit = AuditLog()
     hasher = box = None
     extracted: str | None = None
-    case = _case_path(source, Path(p["case_dir"]))
+    case = _case_path(source, Path(p["case_dir"]), case_info["case_name"])
     writer = CaseWriter(case, rp)      # ghi từng hội thoại ngay khi đọc xong, không gom hết vào RAM
     if source.is_file():
         rp.log("Đang tính SHA-256 file ảnh (chạy song song)...")
@@ -77,7 +94,8 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
             extracted = str(folder)
         rp.log("Đang sắp xếp tin nhắn theo thời gian và tạo chỉ mục tra cứu...")
         with rp.stage("Sắp xếp tin nhắn và tạo chỉ mục tra cứu", 72, 100):
-            meta = writer.finish(result, {"evidence_source": str(source)})
+            meta = writer.finish(
+                result, {"evidence_source": str(source), **case_info})
     finally:
         if hasher:
             hasher.join()

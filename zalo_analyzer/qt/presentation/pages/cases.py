@@ -127,7 +127,11 @@ class CasesPage(QWidget):
     # -------------------------------------------------------- public
     def refresh(self) -> None:
         try:
-            self._cases = self._ctx.case_repo.list_cases()
+            tz = float(getattr(self._ctx, "tz_hours", 7.0))
+            try:
+                self._cases = self._ctx.case_repo.list_cases(tz)
+            except TypeError:  # repo cũ chưa nhận tham số múi giờ
+                self._cases = self._ctx.case_repo.list_cases()
         except Exception as exc:  # noqa: BLE001
             self.banner.setText(f"Không đọc được danh sách hồ sơ: {exc}")
             self.banner.setVisible(True)
@@ -387,7 +391,8 @@ class CasesPage(QWidget):
             return
         finally:
             QApplication.restoreOverrideCursor()
-        CaseHistoryDialog(name, entries, integrity, self).exec()
+        CaseHistoryDialog(name, entries, integrity, self,
+                          tz_hours=self._ctx.tz_hours).exec()
 
     def _delete_case(self, path: str) -> None:
         """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""

@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION
 from zalo_analyzer.core.models import ParseResult
 from zalo_analyzer.core.recovery.coverage import RECOVERY_LIMITATIONS, RecoveryCoverage
-from zalo_analyzer.core.timeutil import format_tz
+from zalo_analyzer.core.timeutil import format_iso, format_ms, format_tz
 
 _WORD_XML_PART = re.compile(r"^word/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$")
 
@@ -19,13 +19,14 @@ def _state_label(value: str) -> str:
     return "Đã đóng" if (value or "") in ("closed", "archived") else "Đang mở"
 
 
-def _state_history_rows(meta: dict) -> list[dict]:
+def _state_history_rows(meta: dict,
+                        tz_hours: float = 7.0) -> list[dict]:
     rows = []
     for item in meta.get("state_history") or []:
         if not isinstance(item, dict):
             continue
         rows.append({
-            "thoi_gian": item.get("time_utc") or "",
+            "thoi_gian": format_iso(item.get("time_utc"), tz_hours),
             "tu": _state_label(str(item.get("from") or "")),
             "den": _state_label(str(item.get("to") or "")),
             "ly_do": item.get("reason") or "",
@@ -34,7 +35,7 @@ def _state_history_rows(meta: dict) -> list[dict]:
     return rows
 
 
-def _case_fields(meta: dict) -> dict:
+def _case_fields(meta: dict, tz_hours: float = 7.0) -> dict:
     return {
         "ten_ho_so": meta.get("case_name") or "",
         "so_ho_so": meta.get("case_number") or "",
@@ -48,8 +49,8 @@ def _case_fields(meta: dict) -> dict:
             str(meta.get("priority") or "normal"), "Bình thường"),
         "ly_do_dong": meta.get("close_reason") or "",
         "nguoi_dong": meta.get("closed_by") or "",
-        "thoi_diem_dong": meta.get("closed_at") or "",
-        "lich_su_trang_thai": _state_history_rows(meta),
+        "thoi_diem_dong": format_iso(meta.get("closed_at"), tz_hours),
+        "lich_su_trang_thai": _state_history_rows(meta, tz_hours),
         "phuong_phap": (
             "Dữ liệu được trích xuất từ ảnh sao lưu, chuẩn hóa về tin nhắn / "
             "liên hệ / cuộc gọi, sắp xếp theo thời gian UTC và đối chiếu SHA-256 "
@@ -144,7 +145,7 @@ class ReportService:
 
     def build_context(self, result: ParseResult, tz_hours: float, evidence_sha256: str = "") -> dict:
         owners = result.accounts
-        context = _case_fields({})
+        context = _case_fields({}, tz_hours)
         context.update({
             # Các biến đã có trong Report.docx cũ - giữ nguyên tên để template tiếp tục dùng được
             "so_tk_zalo": str(len(owners)),
@@ -160,14 +161,16 @@ class ReportService:
             "mui_gio": format_tz(tz_hours),
             "sha256_anh": evidence_sha256,
             "phien_ban_tool": f"{APP_NAME} {APP_VERSION}",
-            "thoi_diem_phan_tich": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "thoi_diem_phan_tich": format_ms(
+                datetime.now(timezone.utc).timestamp() * 1000, tz_hours)
+            + " (" + format_tz(tz_hours) + ")",
         })
         return context
 
     def build_context_from_meta(self, meta: dict, tz_hours: float, evidence_sha256: str = "") -> dict:
         """Giống build_context nhưng dùng metadata của case DB (không cần giữ ParseResult trong bộ nhớ)."""
         owners = meta.get("accounts", [])
-        context = _case_fields(meta)
+        context = _case_fields(meta, tz_hours)
         context.update({
             "so_tk_zalo": str(len(owners)),
             "id_chu_tk": ", ".join(str(a["id"]) for a in owners),
@@ -181,7 +184,9 @@ class ReportService:
             "mui_gio": format_tz(tz_hours),
             "sha256_anh": evidence_sha256 or meta.get("sha256", ""),
             "phien_ban_tool": f"{APP_NAME} {APP_VERSION}",
-            "thoi_diem_phan_tich": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "thoi_diem_phan_tich": format_ms(
+                datetime.now(timezone.utc).timestamp() * 1000, tz_hours)
+            + " (" + format_tz(tz_hours) + ")",
         })
         return context
 

@@ -19,6 +19,7 @@ from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS
 from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER, default_work_root
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.store.case_store import CaseStore, Query
+from zalo_analyzer.core.timeutil import format_iso
 
 from ..domain.entities import (
     CallRow, CaseSummary, ContactRow, DashboardStats, PageResult,
@@ -26,7 +27,8 @@ from ..domain.entities import (
 
 
 def _now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    # Lưu UTC có múi giờ; giao diện chuyển sang múi giờ đang chọn khi hiển thị.
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 # Các trường người dùng sửa được của hồ sơ (lưu trong meta case DB).
 CASE_INFO_FIELDS = ("case_name", "case_number", "owner", "device",
@@ -67,16 +69,17 @@ class CaseRepository:
         # phải hiện trong dashboard / danh sách cho tới khi khởi động lại.
         self._known: dict[Path, None] = {}
 
-    def register_case(self, path: Path) -> CaseSummary | None:
+    def register_case(self, path: Path,
+                      tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary | None:
         """Ghi nhớ một case DB nằm ngoài thư mục case mặc định."""
         path = Path(path)
-        summary = self.open_case(path)
+        summary = self.open_case(path, tz_hours)
         if summary is not None:
             self._known[path] = None
         return summary
 
     # ------------------------------------------------------------------ list
-    def list_cases(self) -> list[CaseSummary]:
+    def list_cases(self, tz_hours: float = DEFAULT_TZ_HOURS) -> list[CaseSummary]:
         if self._root is None or not self._root.is_dir():
             return []
         dbs = list(self._root.glob("*.zalocase.sqlite"))
@@ -95,15 +98,15 @@ class CaseRepository:
                 store = CaseStore(db)
                 try:
                     meta = store.meta()
-                    out.append(self._to_summary(db, meta))
+                    out.append(self._to_summary(db, meta, tz_hours))
                 finally:
                     store.close()
             except Exception:  # noqa: BLE001 - case hỏng không chặn case khác
                 continue
         return out
 
-    def dashboard_stats(self) -> DashboardStats:
-        cases = self.list_cases()
+    def dashboard_stats(self, tz_hours: float = DEFAULT_TZ_HOURS) -> DashboardStats:
+        cases = self.list_cases(tz_hours)
         active = sum(1 for c in cases if c.state not in ("closed", "archived"))
         closed = len(cases) - active
         messages = sum(c.messages for c in cases)
@@ -116,7 +119,8 @@ class CaseRepository:
              "path": str(c.case_path)}
             for c in cases[:8]
         ]
-        msgs7, calls7 = self._sparkline(cases[0].case_path if cases else None)
+        msgs7, calls7 = self._sparkline(
+            cases[0].case_path if cases else None, tz_hours)
         return DashboardStats(
             total_cases=len(cases),
             active_cases=active,
@@ -130,7 +134,8 @@ class CaseRepository:
             last_activities=last,
         )
 
-    def _sparkline(self, case: Path | None) -> tuple[list[int], list[int]]:
+    def _sparkline(self, case: Path | None,
+                   tz_hours: float = DEFAULT_TZ_HOURS) -> tuple[list[int], list[int]]:
         """7 ngày gần nhất: số tin nhắn / cuộc gọi theo ngày của case mới nhất."""
         from collections import Counter
 
@@ -146,11 +151,11 @@ class CaseRepository:
         try:
             # tối đa 5000 dòng gần nhất cho biểu đồ; không phải dữ liệu chính thức
             q = Query(sort_key="time", ascending=False)
-            for _id, row in store.page(q, 0, 5000, self.DEFAULT_TZ):
+            for _id, row in store.page(q, 0, 5000, tz_hours):
                 day = _day_of(row[1] if len(row) > 1 else "")
                 if day:
                     msgs[day] += 1
-            for row in store.calls(self.DEFAULT_TZ, limit=5000):
+            for row in store.calls(tz_hours, limit=5000):
                 day = _day_of(row[1])
                 if day:
                     calls[day] += 1
@@ -158,7 +163,7 @@ class CaseRepository:
             return empty
         finally:
             store.close()
-        days = [d.date().isoformat() for d in _last_n_days(7)]
+        days = [d.date().isoformat() for d in _last_n_days(7, tz_hours)]
         return [msgs.get(d, 0) for d in days], [calls.get(d, 0) for d in days]
 
     # ------------------------------------------------------------------ paging
@@ -417,11 +422,12 @@ class CaseRepository:
         finally:
             store.close()
 
-    def open_case(self, path: Path) -> CaseSummary | None:
+    def open_case(self, path: Path,
+                  tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary | None:
         try:
             store = CaseStore(path)
             try:
-                return self._to_summary(path, store.meta())
+                return self._to_summary(path, store.meta(), tz_hours)
             finally:
                 store.close()
         except Exception:  # noqa: BLE001
@@ -429,10 +435,18 @@ class CaseRepository:
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
-    def _to_summary(path: Path, meta: dict) -> CaseSummary:
+    def _to_summary(path: Path, meta: dict,
+                    tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary:
         accounts = meta.get("accounts") or []
         owners = ", ".join(a.get("name", "") for a in accounts if a.get("name"))
         name = (meta.get("case_name") or owners or path.stem.replace("_", " "))
+        history = []
+        for item in meta.get("state_history") or ():
+            if isinstance(item, dict):
+                converted = dict(item)
+                converted["time_utc"] = format_iso(
+                    item.get("time_utc"), tz_hours)
+                history.append(converted)
         return CaseSummary(
             case_path=path,
             name=name,
@@ -443,19 +457,21 @@ class CaseRepository:
             contacts=_int(meta.get("contacts_total") or meta.get("contact_count")),
             calls=_int(meta.get("call_total") or meta.get("call_count")),
             sha256=meta.get("sha256") or "",
-            created_at=meta.get("created_utc") or meta.get("created_at") or "",
-            updated_at=meta.get("updated_at") or _file_time(path),
+            created_at=format_iso(meta.get("created_utc") or meta.get("created_at"),
+                                  tz_hours),
+            updated_at=format_iso(meta.get("updated_at") or _file_time(path),
+                                  tz_hours),
             state=meta.get("state") or "active",
             note=meta.get("note") or "",
             officer=meta.get("officer") or "",
             case_number=meta.get("case_number") or "",
             device=meta.get("device") or "",
             owner=meta.get("owner") or "",
-            closed_at=meta.get("closed_at") or "",
+            closed_at=format_iso(meta.get("closed_at"), tz_hours),
             closed_by=meta.get("closed_by") or "",
             close_reason=meta.get("close_reason") or "",
             edit_locked=bool(meta.get("edit_locked")),
-            state_history=tuple(meta.get("state_history") or ()),
+            state_history=tuple(history),
             tags=tuple(meta.get("tags") or ()),
             priority=str(meta.get("priority") or "normal"),
         )
@@ -532,7 +548,8 @@ class CaseRepository:
 
 def _file_time(path: Path) -> str:
     try:
-        return datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="seconds")
+        return datetime.fromtimestamp(
+            path.stat().st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
     except OSError:
         return _now_iso()
 
@@ -549,6 +566,9 @@ def _day_of(value: str) -> str:
     return ""
 
 
-def _last_n_days(n: int) -> list[datetime]:
-    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+def _last_n_days(n: int,
+                 tz_hours: float = DEFAULT_TZ_HOURS) -> list[datetime]:
+    now = datetime.now(timezone.utc).astimezone(
+        timezone(timedelta(hours=float(tz_hours))))
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     return [today - timedelta(days=n - 1 - i) for i in range(n)]

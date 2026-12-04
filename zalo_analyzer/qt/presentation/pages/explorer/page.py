@@ -131,7 +131,7 @@ class ExplorerPage(QWidget):
 
     def refresh_cases(self) -> None:
         current = str(self._case) if self._case else ""
-        cases = self._ctx.case_repo.list_cases()
+        cases = self._ctx.case_repo.list_cases(self._ctx.tz_hours)
         self.case_box.blockSignals(True)
         self.case_box.clear()
         for c in cases:

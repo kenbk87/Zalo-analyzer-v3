@@ -54,6 +54,7 @@ class AnalyzePage(QWidget):
         self._probe_token = 0
         self._probe_inflight = False
         self._pending_source: Path | None = None
+        self._pending_info: dict = {}
         self._busy = False
 
         layout = QVBoxLayout(self)
@@ -136,7 +137,22 @@ class AnalyzePage(QWidget):
 
     # ---------------------------------------------------------- public
     def analyze_path(self, path: Path) -> None:
+        self._pending_info = {}
         self.source_edit.setText(str(path))
+
+    def start_new_case(self, info: dict) -> None:
+        """Bắt đầu phân tích bằng thông tin người dùng vừa nhập ở hộp thoại tạo hồ sơ."""
+        if self._busy or self._probe_inflight:
+            return
+        source = Path(str(info.get("source") or ""))
+        if not source.exists():
+            self.log_view.appendPlainText(f"Không tìm thấy: {source}")
+            return
+        self.source_edit.setText(str(source))
+        self.cb_recover.setChecked(bool(info.get("recover", True)))
+        self.cb_full.setChecked(bool(info.get("full_extract", False)))
+        self._pending_info = dict(info)
+        self._begin_probe(source)
 
     # ---------------------------------------------------------- internal
     def _pick_file(self) -> None:
@@ -162,6 +178,9 @@ class AnalyzePage(QWidget):
         if not source.exists():
             self.log_view.appendPlainText(f"Không tìm thấy: {source}")
             return
+        pending = self._pending_info.get("source")
+        if pending and Path(str(pending)) != source:
+            self._pending_info = {}   # đổi nguồn thì bỏ thông tin hồ sơ cũ
         self._begin_probe(source)
 
     def _begin_probe(self, source: Path) -> None:
@@ -227,7 +246,9 @@ class AnalyzePage(QWidget):
             self._ctx, source,
             full_extract=self.cb_full.isChecked(),
             recover=self.cb_recover.isChecked(),
-            backup_password=password)
+            backup_password=password,
+            case_info=self._pending_info)
+        self._pending_info = {}   # thông tin chỉ dùng cho lần tạo hồ sơ này
         try:
             self._job_id = self._ctx.use_analyze.execute(req, self._listener)
         except Exception as exc:  # noqa: BLE001 - không để UI chết
@@ -316,15 +337,25 @@ class AnalyzePage(QWidget):
 
 
 def _build_request(ctx, source: Path, full_extract: bool, recover: bool,
- backup_password: str = ""):
+                   backup_password: str = "",
+                   case_info: dict | None = None):
     from ...domain.entities import AnalyzeRequest
+    info = dict(case_info or {})
     return AnalyzeRequest(
         source=source,
         work_dir=ctx.paths.work_dir,
         case_dir=ctx.paths.case_dir,
         recover=recover,
         full_extract=full_extract,
- backup_password=backup_password,
+        backup_password=backup_password,
+        case_name=str(info.get("case_name") or ""),
+        case_number=str(info.get("case_number") or ""),
+        owner=str(info.get("owner") or ""),
+        device=str(info.get("device") or ""),
+        officer=str(info.get("officer") or ""),
+        note=str(info.get("note") or ""),
+        tags=tuple(str(tag) for tag in (info.get("tags") or ())),
+        priority=str(info.get("priority") or "normal"),
     )
 
 

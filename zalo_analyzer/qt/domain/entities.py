@@ -193,6 +193,15 @@ class AnalyzeRequest:
     recover: bool = True
     full_extract: bool = False # với archive: giải nén đầy đủ
     backup_password: str = "" # mật khẩu giải mã ảnh sao lưu; không ghi log/audit
+    # Thông tin hồ sơ do người dùng nhập ở biểu mẫu "Tạo hồ sơ".
+    case_name: str = ""
+    case_number: str = ""
+    owner: str = ""
+    device: str = ""
+    officer: str = ""
+    note: str = ""
+    tags: tuple[str, ...] = ()
+    priority: str = "normal"
 
 
 @dataclass(frozen=True)

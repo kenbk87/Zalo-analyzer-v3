@@ -12,7 +12,7 @@ vào và đâu là kết quả đã xử lý.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING
@@ -25,6 +25,7 @@ from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.table import SimpleTable
 from ..theme.icons import make_icon
 from ...domain.entities import Evidence
+from zalo_analyzer.core.timeutil import format_iso
 
 if TYPE_CHECKING:
     from ...context import AppContext
@@ -182,7 +183,8 @@ class EvidencePage(QWidget):
             sha_short = (e.sha256[:18] + "…") if e.sha256 else "(đang băm)"
             rows.append((Path(e.path).name, e.kind or "—",
                          _format_size(e.size_bytes), sha_short,
-                         e.added_at or "", self._next_step(e)))
+                         format_iso(e.added_at, self._tz_hours()),
+                         self._next_step(e)))
         self.table.set_rows(rows)
         self._restore_selection(items)
 
@@ -204,8 +206,8 @@ class EvidencePage(QWidget):
         self._ctx.evidence_repo.add_evidence(Evidence(
             path=path, kind=kind, size_bytes=size,
             sha256=old.sha256 if old else "",
-            added_at=old.added_at if old else datetime.now().isoformat(
-                timespec="seconds"),
+            added_at=old.added_at if old else datetime.now(
+                timezone.utc).isoformat(timespec="seconds"),
         ))
         self.log.appendPlainText(f"Đã đăng ký: {path}")
         self._selected = Path(path)
@@ -235,6 +237,9 @@ class EvidencePage(QWidget):
             "Case (*.zalocase.sqlite);;SQLite (*.sqlite *.db)")
         if path:
             self.case_open_requested.emit(path)
+
+    def _tz_hours(self) -> float:
+        return float(getattr(self._ctx, "tz_hours", 7.0))
 
     # -------------------------------------------------------------- actions
     def _selected_evidence(self) -> Evidence | None:

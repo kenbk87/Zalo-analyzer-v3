@@ -44,6 +44,25 @@ def format_ms(ts_ms: int | float | None, hours: float, fmt: str = "%Y-%m-%d %H:%
     return datetime.fromtimestamp(ts_ms / 1000, tz=timezone(timedelta(hours=hours))).strftime(fmt)
 
 
+def format_iso(value: object, hours: float,
+               fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
+    """Chuỗi ISO (UTC hoặc có múi giờ) -> chuỗi hiển thị theo múi giờ đã chọn.
+
+    Giá trị không kèm múi giờ được coi là giờ hiển thị sẵn (dữ liệu cũ do bản
+    trước ghi bằng giờ máy) nên giữ nguyên, tránh cộng lệch hai lần.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        return parsed.strftime(fmt)
+    return to_tz(parsed, hours).strftime(fmt)
+
+
 def parse_day_ms(text: str, hours: float = 0.0, end: bool = False) -> int | None:
     """'YYYY-MM-DD' theo múi giờ -> mili-giây UTC; rỗng -> None. end=True lấy hết ngày (23:59:59.999).
 

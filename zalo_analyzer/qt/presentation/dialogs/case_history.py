@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog,
                                QVBoxLayout, QWidget)
 
 from ...domain.entities import case_state_label
+from zalo_analyzer.core.timeutil import format_iso, format_tz
 
 
 ACTION_LABELS = {
@@ -85,12 +86,14 @@ class CaseHistoryDialog(QDialog):
     """Bảng lịch sử audit (mới nhất trước) và trạng thái chuỗi hash."""
 
     def __init__(self, case_name: str, entries: list[dict], integrity: dict,
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None,
+                 tz_hours: float = 7.0) -> None:
         super().__init__(parent)
         self.setWindowTitle("Lịch sử hồ sơ")
         self.resize(860, 560)
         self.setObjectName("PageRoot")
         self._entries = list(entries)
+        self._tz_hours = float(tz_hours)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
@@ -118,7 +121,9 @@ class CaseHistoryDialog(QDialog):
             layout.addWidget(sha)
 
         self.table = QTableWidget(len(entries), 3, self)
-        self.table.setHorizontalHeaderLabels(["Thời gian (UTC)", "Thao tác", "Chi tiết"])
+        self.table.setHorizontalHeaderLabels(
+            ["Thời gian (" + format_tz(self._tz_hours) + ")",
+             "Thao tác", "Chi tiết"])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.verticalHeader().setVisible(False)
@@ -128,7 +133,7 @@ class CaseHistoryDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         for row, entry in enumerate(reversed(entries)):
             action = str(entry.get("action") or "")
-            cells = [str(entry.get("time_utc") or ""),
+            cells = [format_iso(entry.get("time_utc"), self._tz_hours),
                      ACTION_LABELS.get(action, action),
                      _detail_text(entry.get("detail"))]
             for col, text in enumerate(cells):

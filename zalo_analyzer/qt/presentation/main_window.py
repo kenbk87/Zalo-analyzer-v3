@@ -15,7 +15,7 @@ from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION
 from .components.header import AppHeader
 from .components.sidebar import Sidebar
 from .components.toast import ToastHost
-from .dialogs import LoginDialog
+from .dialogs import LoginDialog, NewCaseDialog
 from .navigation import NAV_ITEMS, PAGE_META, page_meta
 from .pages import (AnalyzePage, CasesPage, DashboardPage, EvidencePage,
                     ExplorerPage, RecoveryPage, ReportsPage, SettingsPage)
@@ -106,7 +106,7 @@ class MainWindow(QMainWindow):
         self.header.searchChanged.connect(self._on_search)
         self.header.themeToggleRequested.connect(self._toggle_theme)
         self.header.notificationsRequested.connect(self._show_jobs)
-        self.header.createRequested.connect(lambda: self._navigate("analyze"))
+        self.header.createRequested.connect(self._create_case)
 
         self.page_dashboard.case_open_requested.connect(self._open_case)
         self.page_cases.case_open_requested.connect(self._open_case)
@@ -186,12 +186,22 @@ class MainWindow(QMainWindow):
                 self._refresh_page(key)
                 return
 
+    def _create_case(self) -> None:
+        """Mở biểu mẫu đặt tên/điền thông tin trước khi phân tích bằng chứng."""
+        dialog = NewCaseDialog(self)
+        if not dialog.exec():
+            return
+        info = dialog.values()
+        self._navigate("analyze")
+        self.page_analyze.start_new_case(info)
+
     def _open_case(self, path: str) -> None:
         if not Path(path).is_file():
             self.notify("Không tìm thấy case DB: " + path, "danger")
             return
         try:  # case mở từ ngoài thư mục case vẫn hiện trong dashboard
-            self._ctx.case_repo.register_case(Path(path))
+            self._ctx.case_repo.register_case(Path(path),
+                                              self._ctx.tz_hours)
         except Exception:  # noqa: BLE001 - không chặn việc mở case
             pass
         self.page_data.open_case(path)
@@ -358,8 +368,20 @@ class MainWindow(QMainWindow):
     def _on_settings_saved(self) -> None:
         set_theme(self._ctx.theme)
         self._apply_qss(self._ctx.theme)
+        # Múi giờ có thể vừa đổi: nạp lại mọi trang đang giữ thời gian/mốc ngày
+        # để toàn bộ dữ liệu hiển thị thống nhất theo lựa chọn mới.
         self._refresh_page("dashboard")
-        self.notify("Đã lưu cài đặt.", "success")
+        try:
+            self.page_cases.refresh()
+            self.page_data.refresh_cases()
+            self.page_reports.refresh_cases()
+            self.page_evidence.refresh()
+        except Exception as exc:  # noqa: BLE001 - cài đặt đã lưu, chỉ cảnh báo
+            self.notify(f"Đã lưu cài đặt nhưng chưa làm mới được dữ liệu: {exc}",
+                        "warning")
+            return
+        self.notify("Đã lưu cài đặt và áp dụng múi giờ cho toàn bộ dữ liệu.",
+                    "success")
 
     # ---------------------------------------------------------------- misc
     def _focus_search(self) -> None:

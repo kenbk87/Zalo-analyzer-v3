@@ -1,7 +1,7 @@
 """Dashboard: 4 thẻ thống kê + biểu đồ + bảng hồ sơ gần đây + nhật ký."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
@@ -13,6 +13,7 @@ from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.charts import ActivityChart, BarChart, DonutChart, _Slice
 from ..components.table import SimpleTable
 from ...domain.entities import case_state_label
+from zalo_analyzer.core.timeutil import format_iso
 
 if TYPE_CHECKING:
     from ...context import AppContext
@@ -104,7 +105,8 @@ class DashboardPage(QWidget):
     # ----------------------------------------------------------------- API
     def refresh(self) -> None:
         try:
-            stats = self._ctx.use_dashboard.execute()
+            stats = self._ctx.use_dashboard.execute(
+                self._ctx.tz_hours)
         except Exception as exc:  # noqa: BLE001
             self.banner.setText(f"Không lấy được thống kê: {exc}")
             self.banner.setVisible(True)
@@ -123,8 +125,10 @@ class DashboardPage(QWidget):
         self.card_cases.set_sparkline(stats.messages_7d or [0] * 7)
         self.card_active.set_sparkline(stats.calls_7d or [0] * 7)
 
-        # activity chart: 7 ngày gần nhất
-        today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        # activity chart: 7 ngày gần nhất theo múi giờ đang chọn
+        tz = timezone(timedelta(hours=float(self._ctx.tz_hours)))
+        today = datetime.now(timezone.utc).astimezone(tz).replace(
+            hour=0, minute=0, second=0, microsecond=0)
         labels = [(today - timedelta(days=i)).strftime("%d/%m") for i in range(6, -1, -1)]
         self.activity_chart.set_data(labels, stats.messages_7d or [0] * 7)
 
@@ -152,7 +156,7 @@ class DashboardPage(QWidget):
         log_rows = self._ctx.evidence_repo.list_evidence()
         self.log_table.setRowCount(len(log_rows))
         for r, ev in enumerate(log_rows[:20]):
-            ts = ev.added_at or ""
+            ts = format_iso(ev.added_at, self._ctx.tz_hours)
             label = ev.path.name if ev.path else ""
             self.log_table.setItem(r, 0, QTableWidgetItem(ts))
             self.log_table.setItem(r, 1, QTableWidgetItem(
@@ -181,7 +185,7 @@ class DashboardPage(QWidget):
     case_open_requested = Signal(str)
 
     def _on_case_activated(self, row: int) -> None:
-        stats = self._ctx.use_dashboard.execute()
+        stats = self._ctx.use_dashboard.execute(self._ctx.tz_hours)
         if 0 <= row < len(stats.last_activities):
             path = stats.last_activities[row].get("path")
             if path:

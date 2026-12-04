@@ -1,7 +1,7 @@
 """ReportsPage: tạo báo cáo .docx từ case DB bằng engine ReportService."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -135,7 +135,7 @@ class ReportsPage(QWidget):
         current = self.case_box.currentData()
         self.case_box.blockSignals(True)
         self.case_box.clear()
-        for c in self._ctx.case_repo.list_cases():
+        for c in self._ctx.case_repo.list_cases(self._ctx.tz_hours):
             platform = c.platform or "?"
             self.case_box.addItem(c.name + " · " + platform, str(c.case_path))
         self.case_box.blockSignals(False)
@@ -149,7 +149,10 @@ class ReportsPage(QWidget):
             self.output_edit.clear()
             return
         self._last_dir = self._ctx.paths.data_dir / "reports"
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        tz = timezone(timedelta(
+            hours=float(getattr(self._ctx, "tz_hours", 7.0))))
+        stamp = datetime.now(timezone.utc).astimezone(tz).strftime(
+            "%Y%m%d_%H%M%S")
         stem = Path(data).stem
         self.output_edit.setText(str(self._last_dir / (stem + "_report_" + stamp + ".docx")))
 
@@ -275,12 +278,16 @@ class ReportsPage(QWidget):
     def _reload_recent(self) -> None:
         root = self._ctx.paths.data_dir / "reports"
         rows = []
+        tz = timezone(timedelta(
+            hours=float(getattr(self._ctx, "tz_hours", 7.0))))
         if root.is_dir():
             files = sorted(root.glob("*.docx"), key=lambda p: p.stat().st_mtime,
                            reverse=True)[:30]
             for f in files:
                 st = f.stat()
-                when = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+                when = datetime.fromtimestamp(
+                    st.st_mtime, tz=timezone.utc).astimezone(tz).strftime(
+                        "%Y-%m-%d %H:%M")
                 rows.append((f.name, _human_size(st.st_size), when))
         self.table.set_rows(rows)
 
