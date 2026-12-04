@@ -21,6 +21,8 @@ def _rows(context: dict) -> list[tuple[str, str]]:
         ("Thiết bị", _value(context, "thiet_bi")),
         ("Giám định viên", _value(context, "giam_dinh_vien")),
         ("Trạng thái", _value(context, "trang_thai_ho_so")),
+        ("Nhãn", _value(context, "nhan_ho_so")),
+        ("Ưu tiên", _value(context, "muc_uu_tien")),
         ("Lý do đóng", _value(context, "ly_do_dong")),
         ("Người đóng", _value(context, "nguoi_dong")),
         ("Thời điểm đóng", _value(context, "thoi_diem_dong")),
