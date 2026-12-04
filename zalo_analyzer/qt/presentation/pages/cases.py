@@ -207,7 +207,7 @@ class CasesPage(QWidget):
         for i, c in enumerate(visible):
             if str(c.case_path) == str(self._current):
                 self.table.table.selectRow(i)
-                self.detail_panel.show_case(c)
+                self.detail_panel.show_case(c, self._case_preview(c))
                 return
         # Hồ sơ đang chọn bị lọc khỏi danh sách hoặc vừa bị xóa.
         self._current = None
@@ -223,8 +223,15 @@ class CasesPage(QWidget):
             return
         c = visible[row]
         self._current = Path(c.case_path)
-        self.detail_panel.show_case(c)
+        self.detail_panel.show_case(c, self._case_preview(c))
         self.case_selected.emit(str(c.case_path))
+
+    def _case_preview(self, case) -> bytes:
+        """Ảnh xem lớn của hồ sơ đang chọn; repo cũ/không có ảnh đều trả rỗng."""
+        try:
+            return self._ctx.case_repo.sample_preview(case) or b""
+        except Exception:  # noqa: BLE001 - lỗi ảnh không được chặn xem chi tiết
+            return b""
 
     def _on_row_activated(self, row: int) -> None:
         visible = self._visible_cases()

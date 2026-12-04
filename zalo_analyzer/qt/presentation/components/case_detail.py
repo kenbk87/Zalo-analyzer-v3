@@ -9,10 +9,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLayout, QPushButton,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ...domain.entities import CaseSummary
+from ..theme.tokens import color
 from .cards import Panel
 from .inputs import TagChip
 
@@ -55,6 +57,46 @@ class ElidedLabel(QLabel):
         shown = self.fontMetrics().elidedText(
             self._full_text, Qt.ElideMiddle, width)
         QLabel.setText(self, shown)
+
+
+class _ImagePreview(QWidget):
+    """Khung xem ảnh mẫu lớn, tự co giãn theo bề rộng panel chi tiết."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pixmap = QPixmap()
+        self.setMinimumWidth(0)
+        self.setFixedHeight(270)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setObjectName("CaseImagePreview")
+
+    def set_image(self, data: bytes) -> None:
+        self._pixmap = QPixmap()
+        if data:
+            self._pixmap.loadFromData(bytes(data))
+        self.update()
+
+    @property
+    def has_image(self) -> bool:
+        return not self._pixmap.isNull()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - API Qt
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.setPen(QColor(color("border")))
+        painter.setBrush(QColor(color("bg_elevated")))
+        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 10, 10)
+        if self._pixmap.isNull():
+            painter.setPen(QColor(color("text_muted")))
+            painter.drawText(self.rect(), Qt.AlignCenter,
+                             "Không xem được ảnh mẫu")
+            return
+        scaled = self._pixmap.scaled(
+            self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        painter.drawPixmap(
+            (self.width() - scaled.width()) // 2,
+            (self.height() - scaled.height()) // 2, scaled)
 
 
 class _InfoRow(QFrame):
@@ -100,6 +142,7 @@ class CaseDetailPanel(Panel):
         self.setMaximumWidth(380)
         self._case_path = ""
         self._closed = False
+        self._preview: _ImagePreview | None = None
 
         # Vùng thông tin cuộn được: nội dung dài không còn đè lên nút hành động.
         self._scroll = QScrollArea()
@@ -160,6 +203,7 @@ class CaseDetailPanel(Panel):
     def show_placeholder(self) -> None:
         self._case_path = ""
         self._closed = False
+        self._preview = None
         self._clear_content()
         hint = QLabel("Chọn một hồ sơ ở danh sách bên trái để xem chi tiết.")
         hint.setObjectName("CardCaption")
@@ -169,8 +213,9 @@ class CaseDetailPanel(Panel):
         self._actions.setVisible(False)
         self._scroll.verticalScrollBar().setValue(0)
 
-    def show_case(self, case: CaseSummary) -> None:
+    def show_case(self, case: CaseSummary, preview: bytes = b"") -> None:
         self._case_path = str(case.case_path)
+        self._preview = None
         self._clear_content()
 
         chip = TagChip(
@@ -180,6 +225,22 @@ class CaseDetailPanel(Panel):
         chip_row.addWidget(chip)
         chip_row.addStretch(1)
         self._content_layout.addLayout(chip_row)
+
+        images = tuple(item for item in (case.sample_images or ())
+                       if isinstance(item, dict))
+        if images:
+            caption_text = "Ảnh mẫu cần giám định"
+            if len(images) > 1:
+                caption_text += f" (1/{len(images)})"
+            caption = QLabel(caption_text)
+            caption.setObjectName("CardCaption")
+            self._content_layout.addWidget(caption)
+            self._preview = _ImagePreview()
+            self._preview.set_image(preview)
+            self._preview.setToolTip(
+                "Ảnh đại diện của hồ sơ — " +
+                str(images[0].get("name") or "ảnh mẫu"))
+            self._content_layout.addWidget(self._preview)
 
         for caption, value in (
             ("Tên", case.name),

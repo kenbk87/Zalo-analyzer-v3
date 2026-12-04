@@ -21,7 +21,7 @@ class CaseDetailPanelTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
 
-    def _make_panel(self, *, height: int = 500):
+    def _make_panel(self, *, height: int = 500, preview: bytes = b""):
         from zalo_analyzer.qt.domain.entities import CaseSummary
         from zalo_analyzer.qt.presentation.components.case_detail import (
             CaseDetailPanel, ElidedLabel)
@@ -34,10 +34,14 @@ class CaseDetailPanelTest(unittest.TestCase):
             conversations=110, contacts=278, calls=122,
             updated_at="2026-12-03 20:11:22",
             sha256="87408e4632916310" * 4)
+        if preview:
+            from dataclasses import replace
+            case = replace(case, sample_images=({
+                "id": 1, "name": "anh-mau.png", "sha256": "abc"},))
         panel = CaseDetailPanel()
         panel.resize(360, height)
         panel.show()
-        panel.show_case(case)
+        panel.show_case(case, preview)
         self.app.processEvents()
         return panel, case, ElidedLabel
 
@@ -98,6 +102,25 @@ class CaseDetailPanelTest(unittest.TestCase):
             QTest.mouseClick(panel._btn_edit, Qt.LeftButton)
             self.assertEqual(edited.count(), 1)
             self.assertEqual(edited.at(0)[0], str(case.case_path))
+        finally:
+            panel.close()
+            panel.deleteLater()
+            self.app.processEvents()
+
+    def test_large_sample_image_is_visible_without_zooming(self) -> None:
+        from io import BytesIO
+
+        from PIL import Image
+
+        buf = BytesIO()
+        Image.new("RGB", (320, 240), (40, 120, 180)).save(buf, "PNG")
+        panel, _case, _elided_cls = self._make_panel(preview=buf.getvalue())
+        try:
+            self.assertIsNotNone(panel._preview)
+            self.assertTrue(panel._preview.isVisible())
+            self.assertTrue(panel._preview.has_image)
+            self.assertGreaterEqual(panel._preview.width(), 280)
+            self.assertGreaterEqual(panel._preview.height(), 240)
         finally:
             panel.close()
             panel.deleteLater()

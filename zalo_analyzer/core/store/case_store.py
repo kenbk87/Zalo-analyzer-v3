@@ -355,6 +355,22 @@ def _make_thumb_png(data: bytes, size: int = 36) -> bytes:
         return b""
 
 
+def make_preview_png(data: bytes, max_width: int = 720,
+                     max_height: int = 520) -> bytes:
+    """PNG xem lớn cho panel chi tiết; giữ tỉ lệ, đủ nét ở kích thước hiển thị."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(data)) as im:
+            im.draft("RGB", (max_width * 2, max_height * 2))
+            im = ImageOps.exif_transpose(im).convert("RGBA")
+            im.thumbnail((max_width, max_height))
+        out = io.BytesIO()
+        im.save(out, "PNG")
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 - ảnh hỏng chỉ làm trống vùng xem lớn
+        return b""
+
+
 def add_sample_images(path: str | Path, files, added_at: str = "") -> list[dict]:
     """Sao chép ảnh mẫu vào case DB (BLOB) và trả về metadata của từng ảnh.
 
@@ -489,6 +505,15 @@ class CaseStore:
         if data:
             return _make_thumb_png(bytes(data)) or None
         return None
+
+    def first_sample_image_bytes(self) -> bytes | None:
+        """Dữ liệu gốc của ảnh mẫu đầu tiên; dùng để dựng ảnh xem lớn."""
+        try:
+            row = self.con.execute(
+                "SELECT data FROM sample_images ORDER BY id LIMIT 1").fetchone()
+        except sqlite3.Error:
+            return None
+        return bytes(row[0]) if row and row[0] is not None else None
 
     def first_sample_thumbnail(self) -> bytes | None:
         """Ảnh đại diện của mẫu đầu tiên; dùng cho cột Ảnh trong bảng hồ sơ."""

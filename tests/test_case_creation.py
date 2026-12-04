@@ -173,6 +173,8 @@ class CaseMetadataPersistenceTests(unittest.TestCase):
             self.assertTrue(thumb and thumb.startswith(b"\x89PNG"))
             summary = self.repo.list_cases(7.0)[0]
             self.assertEqual(summary.thumbnail, thumb)
+            preview = self.repo.sample_preview(summary)
+            self.assertTrue(preview.startswith(b"\x89PNG"))
         finally:
             store.close()
 

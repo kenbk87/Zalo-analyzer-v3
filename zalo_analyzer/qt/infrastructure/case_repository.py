@@ -21,7 +21,7 @@ from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER, default_work_r
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.store.case_store import (
     CaseStore, Query, add_sample_images as _store_add_sample_images,
-    delete_sample_images as _store_delete_sample_images,
+    delete_sample_images as _store_delete_sample_images, make_preview_png,
 )
 from zalo_analyzer.core.timeutil import format_iso
 
@@ -42,6 +42,21 @@ PRIORITIES = ("normal", "high", "urgent")
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@lru_cache(maxsize=64)
+def _cached_first_preview(case_text: str, identity: str,
+                          max_width: int, max_height: int) -> bytes:
+    # Chỉ đọc/giải mã ảnh gốc của hồ sơ đang được chọn; đệm theo SHA-256 ảnh đầu.
+    try:
+        store = CaseStore(Path(case_text))
+        try:
+            data = store.first_sample_image_bytes()
+        finally:
+            store.close()
+        return make_preview_png(data, max_width, max_height) if data else b""
+    except Exception:  # noqa: BLE001 - hồ sơ hỏng chỉ làm trống ảnh xem lớn
+        return b""
 
 
 @lru_cache(maxsize=256)
@@ -542,6 +557,17 @@ class CaseRepository:
             sample_images=images,
             thumbnail=thumbnail,
         )
+
+    def sample_preview(self, case: CaseSummary, max_width: int = 720,
+                       max_height: int = 520) -> bytes:
+        """PNG xem lớn của ảnh mẫu đầu tiên, dùng cho panel chi tiết bên phải."""
+        images = tuple(item for item in (case.sample_images or ())
+                       if isinstance(item, dict))
+        if not images:
+            return b""
+        identity = str(images[0].get("sha256") or images[0].get("id") or "")
+        return _cached_first_preview(
+            str(case.case_path), identity, int(max_width), int(max_height))
 
     def delete_case(self, path: Path) -> dict:
         """Xóa hồ sơ cùng dữ liệu do công cụ tạo ra cho hồ sơ đó.
