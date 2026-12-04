@@ -65,6 +65,11 @@ class CaseSummary:
     created_at: str = ""
     updated_at: str = ""
     state: str = "" # 'active' | 'closed' | 'archived'
+    note: str = ""
+    officer: str = ""
+    case_number: str = ""
+    device: str = ""
+    owner: str = ""
 
     @property
     def is_closed(self) -> bool:
@@ -74,6 +79,22 @@ class CaseSummary:
     @property
     def state_label(self) -> str:
         return case_state_label(self.state)
+
+    @property
+    def display_name(self) -> str:
+        return (self.name or "").strip() or self.case_path.stem
+
+    @property
+    def info_rows(self) -> list[tuple[str, str]]:
+        # Chỉ trả về trường đã điền để panel không hiện dòng trống.
+        rows = [
+            ("Số hồ sơ", self.case_number),
+            ("Chủ thiết bị", self.owner),
+            ("Thiết bị", self.device),
+            ("Giám định viên", self.officer),
+        ]
+        return [(label, value.strip()) for label, value in rows
+                if value and value.strip()]
 
 
 @dataclass(frozen=True)

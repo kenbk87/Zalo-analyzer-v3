@@ -27,6 +27,10 @@ from ..domain.entities import (
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
+# Các trường người dùng sửa được của hồ sơ (lưu trong meta case DB).
+CASE_INFO_FIELDS = ("case_name", "case_number", "owner", "device",
+                    "officer", "note")
+
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -288,6 +292,36 @@ class CaseRepository:
         finally:
             store.close()
 
+    def update_case_info(self, case: Path, values: dict) -> CaseSummary:
+        # Sửa tên/thông tin/ghi chú của hồ sơ: chỉ ghi vào meta, không đụng
+        # tới dữ liệu bằng chứng hay kết quả phân tích; mọi thay đổi vào audit.
+        path = Path(case)
+        if not path.is_file():
+            raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(path))
+        meta = self.meta(path)
+        clean = {key: (value or "").strip()
+                 for key, value in values.items() if key in CASE_INFO_FIELDS}
+        if "case_name" in clean and not clean["case_name"]:
+            raise ValueError("Tên hồ sơ không được để trống.")
+        changed = {key: value for key, value in clean.items()
+                   if (meta.get(key) or "") != value}
+        if not changed:
+            return self._to_summary(path, meta)
+        action = "case_clean" if set(changed) == {"note"} else "case_edit"
+        audit = list(meta.get("audit") or [])
+        audit.append({
+            "time_utc": _utc_iso(),
+            "action": action,
+            "detail": {"fields": sorted(changed)},
+        })
+        values_to_write = dict(changed)
+        values_to_write["updated_at"] = _now_iso()
+        values_to_write["audit"] = audit
+        from zalo_analyzer.core.store.case_store import update_meta
+        update_meta(path, values_to_write)
+        meta.update(values_to_write)
+        return self._to_summary(path, meta)
+
     def close_case(self, case: Path) -> CaseSummary:
         # Đánh dấu hồ sơ đã hoàn tất; dữ liệu vẫn giữ nguyên để tra cứu/xuất.
         return self._set_case_state(case, "closed")
@@ -365,6 +399,11 @@ class CaseRepository:
             created_at=meta.get("created_utc") or meta.get("created_at") or "",
             updated_at=meta.get("updated_at") or _file_time(path),
             state=meta.get("state") or "active",
+            note=meta.get("note") or "",
+            officer=meta.get("officer") or "",
+            case_number=meta.get("case_number") or "",
+            device=meta.get("device") or "",
+            owner=meta.get("owner") or "",
         )
 
     def delete_case(self, path: Path) -> dict:

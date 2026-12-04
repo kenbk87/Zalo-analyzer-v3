@@ -90,6 +90,7 @@ class CaseDetailPanel(Panel):
     open_requested = Signal(str)
     close_requested = Signal(str)
     reopen_requested = Signal(str)
+    edit_requested = Signal(str)
     delete_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -128,11 +129,17 @@ class CaseDetailPanel(Panel):
         self._btn_state.setObjectName("GhostButton")
         self._btn_state.setToolTip("Đánh dấu hồ sơ đã hoàn tất; dữ liệu vẫn giữ nguyên để tra cứu và xuất báo cáo.")
         self._btn_state.clicked.connect(self._on_state_clicked)
+        self._btn_edit = QPushButton("Sửa thông tin…")
+        self._btn_edit.setObjectName("GhostButton")
+        self._btn_edit.setToolTip("Đổi tên hồ sơ, bổ sung thông tin vụ việc và ghi chú.")
+        self._btn_edit.clicked.connect(
+            lambda: self.edit_requested.emit(self._case_path))
         self._btn_delete = QPushButton("Xóa hồ sơ…")
         self._btn_delete.setObjectName("DangerButton")
         self._btn_delete.clicked.connect(
             lambda: self.delete_requested.emit(self._case_path))
         actions.addWidget(self._btn_open)
+        actions.addWidget(self._btn_edit)
         actions.addWidget(self._btn_state)
         actions.addWidget(self._btn_delete)
         self.body_layout.addWidget(self._actions)
@@ -179,6 +186,21 @@ class CaseDetailPanel(Panel):
         ):
             self._content_layout.addWidget(_InfoRow(caption, str(value)))
 
+        details = case.info_rows
+        if details:
+            caption = QLabel("Thông tin vụ việc")
+            caption.setObjectName("CardCaption")
+            self._content_layout.addWidget(caption)
+            for label, value in details:
+                self._content_layout.addWidget(_InfoRow(label, str(value)))
+
+        note = (case.note or "").strip()
+        if note:
+            caption = QLabel("Ghi chú")
+            caption.setObjectName("CardCaption")
+            self._content_layout.addWidget(caption)
+            self._content_layout.addWidget(_InfoRow("", note))
+
         name = Path(case.case_path).name
         self._content_layout.addWidget(_InfoRow(
             "Tệp hồ sơ", name, elide=True, tooltip=str(case.case_path)))
@@ -187,6 +209,7 @@ class CaseDetailPanel(Panel):
         self._closed = case.is_closed
         self._actions.setVisible(True)
         self._btn_open.setEnabled(True)
+        self._btn_edit.setEnabled(True)
         self._btn_state.setEnabled(True)
         self._btn_delete.setEnabled(True)
         if self._closed:

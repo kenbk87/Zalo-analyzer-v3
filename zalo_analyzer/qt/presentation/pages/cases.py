@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMessageBox, QPushButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QVBoxLayout, QWidget)
 
 from ..components.cards import InfoBanner
 from ..components.case_detail import CaseDetailPanel, fmt_int
 from ..components.table import SimpleTable
+from ..dialogs.case_info import CaseInfoDialog
 from ..theme.icons import make_icon
 
 if TYPE_CHECKING:
@@ -28,6 +29,7 @@ class CasesPage(QWidget):
     case_open_requested = Signal(str)
     case_deleted = Signal(str)  # path đã xóa
     case_state_changed = Signal(str, str)  # (path, trạng thái mới)
+    case_updated = Signal(str)  # path có tên/thông tin/ghi chú thay đổi
     notify = Signal(str, str)  # (thông điệp, loại)
 
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
@@ -90,6 +92,7 @@ class CasesPage(QWidget):
         self.detail_panel.open_requested.connect(self.case_open_requested.emit)
         self.detail_panel.close_requested.connect(self._close_case)
         self.detail_panel.reopen_requested.connect(self._reopen_case)
+        self.detail_panel.edit_requested.connect(self._edit_case)
         self.detail_panel.delete_requested.connect(self._delete_case)
         layout.addWidget(self.detail_panel, 1)
 
@@ -153,11 +156,16 @@ class CasesPage(QWidget):
             if self._filter == "closed" and not c.is_closed:
                 continue
             out.append(c)
-        return out
+        return sorted(out, key=self._sort_key)
+
+    @staticmethod
+    def _sort_key(case):
+        # Hồ sơ đã đóng luôn xuống dưới; trong mỗi nhóm giữ thứ tự đã có.
+        return (1 if case.is_closed else 0,)
 
     def _visible_rows(self) -> list[tuple]:
-        return [(c.name, c.platform, fmt_int(c.messages), fmt_int(c.recovered),
-                 c.updated_at, c.state_label)
+        return [(c.display_name, c.platform, fmt_int(c.messages),
+                 fmt_int(c.recovered), c.updated_at, c.state_label)
                 for c in self._visible_cases()]
 
     def _apply_filter(self) -> None:
@@ -245,6 +253,29 @@ class CasesPage(QWidget):
         else:
             self.notify.emit("Đã mở lại hồ sơ: " + name, "success")
         self.case_state_changed.emit(str(current), state)
+
+    def _edit_case(self, path: str) -> None:
+        """Mở hộp thoại sửa tên, thông tin vụ việc và ghi chú của hồ sơ."""
+        current = Path(path)
+        case = next((c for c in self._cases
+                     if str(c.case_path) == str(current)), None)
+        if case is None:
+            return
+        dialog = CaseInfoDialog(case, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        try:
+            updated = self._ctx.case_repo.update_case_info(
+                current, dialog.values())
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit("Không lưu được thông tin hồ sơ: %s" % exc,
+                             "danger")
+            return
+        self._current = current
+        self.refresh()
+        self.notify.emit("Đã cập nhật hồ sơ: " + updated.display_name,
+                         "success")
+        self.case_updated.emit(str(current))
 
     def _delete_case(self, path: str) -> None:
         """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""

@@ -112,6 +112,7 @@ class MainWindow(QMainWindow):
         self.page_cases.case_open_requested.connect(self._open_case)
         self.page_cases.case_deleted.connect(self._on_case_deleted)
         self.page_cases.case_state_changed.connect(self._on_case_state_changed)
+        self.page_cases.case_updated.connect(self._on_case_updated)
         self.page_cases.notify.connect(self.notify)
         self.page_evidence.analyze_requested.connect(self._on_analyze_requested)
         self.page_evidence.case_open_requested.connect(self._open_case)
@@ -242,6 +243,21 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Đã đóng hồ sơ: " + name)
         else:
             self.statusBar().showMessage("Đã mở lại hồ sơ: " + name)
+
+    def _on_case_updated(self, path: str) -> None:
+        # Tên/thông tin/ghi chú hồ sơ đã đổi: làm mới các trang liên quan.
+        self.page_dashboard.refresh()
+        try:
+            self.page_reports.refresh_cases()
+        except Exception as exc:  # noqa: BLE001 - báo cáo không chặn thao tác chính
+            self.notify(f"Không làm mới được báo cáo: {exc}", "warning")
+        try:
+            current = self.page_data.current_case()
+            if current is not None and str(current) == str(Path(path)):
+                self.page_data.refresh_cases()
+        except Exception as exc:  # noqa: BLE001 - dữ liệu không chặn thao tác chính
+            self.notify(f"Không làm mới được dữ liệu: {exc}", "warning")
+        self.statusBar().showMessage("Đã cập nhật hồ sơ: " + Path(path).name)
 
     def _on_case_opened(self, path: str) -> None:
         self.statusBar().showMessage("Đang mở: " + Path(path).name)

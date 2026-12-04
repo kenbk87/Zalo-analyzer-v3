@@ -43,6 +43,18 @@ class CasesPageSelectionTest(unittest.TestCase):
             def list_cases(self):
                 return list(self.rows)
 
+            def update_case_info(self, path, values):
+                from dataclasses import replace
+                payload = dict(values)
+                if "case_name" in payload:
+                    payload["name"] = payload.pop("case_name")
+                for i, row in enumerate(self.rows):
+                    if str(row.case_path) == str(path):
+                        updated = replace(row, **payload)
+                        self.rows[i] = updated
+                        return updated
+                raise FileNotFoundError(str(path))
+
         class Ctx:
             case_repo = Repo(self.cases)
 
@@ -71,6 +83,42 @@ class CasesPageSelectionTest(unittest.TestCase):
         texts = [lbl.text() for lbl in
                  self.page.detail_panel.findChildren(QLabel)]
         self.assertIn("Beta", texts)
+
+    def test_closed_cases_sort_below_active_cases(self) -> None:
+        from dataclasses import replace
+
+        self.page._cases = [
+            replace(self.cases[0], state="closed"),
+            self.cases[1],
+        ]
+        self.page._set_filter("all")
+        self.assertEqual([c.name for c in self.page._visible_cases()],
+                         ["Beta", "Alpha"])
+
+
+    def test_edit_case_saves_and_notifies(self) -> None:
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QDialog
+        from zalo_analyzer.qt.presentation.pages import cases as cases_mod
+
+        values = {
+            "case_name": "Alpha mới", "case_number": "HS-1",
+            "owner": "Chủ A", "device": "iPhone",
+            "officer": "Giám định A", "note": "Ghi chú mới",
+        }
+        updated = QSignalSpy(self.page.case_updated)
+        with patch.object(cases_mod.CaseInfoDialog, "exec",
+                          return_value=QDialog.Accepted), \
+             patch.object(cases_mod.CaseInfoDialog, "values",
+                          return_value=values):
+            self.page._edit_case(str(self.cases[0].case_path))
+
+        self.assertEqual(updated.count(), 1)
+        self.assertEqual(updated.at(0)[0], str(self.cases[0].case_path))
+        self.assertEqual(self.page._cases[0].name, "Alpha mới")
+        self.assertEqual(self.page.detail_panel.case_path,
+                         str(self.cases[0].case_path))
 
     def test_single_click_only_previews_and_double_click_opens(self) -> None:
         table = self.page.table.table

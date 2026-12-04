@@ -1,0 +1,106 @@
+"""CaseInfoDialog: sửa tên, thông tin vụ việc và ghi chú của một hồ sơ."""
+from __future__ import annotations
+
+from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPlainTextEdit, QPushButton,
+                               QVBoxLayout, QWidget)
+
+from ...domain.entities import CaseSummary
+
+
+class CaseInfoDialog(QDialog):
+    """Chỉ sửa phần mô tả của hồ sơ (meta); không đụng dữ liệu hay bằng chứng."""
+
+    def __init__(self, case: CaseSummary, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Thông tin hồ sơ")
+        self.setMinimumWidth(520)
+        self.setObjectName("PageRoot")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        title = QLabel("Thông tin hồ sơ")
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+        hint = QLabel(            "Chỉ cập nhật phần mô tả của hồ sơ. Dữ liệu đã phân tích, "
+            "ảnh bằng chứng gốc và kết quả xuất không bị thay đổi.")
+        hint.setObjectName("PageSubtitle")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        self.edit_name = QLineEdit(case.display_name)
+        self.edit_name.setPlaceholderText("Tên hồ sơ, ví dụ: Nu Côi")
+        form.addRow("Tên hồ sơ *", self.edit_name)
+
+        self.edit_number = QLineEdit(case.case_number)
+        self.edit_number.setPlaceholderText("Số/quyết định hoặc mã vụ việc")
+        form.addRow("Số hồ sơ", self.edit_number)
+
+        self.edit_owner = QLineEdit(case.owner)
+        self.edit_owner.setPlaceholderText("Họ tên chủ thiết bị")
+        form.addRow("Chủ thiết bị", self.edit_owner)
+
+        self.edit_device = QLineEdit(case.device)
+        self.edit_device.setPlaceholderText("Hãng, model, số IMEI/serial")
+        form.addRow("Thiết bị", self.edit_device)
+
+        self.edit_officer = QLineEdit(case.officer)
+        self.edit_officer.setPlaceholderText("Họ tên giám định viên phụ trách")
+        form.addRow("Giám định viên", self.edit_officer)
+
+        self.edit_note = QPlainTextEdit(case.note)
+        self.edit_note.setPlaceholderText(
+            "Ghi chú về vụ việc: diễn biến, yêu cầu giám định, điểm cần lưu ý…")
+        self.edit_note.setMinimumHeight(120)
+        self.edit_note.setTabChangesFocus(True)
+        form.addRow("Ghi chú", self.edit_note)
+        layout.addLayout(form)
+
+        self.error = QLabel("")
+        self.error.setObjectName("StatusDanger")
+        self.error.setWordWrap(True)
+        self.error.setVisible(False)
+        layout.addWidget(self.error)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.btn_cancel = QPushButton("Hủy")
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_ok = QPushButton("Lưu")
+        self.btn_ok.setObjectName("PrimaryButton")
+        self.btn_ok.clicked.connect(self._accept)
+        buttons.addWidget(self.btn_cancel)
+        buttons.addWidget(self.btn_ok)
+        layout.addLayout(buttons)
+
+        self.edit_name.setFocus()
+        self.edit_name.selectAll()
+
+    # ------------------------------------------------------------------ API
+    def values(self) -> dict:
+        """Giá trị theo khoá meta của case DB (chưa cắt khoảng trắng)."""
+        return {
+            "case_name": self.edit_name.text(),
+            "case_number": self.edit_number.text(),
+            "owner": self.edit_owner.text(),
+            "device": self.edit_device.text(),
+            "officer": self.edit_officer.text(),
+            "note": self.edit_note.toPlainText(),
+        }
+
+    # ------------------------------------------------------------- internal
+    def _show_error(self, message: str) -> None:
+        self.error.setText(message)
+        self.error.setVisible(True)
+
+    def _accept(self) -> None:
+        if not self.edit_name.text().strip():
+            self._show_error("Tên hồ sơ không được để trống.")
+            self.edit_name.setFocus()
+            return
+        self.error.setVisible(False)
+        self.accept()

@@ -69,6 +69,35 @@ class CaseDeletionTests(unittest.TestCase):
         self.assertIn("case_reopen", actions)
         self.assertTrue(self.case_path.is_file())
 
+    def test_update_case_info_changes_metadata_only(self) -> None:
+        extracted = Path(self.repo.meta(self.case_path)["extracted_dir"])
+        before = self.repo.meta(self.case_path)
+        updated = self.repo.update_case_info(self.case_path, {
+            "case_name": " Hồ sơ đã đổi tên ",
+            "case_number": "HS-2026-001",
+            "owner": "Nguyễn Văn A",
+            "device": "iPhone 14",
+            "officer": "Trần Thị B",
+            "note": "Bổ sung ghi chú kiểm tra.",
+        })
+        self.assertEqual(updated.name, "Hồ sơ đã đổi tên")
+        self.assertEqual(updated.case_number, "HS-2026-001")
+        self.assertEqual(updated.owner, "Nguyễn Văn A")
+        self.assertEqual(updated.officer, "Trần Thị B")
+        self.assertEqual(updated.note, "Bổ sung ghi chú kiểm tra.")
+        self.assertEqual(updated.state, before.get("state") or "active")
+        self.assertEqual(updated.messages, before.get("message_count") or 0)
+        self.assertTrue(self.case_path.is_file())
+        self.assertTrue((extracted / EXTRACT_MARKER).is_file())
+        actions = [item.get("action")
+                   for item in self.repo.meta(self.case_path).get("audit") or []]
+        self.assertIn("case_edit", actions)
+
+    def test_update_case_info_rejects_blank_name(self) -> None:
+        with self.assertRaises(ValueError):
+            self.repo.update_case_info(self.case_path, {"case_name": "   "})
+
+
     def test_delete_case_removes_db_sidecars_and_extracted_workdir(self) -> None:
         extracted = Path(self.repo.meta(self.case_path)["extracted_dir"])
         self.assertTrue((extracted / EXTRACT_MARKER).is_file())

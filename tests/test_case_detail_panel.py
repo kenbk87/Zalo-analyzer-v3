@@ -93,6 +93,11 @@ class CaseDetailPanelTest(unittest.TestCase):
             QTest.mouseClick(panel._btn_state, Qt.LeftButton)
             self.assertEqual(reopened.count(), 1)
             self.assertEqual(reopened.at(0)[0], str(case.case_path))
+
+            edited = QSignalSpy(panel.edit_requested)
+            QTest.mouseClick(panel._btn_edit, Qt.LeftButton)
+            self.assertEqual(edited.count(), 1)
+            self.assertEqual(edited.at(0)[0], str(case.case_path))
         finally:
             panel.close()
             panel.deleteLater()
