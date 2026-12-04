@@ -5,11 +5,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QUrl, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
-                               QLineEdit, QPlainTextEdit, QProgressBar,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
+                               QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+                               QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
 from ..components.cards import InfoBanner, Panel
 from ..components.table import SimpleTable
@@ -103,11 +103,16 @@ class ReportsPage(QWidget):
         self.btn_run.setIcon(make_icon("reports"))
         self.btn_run.setToolTip("Tạo báo cáo .docx — cần đăng nhập")
         self.btn_run.clicked.connect(self._run)
+        self.btn_pdf = QPushButton("Xuất PDF tóm tắt…")
+        self.btn_pdf.setObjectName("GhostButton")
+        self.btn_pdf.setToolTip("Tạo PDF tóm tắt metadata, trạng thái và kết quả kiểm tra toàn vẹn.")
+        self.btn_pdf.clicked.connect(self._run_pdf)
         self.btn_open = QPushButton("Mở thư mục")
         self.btn_open.setEnabled(False)
         self.btn_open.clicked.connect(self._open_last)
         bar.addWidget(self.progress, 1)
         bar.addWidget(self.btn_run)
+        bar.addWidget(self.btn_pdf)
         bar.addWidget(self.btn_open)
         run.body_layout.addLayout(bar)
         self.log = QPlainTextEdit()
@@ -174,6 +179,43 @@ class ReportsPage(QWidget):
         self.btn_run.setToolTip(
             "Tạo báo cáo .docx" if signed_in
             else "Tạo báo cáo .docx — cần đăng nhập")
+        self.btn_pdf.setEnabled(bool(signed_in))
+        self.btn_pdf.setToolTip(
+            "Tạo PDF tóm tắt metadata và kiểm tra toàn vẹn" if signed_in
+            else "Tạo PDF tóm tắt — cần đăng nhập")
+
+    def _run_pdf(self) -> None:
+        """Xuất PDF tóm tắt ngay (không cần mẫu .docx)."""
+        if self.require_auth is not None and not self.require_auth():
+            return
+        data = self.case_box.currentData()
+        if not data:
+            self.notify.emit("Chưa có hồ sơ để xuất PDF.", "warning")
+            return
+        default = (self._ctx.paths.data_dir / "reports" /
+                   (Path(data).stem + "_tom_tat.pdf"))
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Xuất PDF tóm tắt", str(default), "PDF (*.pdf)")
+        if not path:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            from ...application.generate_report_pdf import GenerateReportPdfUseCase
+            target = GenerateReportPdfUseCase(
+                self._ctx.case_repo, self._template_path()).execute(
+                    data, path, tz_hours=self._ctx.tz_hours,
+                    user=self._ctx.auth.email)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit("Không xuất được PDF: %s" % exc, "danger")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._last_dir = target.parent
+        self.btn_open.setEnabled(True)
+        self.banner.setText("Đã xuất PDF tóm tắt: " + str(target))
+        self.banner.setVisible(True)
+        self.notify.emit("Đã xuất PDF: " + target.name, "success")
+        self._reload_recent()
 
     def _run(self) -> None:
         if self.require_auth is not None and not self.require_auth():

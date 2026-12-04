@@ -5,6 +5,8 @@ from pathlib import Path
 
 from tests.test_backups import android_chat_db, build_android_backup
 from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER
+from zalo_analyzer.core.evidence.integrity import AuditLog
+from zalo_analyzer.core.evidence.manifest import manifest_path
 from zalo_analyzer.core.jobs import analyze_job
 from zalo_analyzer.core.reporter import NULL_REPORTER
 from zalo_analyzer.core.store.case_store import update_meta
@@ -68,6 +70,56 @@ class CaseDeletionTests(unittest.TestCase):
                    for item in self.repo.meta(self.case_path).get("audit") or []]
         self.assertIn("case_reopen", actions)
         self.assertTrue(self.case_path.is_file())
+
+    def test_close_records_reason_actor_history_and_manifest(self) -> None:
+        summary = self.repo.close_case(
+            self.case_path, reason="Đã hoàn tất giám định",
+            actor="giamdinh@example.com", lock_edit=True)
+        self.assertTrue(summary.is_closed)
+        self.assertTrue(summary.edit_locked)
+        self.assertEqual(summary.close_reason, "Đã hoàn tất giám định")
+        self.assertEqual(summary.closed_by, "giamdinh@example.com")
+        meta = self.repo.meta(self.case_path)
+        self.assertEqual(len(meta["state_history"]), 1)
+        transition = meta["state_history"][0]
+        self.assertEqual((transition["from"], transition["to"]), ("active", "closed"))
+        self.assertEqual(transition["actor"], "giamdinh@example.com")
+        self.assertTrue(manifest_path(self.case_path).is_file())
+        report = self.repo.verify_integrity(self.case_path)
+        self.assertTrue(report["ok"], report["message"])
+        self.assertTrue(report["audit_ok"], report["audit_message"])
+        self.assertTrue(AuditLog.verify(meta["audit"])[0])
+
+    def test_locked_case_rejects_edit_until_reopen_then_saves_tags(self) -> None:
+        self.repo.close_case(self.case_path, reason="Tạm kết thúc",
+                             actor="a@example.com", lock_edit=True)
+        with self.assertRaises(PermissionError):
+            self.repo.update_case_info(self.case_path, {"note": "Bị chặn"},
+                                       actor="a@example.com")
+        self.repo.reopen_case(self.case_path, reason="Cần bổ sung",
+                              actor="a@example.com")
+        summary = self.repo.update_case_info(
+            self.case_path,
+            {"case_name": "Hồ sơ bổ sung", "tags": ["khẩn", " đối chiếu "],
+             "priority": "high"},
+            actor="a@example.com")
+        self.assertEqual(summary.name, "Hồ sơ bổ sung")
+        self.assertEqual(summary.tags, ("khẩn", "đối chiếu"))
+        self.assertEqual(summary.priority, "high")
+        meta = self.repo.meta(self.case_path)
+        self.assertEqual(len(meta["state_history"]), 2)
+        edit = next(item for item in meta["audit"]
+                    if item.get("action") == "case_edit")
+        self.assertEqual(edit["detail"]["after"]["priority"], "high")
+        self.assertIn("tags", edit["detail"]["before"])
+        self.assertTrue(AuditLog.verify(meta["audit"])[0])
+
+    def test_manifest_detects_changed_source(self) -> None:
+        self.assertTrue(self.repo.verify_integrity(self.case_path)["ok"])
+        self.source.write_bytes(self.source.read_bytes() + b"tampered")
+        report = self.repo.verify_integrity(self.case_path)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["status"], "changed")
 
     def test_update_case_info_changes_metadata_only(self) -> None:
         extracted = Path(self.repo.meta(self.case_path)["extracted_dir"])

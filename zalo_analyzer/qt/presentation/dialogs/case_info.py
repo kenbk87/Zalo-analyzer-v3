@@ -1,8 +1,8 @@
 """CaseInfoDialog: sửa tên, thông tin vụ việc và ghi chú của một hồ sơ."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLabel,
-                               QLineEdit, QPlainTextEdit, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QVBoxLayout, QWidget)
 
 from ...domain.entities import CaseSummary
@@ -52,6 +52,18 @@ class CaseInfoDialog(QDialog):
         self.edit_officer.setPlaceholderText("Họ tên giám định viên phụ trách")
         form.addRow("Giám định viên", self.edit_officer)
 
+        self.edit_tags = QLineEdit(", ".join(case.tags))
+        self.edit_tags.setPlaceholderText("Ví dụ: ưu tiên, khẩn cấp, cần đối chiếu")
+        form.addRow("Nhãn", self.edit_tags)
+
+        self.priority_box = QComboBox()
+        for label, value in (("Bình thường", "normal"), ("Cao", "high"),
+                             ("Khẩn", "urgent")):
+            self.priority_box.addItem(label, value)
+        index = self.priority_box.findData(case.priority or "normal")
+        self.priority_box.setCurrentIndex(index if index >= 0 else 0)
+        form.addRow("Ưu tiên", self.priority_box)
+
         self.edit_note = QPlainTextEdit(case.note)
         self.edit_note.setPlaceholderText(
             "Ghi chú về vụ việc: diễn biến, yêu cầu giám định, điểm cần lưu ý…")
@@ -89,6 +101,9 @@ class CaseInfoDialog(QDialog):
             "owner": self.edit_owner.text(),
             "device": self.edit_device.text(),
             "officer": self.edit_officer.text(),
+            "tags": [tag.strip() for tag in self.edit_tags.text().split(",")
+                     if tag.strip()],
+            "priority": self.priority_box.currentData() or "normal",
             "note": self.edit_note.toPlainText(),
         }
 

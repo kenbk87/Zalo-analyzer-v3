@@ -17,6 +17,7 @@ from pathlib import Path
 
 from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS
 from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER, default_work_root
+from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.store.case_store import CaseStore, Query
 
 from ..domain.entities import (
@@ -29,7 +30,8 @@ def _now_iso() -> str:
 
 # Các trường người dùng sửa được của hồ sơ (lưu trong meta case DB).
 CASE_INFO_FIELDS = ("case_name", "case_number", "owner", "device",
-                    "officer", "note")
+                    "officer", "note", "tags", "priority")
+PRIORITIES = ("normal", "high", "urgent")
 
 
 def _utc_iso() -> str:
@@ -292,47 +294,73 @@ class CaseRepository:
         finally:
             store.close()
 
-    def update_case_info(self, case: Path, values: dict) -> CaseSummary:
+    def update_case_info(self, case: Path, values: dict,
+                         actor: str = "") -> CaseSummary:
         # Sửa tên/thông tin/ghi chú của hồ sơ: chỉ ghi vào meta, không đụng
         # tới dữ liệu bằng chứng hay kết quả phân tích; mọi thay đổi vào audit.
         path = Path(case)
         if not path.is_file():
             raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(path))
         meta = self.meta(path)
-        clean = {key: (value or "").strip()
-                 for key, value in values.items() if key in CASE_INFO_FIELDS}
+        if meta.get("edit_locked") and (meta.get("state") or "active") in ("closed", "archived"):
+            raise PermissionError(
+                "Hồ sơ đã đóng và được khóa sửa. Mở lại hồ sơ trước khi sửa thông tin.")
+        clean: dict = {}
+        for key, value in values.items():
+            if key not in CASE_INFO_FIELDS:
+                continue
+            if key == "tags":
+                if isinstance(value, str):
+                    value = value.split(",")
+                clean[key] = [str(tag or "").strip() for tag in value
+                              if str(tag or "").strip()]
+            elif key == "priority":
+                priority = str(value or "normal").strip().lower()
+                clean[key] = priority if priority in PRIORITIES else "normal"
+            else:
+                clean[key] = str(value or "").strip()
         if "case_name" in clean and not clean["case_name"]:
             raise ValueError("Tên hồ sơ không được để trống.")
         changed = {key: value for key, value in clean.items()
-                   if (meta.get(key) or "") != value}
+                   if (meta.get(key) if meta.get(key) is not None else
+                       ([] if key == "tags" else "normal" if key == "priority" else "")
+                       ) != value}
         if not changed:
             return self._to_summary(path, meta)
         action = "case_clean" if set(changed) == {"note"} else "case_edit"
-        audit = list(meta.get("audit") or [])
-        audit.append({
-            "time_utc": _utc_iso(),
-            "action": action,
-            "detail": {"fields": sorted(changed)},
-        })
+        detail = {
+            "fields": sorted(changed),
+            "before": {key: meta.get(key) or "" for key in changed},
+            "after": {key: changed[key] for key in changed},
+        }
+        if actor:
+            detail["actor"] = actor
+        audit = AuditLog.from_entries(meta.get("audit") or [])
+        audit.add(action, detail)
         values_to_write = dict(changed)
         values_to_write["updated_at"] = _now_iso()
-        values_to_write["audit"] = audit
+        values_to_write["audit"] = audit.entries
         from zalo_analyzer.core.store.case_store import update_meta
         update_meta(path, values_to_write)
         meta.update(values_to_write)
         return self._to_summary(path, meta)
 
-    def close_case(self, case: Path) -> CaseSummary:
+    def close_case(self, case: Path, reason: str = "", actor: str = "",
+                   lock_edit: bool = False) -> CaseSummary:
         # Đánh dấu hồ sơ đã hoàn tất; dữ liệu vẫn giữ nguyên để tra cứu/xuất.
-        return self._set_case_state(case, "closed")
+        return self._set_case_state(case, "closed", reason=reason, actor=actor,
+                                    lock_edit=lock_edit)
 
-    def reopen_case(self, case: Path) -> CaseSummary:
+    def reopen_case(self, case: Path, reason: str = "",
+                    actor: str = "") -> CaseSummary:
         # Đưa hồ sơ đã đóng trở lại nhóm đang mở (không phân tích lại).
-        return self._set_case_state(case, "active")
+        return self._set_case_state(case, "active", reason=reason, actor=actor)
 
-    def _set_case_state(self, case: Path, state: str) -> CaseSummary:
+    def _set_case_state(self, case: Path, state: str, reason: str = "",
+                        actor: str = "", lock_edit: bool = False) -> CaseSummary:
         if state not in ("active", "closed"):
             raise ValueError("Trạng thái hồ sơ không hợp lệ: " + str(state))
+        reason = (reason or "").strip()
         path = Path(case)
         if not path.is_file():
             raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(path))
@@ -341,17 +369,36 @@ class CaseRepository:
         if old == state:
             return self._to_summary(path, meta)
         action = "case_close" if state == "closed" else "case_reopen"
-        audit = list(meta.get("audit") or [])
-        audit.append({
-            "time_utc": _utc_iso(),
-            "action": action,
-            "detail": {"from": old, "to": state},
+        now = _utc_iso()
+        history = list(meta.get("state_history") or [])
+        history.append({
+            "time_utc": now, "from": old, "to": state, "action": action,
+            "reason": reason, "actor": actor,
         })
-        values = {"state": state, "updated_at": _now_iso(), "audit": audit}
+        audit = AuditLog.from_entries(meta.get("audit") or [])
+        audit.add(action, {"from": old, "to": state, "reason": reason,
+                           "actor": actor, "lock_edit": bool(lock_edit)})
+        values = {"state": state, "updated_at": _now_iso(),
+                  "audit": audit.entries, "state_history": history}
+        if state == "closed":
+            values.update({"closed_at": now, "closed_by": actor,
+                           "close_reason": reason, "edit_locked": bool(lock_edit)})
+        else:
+            values.update({"closed_at": "", "closed_by": "",
+                           "close_reason": "", "edit_locked": False})
         from zalo_analyzer.core.store.case_store import update_meta
         update_meta(path, values)
         meta.update(values)
         return self._to_summary(path, meta)
+
+    def audit_entries(self, case: Path) -> list[dict]:
+        """Nhật ký thao tác đầy đủ (cũ nhất trước) để hiển thị/kiểm tra."""
+        return list(self.meta(Path(case)).get("audit") or [])
+
+    def verify_integrity(self, case: Path) -> dict:
+        """Đối chiếu manifest, SHA-256 ảnh gốc và chuỗi hash audit."""
+        from zalo_analyzer.core.evidence.manifest import verify_case_manifest
+        return verify_case_manifest(Path(case))
 
     def append_audit(self, case: Path, entries: list[dict]) -> None:
         """Ghi tiếp các mục audit của lần xuất vào meta case DB."""
@@ -404,6 +451,13 @@ class CaseRepository:
             case_number=meta.get("case_number") or "",
             device=meta.get("device") or "",
             owner=meta.get("owner") or "",
+            closed_at=meta.get("closed_at") or "",
+            closed_by=meta.get("closed_by") or "",
+            close_reason=meta.get("close_reason") or "",
+            edit_locked=bool(meta.get("edit_locked")),
+            state_history=tuple(meta.get("state_history") or ()),
+            tags=tuple(meta.get("tags") or ()),
+            priority=str(meta.get("priority") or "normal"),
         )
 
     def delete_case(self, path: Path) -> dict:

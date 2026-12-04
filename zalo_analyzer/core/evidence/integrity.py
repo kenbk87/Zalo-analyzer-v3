@@ -33,6 +33,14 @@ def environment_info() -> dict:
     }
 
 
+def _entry_hash(entry: dict) -> str:
+    """Băm phần cốt lõi của một mục audit, gồm cả hash mục trước."""
+    payload = {key: entry.get(key) for key in
+               ("time_utc", "action", "detail", "prev")}
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 class AuditLog:
     def __init__(self) -> None:
         self.entries: list[dict] = []
@@ -45,12 +53,42 @@ class AuditLog:
         obj.entries = list(entries)
         return obj
 
+    @staticmethod
+    def verify(entries: list[dict]) -> tuple[bool, str]:
+        """Kiểm tra chuỗi hash của audit; bỏ qua mục cũ chưa có hash."""
+        last = ""
+        checked = 0
+        for index, entry in enumerate(entries, start=1):
+            digest = str(entry.get("hash") or "")
+            if not digest:
+                if last:
+                    return False, (f"Mục audit #{index} thiếu hash sau khi chuỗi "
+                                   "đã bắt đầu.")
+                continue
+            if str(entry.get("prev") or "") != last:
+                return False, f"Chuỗi audit đứt tại mục #{index}."
+            if _entry_hash(entry) != digest:
+                return False, f"Mục audit #{index} đã bị sửa."
+            last = digest
+            checked += 1
+        if not checked:
+            return True, "Audit chưa có chuỗi hash (dữ liệu cũ)."
+        return True, f"Chuỗi audit hợp lệ ({checked:,} mục có hash)."
+
     def add(self, action: str, detail: object = "") -> None:
-        self.entries.append({
+        prev = ""
+        for existing in reversed(self.entries):
+            if existing.get("hash"):
+                prev = str(existing["hash"])
+                break
+        entry = {
             "time_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "action": action,
             "detail": detail,
-        })
+            "prev": prev,
+        }
+        entry["hash"] = _entry_hash(entry)
+        self.entries.append(entry)
 
     def to_json(self) -> str:
         return json.dumps(self.entries, ensure_ascii=False, indent=2, default=str)

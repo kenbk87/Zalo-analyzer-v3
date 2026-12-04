@@ -70,6 +70,13 @@ class CaseSummary:
     case_number: str = ""
     device: str = ""
     owner: str = ""
+    closed_at: str = ""
+    closed_by: str = ""
+    close_reason: str = ""
+    edit_locked: bool = False
+    state_history: tuple[dict, ...] = ()
+    tags: tuple[str, ...] = ()
+    priority: str = "normal"
 
     @property
     def is_closed(self) -> bool:
@@ -79,6 +86,10 @@ class CaseSummary:
     @property
     def state_label(self) -> str:
         return case_state_label(self.state)
+
+    @property
+    def priority_label(self) -> str:
+        return {"high": "Cao", "urgent": "Khẩn"}.get(self.priority or "", "Bình thường")
 
     @property
     def display_name(self) -> str:
@@ -92,6 +103,11 @@ class CaseSummary:
             ("Chủ thiết bị", self.owner),
             ("Thiết bị", self.device),
             ("Giám định viên", self.officer),
+            ("Người đóng", self.closed_by),
+            ("Đóng lúc", self.closed_at),
+            ("Lý do đóng", self.close_reason),
+            ("Nhãn", ", ".join(self.tags)),
+            ("Ưu tiên", self.priority_label if self.priority != "normal" else ""),
         ]
         return [(label, value.strip()) for label, value in rows
                 if value and value.strip()]

@@ -5,16 +5,20 @@ trong CaseDetailPanel để dễ bảo trì và mở rộng độc lập.
 """
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QMessageBox,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
+                               QLabel, QMessageBox, QPushButton, QVBoxLayout,
+                               QWidget)
 
 from ..components.cards import InfoBanner
 from ..components.case_detail import CaseDetailPanel, fmt_int
 from ..components.table import SimpleTable
+from ..dialogs.case_close import CloseCaseDialog
+from ..dialogs.case_history import CaseHistoryDialog
 from ..dialogs.case_info import CaseInfoDialog
 from ..theme.icons import make_icon
 
@@ -69,8 +73,13 @@ class CasesPage(QWidget):
             b.setObjectName("SidebarItem")
             filter_bar.addWidget(b)
         filter_bar.addStretch(1)
+        self.btn_export_list = QPushButton("Xuất danh sách…")
+        self.btn_export_list.setToolTip(
+            "Xuất các hồ sơ đang hiển thị (theo bộ lọc và từ khóa) ra CSV.")
+        self.btn_export_list.clicked.connect(self._export_list)
         self.btn_refresh = QPushButton("Làm mới")
         self.btn_refresh.setIcon(make_icon("refresh"))
+        filter_bar.addWidget(self.btn_export_list)
         filter_bar.addWidget(self.btn_refresh)
         left.addLayout(filter_bar)
 
@@ -93,6 +102,7 @@ class CasesPage(QWidget):
         self.detail_panel.close_requested.connect(self._close_case)
         self.detail_panel.reopen_requested.connect(self._reopen_case)
         self.detail_panel.edit_requested.connect(self._edit_case)
+        self.detail_panel.history_requested.connect(self._show_history)
         self.detail_panel.delete_requested.connect(self._delete_case)
         layout.addWidget(self.detail_panel, 1)
 
@@ -102,7 +112,11 @@ class CasesPage(QWidget):
         self.btn_closed.clicked.connect(lambda: self._set_filter("closed"))
         self.btn_refresh.clicked.connect(self.refresh)
 
-        self._filter = "all"
+        settings = getattr(self._ctx, "settings", None)
+        saved = (settings.get("case_filter", "all") if settings is not None
+                 else "all")
+        self._filter = saved if saved in ("all", "active", "closed") else "all"
+        self._sync_filter_buttons()
         self.refresh()
 
     # -------------------------------------------------------- public
@@ -143,10 +157,16 @@ class CasesPage(QWidget):
     # -------------------------------------------------------- internal
     def _set_filter(self, name: str) -> None:
         self._filter = name
-        for b, n in ((self.btn_all, "all"), (self.btn_active, "active"),
-                     (self.btn_closed, "closed")):
-            b.setChecked(n == name)
+        self._sync_filter_buttons()
+        settings = getattr(self._ctx, "settings", None)
+        if settings is not None:
+            settings.set("case_filter", name)
         self._apply_filter()
+
+    def _sync_filter_buttons(self) -> None:
+        for button, name in ((self.btn_all, "all"), (self.btn_active, "active"),
+                             (self.btn_closed, "closed")):
+            button.setChecked(name == self._filter)
 
     def _visible_cases(self) -> list:
         out = []
@@ -201,41 +221,44 @@ class CasesPage(QWidget):
             self._on_row_selected(row)
             self.case_open_requested.emit(str(visible[row].case_path))
 
+    def _actor(self) -> str:
+        """Email người đang đăng nhập, dùng cho nhật ký; rỗng nếu chưa đăng nhập."""
+        auth = getattr(self._ctx, "auth", None)
+        if auth is None or not getattr(auth, "signed_in", False):
+            return ""
+        return str(getattr(auth, "email", "") or "")
+
     def _close_case(self, path: str) -> None:
-        """Xác nhận rồi đánh dấu hồ sơ đã hoàn tất; dữ liệu giữ nguyên."""
+        """Hỏi lý do rồi đánh dấu hồ sơ đã hoàn tất; dữ liệu giữ nguyên."""
         current = Path(path)
         case = next((c for c in self._cases
                      if str(c.case_path) == str(current)), None)
-        name = case.name if case is not None else current.stem
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Information)
-        box.setWindowTitle("Đóng hồ sơ")
-        box.setText(f"Đóng hồ sơ \"{name}\"?")
-        box.setInformativeText(
-            "Hồ sơ sẽ chuyển sang trạng thái Đã đóng. Toàn bộ dữ liệu, "
-            "tệp bằng chứng gốc và báo cáo vẫn được giữ nguyên; "
-            "bạn có thể mở lại bất cứ lúc nào.")
-        btn_close = box.addButton("Đóng hồ sơ", QMessageBox.AcceptRole)
-        btn_cancel = box.addButton("Hủy", QMessageBox.RejectRole)
-        box.setDefaultButton(btn_cancel)
-        box.exec()
-        if box.clickedButton() is not btn_close:
+        name = case.display_name if case is not None else current.stem
+        dialog = CloseCaseDialog(name, self)
+        if dialog.exec() != QDialog.Accepted:
             return
-        self._set_state(path, "closed")
+        values = dialog.values()
+        self._set_state(path, "closed", reason=values["reason"],
+                        lock_edit=values["lock_edit"])
 
     def _reopen_case(self, path: str) -> None:
         self._set_state(path, "active")
 
-    def _set_state(self, path: str, state: str) -> None:
+    def _set_state(self, path: str, state: str, reason: str = "",
+                   lock_edit: bool = False) -> None:
         current = Path(path)
         case = next((c for c in self._cases
                      if str(c.case_path) == str(current)), None)
-        name = case.name if case is not None else current.stem
+        name = case.display_name if case is not None else current.stem
         try:
             if state == "closed":
-                self._ctx.case_repo.close_case(current)
+                self._ctx.case_repo.close_case(
+                    current, reason=reason, actor=self._actor(),
+                    lock_edit=lock_edit)
             else:
-                self._ctx.case_repo.reopen_case(current)
+                self._ctx.case_repo.reopen_case(
+                    current, reason="Mở lại để tiếp tục xử lý",
+                    actor=self._actor())
         except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
             self.notify.emit("Không đổi được trạng thái hồ sơ: %s" % exc,
                              "danger")
@@ -261,12 +284,17 @@ class CasesPage(QWidget):
                      if str(c.case_path) == str(current)), None)
         if case is None:
             return
+        if case.edit_locked:
+            self.notify.emit(
+                "Hồ sơ đã đóng và được khoá sửa. Mở lại hồ sơ trước khi sửa thông tin.",
+                "danger")
+            return
         dialog = CaseInfoDialog(case, self)
         if dialog.exec() != QDialog.Accepted:
             return
         try:
             updated = self._ctx.case_repo.update_case_info(
-                current, dialog.values())
+                current, dialog.values(), actor=self._actor())
         except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
             self.notify.emit("Không lưu được thông tin hồ sơ: %s" % exc,
                              "danger")
@@ -276,6 +304,59 @@ class CasesPage(QWidget):
         self.notify.emit("Đã cập nhật hồ sơ: " + updated.display_name,
                          "success")
         self.case_updated.emit(str(current))
+
+    def _export_list(self) -> None:
+        """Xuất danh sách hồ sơ đang hiển thị ra CSV để lập bảng kê/báo cáo."""
+        visible = self._visible_cases()
+        if not visible:
+            self.notify.emit("Không có hồ sơ nào đang hiển thị để xuất.",
+                             "warning")
+            return
+        default = self._ctx.paths.data_dir / "danh_sach_ho_so.csv"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Xuất danh sách hồ sơ", str(default),
+            "CSV (*.csv);;Tất cả tệp (*)")
+        if not path:
+            return
+        if not path.lower().endswith(".csv"):
+            path += ".csv"
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(["Tên", "Nền tảng", "Tin nhắn", "Phục hồi",
+                                 "Hội thoại", "Liên hệ", "Cuộc gọi",
+                                 "Trạng thái", "Ưu tiên", "Nhãn",
+                                 "Cập nhật", "Đường dẫn"])
+                for case in visible:
+                    writer.writerow([
+                        case.display_name, case.platform, case.messages,
+                        case.recovered, case.conversations, case.contacts,
+                        case.calls, case.state_label, case.priority_label,
+                        ", ".join(case.tags), case.updated_at,
+                        str(case.case_path)])
+        except OSError as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit("Không xuất được danh sách: %s" % exc, "danger")
+            return
+        self.notify.emit("Đã xuất danh sách hồ sơ: " + Path(path).name,
+                         "success")
+
+    def _show_history(self, path: str) -> None:
+        """Mở lịch sử audit; kiểm tra manifest/chuỗi hash trước khi hiển thị."""
+        current = Path(path)
+        case = next((c for c in self._cases
+                     if str(c.case_path) == str(current)), None)
+        name = case.display_name if case is not None else current.stem
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            entries = self._ctx.case_repo.audit_entries(current)
+            integrity = self._ctx.case_repo.verify_integrity(current)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit("Không đọc được lịch sử hồ sơ: %s" % exc,
+                             "danger")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        CaseHistoryDialog(name, entries, integrity, self).exec()
 
     def _delete_case(self, path: str) -> None:
         """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""

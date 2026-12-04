@@ -43,7 +43,7 @@ class CasesPageSelectionTest(unittest.TestCase):
             def list_cases(self):
                 return list(self.rows)
 
-            def update_case_info(self, path, values):
+            def update_case_info(self, path, values, actor=""):
                 from dataclasses import replace
                 payload = dict(values)
                 if "case_name" in payload:

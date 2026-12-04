@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION, BINNET_DETAIL_LABEL, COLUMN_LABELS, OPTIONAL_COLUMNS
+from zalo_analyzer.core.evidence.manifest import CASE_SCHEMA_VERSION
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
 from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
@@ -269,7 +270,8 @@ class CaseWriter:
         reporter.emit(95)
 
         meta = {
-            "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
+            "schema": 1, "store_schema": CASE_SCHEMA_VERSION,
+            "tool": f"{APP_NAME} {APP_VERSION}",
             "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "platform": result.platform, "source_dir": str(result.source_dir),
             "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],

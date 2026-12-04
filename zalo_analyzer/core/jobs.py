@@ -77,7 +77,7 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
             extracted = str(folder)
         rp.log("Đang sắp xếp tin nhắn theo thời gian và tạo chỉ mục tra cứu...")
         with rp.stage("Sắp xếp tin nhắn và tạo chỉ mục tra cứu", 72, 100):
-            writer.finish(result)
+            meta = writer.finish(result, {"evidence_source": str(source)})
     finally:
         if hasher:
             hasher.join()
@@ -90,7 +90,22 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
         rp.log(f"SHA-256 file ảnh: {sha}")
     audit.add("case_db", str(case))
     rp.status("Lưu thông tin vụ việc")
-    update_meta(case, {"sha256": sha, "audit": audit.entries, "extracted_dir": extracted})
+    values = {"sha256": sha, "audit": audit.entries, "extracted_dir": extracted,
+              "evidence_source": str(source)}
+    update_meta(case, values)
+    meta = dict(meta or {})
+    meta.update(values)
+    try:
+        from zalo_analyzer.core.evidence.manifest import write_case_manifest
+        target = write_case_manifest(case, meta, source_sha256=sha)
+        audit.add("manifest", {"path": str(target), "version": 1})
+        meta["audit"] = audit.entries
+        update_meta(case, {"audit": audit.entries, "manifest_path": str(target)})
+        write_case_manifest(case, meta, source_sha256=sha)
+    except Exception as exc:  # noqa: BLE001 - manifest lỗi không được làm mất case DB
+        audit.add("manifest_error", {"error": str(exc)})
+        update_meta(case, {"audit": audit.entries})
+        rp.log(f"Không ghi được manifest toàn vẹn: {exc}")
     return {"case_path": str(case)}
 
 
@@ -113,6 +128,11 @@ def export_job(rp: Reporter, p: dict) -> dict:
             "Công cụ": "Zalo Analyzer", "Nền tảng": meta.get("platform", ""), "Múi giờ hiển thị": format_tz(tz),
             "SHA-256 file ảnh": meta.get("sha256") or "(phân tích từ thư mục, không có hash)",
             "Số hội thoại": meta.get("conversation_count", 0),
+            "Trạng thái hồ sơ": ("Đã đóng" if (meta.get("state") or "active")
+                                  in ("closed", "archived") else "Đang mở"),
+            "Lý do đóng": meta.get("close_reason") or "",
+            "Người đóng": meta.get("closed_by") or "",
+            "Thời điểm đóng": meta.get("closed_at") or "",
             "Người xuất": p.get("user") or "(chưa đăng nhập)",
         }
         if meta.get("recovery"):

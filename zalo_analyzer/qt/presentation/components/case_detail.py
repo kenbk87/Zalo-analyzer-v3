@@ -91,6 +91,7 @@ class CaseDetailPanel(Panel):
     close_requested = Signal(str)
     reopen_requested = Signal(str)
     edit_requested = Signal(str)
+    history_requested = Signal(str)
     delete_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -134,6 +135,11 @@ class CaseDetailPanel(Panel):
         self._btn_edit.setToolTip("Đổi tên hồ sơ, bổ sung thông tin vụ việc và ghi chú.")
         self._btn_edit.clicked.connect(
             lambda: self.edit_requested.emit(self._case_path))
+        self._btn_history = QPushButton("Lịch sử thay đổi…")
+        self._btn_history.setObjectName("GhostButton")
+        self._btn_history.setToolTip("Xem toàn bộ mục audit và kiểm tra chuỗi hash của hồ sơ.")
+        self._btn_history.clicked.connect(
+            lambda: self.history_requested.emit(self._case_path))
         self._btn_delete = QPushButton("Xóa hồ sơ…")
         self._btn_delete.setObjectName("DangerButton")
         self._btn_delete.clicked.connect(
@@ -141,6 +147,7 @@ class CaseDetailPanel(Panel):
         actions.addWidget(self._btn_open)
         actions.addWidget(self._btn_edit)
         actions.addWidget(self._btn_state)
+        actions.addWidget(self._btn_history)
         actions.addWidget(self._btn_delete)
         self.body_layout.addWidget(self._actions)
 
@@ -211,6 +218,7 @@ class CaseDetailPanel(Panel):
         self._btn_open.setEnabled(True)
         self._btn_edit.setEnabled(True)
         self._btn_state.setEnabled(True)
+        self._btn_history.setEnabled(True)
         self._btn_delete.setEnabled(True)
         if self._closed:
             self._btn_state.setText("Mở lại hồ sơ")
@@ -218,6 +226,12 @@ class CaseDetailPanel(Panel):
         else:
             self._btn_state.setText("Đóng hồ sơ…")
             self._btn_state.setToolTip("Đánh dấu hồ sơ đã hoàn tất; dữ liệu vẫn giữ nguyên để tra cứu và xuất báo cáo.")
+        if case.edit_locked:
+            self._btn_edit.setEnabled(False)
+            self._btn_edit.setToolTip("Hồ sơ đang bị khoá sửa. Mở lại hồ sơ trước khi sửa thông tin.")
+        else:
+            self._btn_edit.setEnabled(True)
+            self._btn_edit.setToolTip("Đổi tên hồ sơ, bổ sung thông tin vụ việc và ghi chú.")
         self._scroll.verticalScrollBar().setValue(0)
 
     def _on_state_clicked(self) -> None:
