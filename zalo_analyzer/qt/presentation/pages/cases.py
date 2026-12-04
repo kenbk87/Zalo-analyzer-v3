@@ -77,9 +77,14 @@ class CasesPage(QWidget):
         self.btn_export_list.setToolTip(
             "Xuất các hồ sơ đang hiển thị (theo bộ lọc và từ khóa) ra CSV.")
         self.btn_export_list.clicked.connect(self._export_list)
+        self.btn_package = QPushButton("Xuất gói hồ sơ…")
+        self.btn_package.setToolTip(
+            "Đóng gói case DB, sidecar SQLite, manifest và audit thành một ZIP.")
+        self.btn_package.clicked.connect(self._package_case)
         self.btn_refresh = QPushButton("Làm mới")
         self.btn_refresh.setIcon(make_icon("refresh"))
         filter_bar.addWidget(self.btn_export_list)
+        filter_bar.addWidget(self.btn_package)
         filter_bar.addWidget(self.btn_refresh)
         left.addLayout(filter_bar)
 
@@ -339,6 +344,32 @@ class CasesPage(QWidget):
             return
         self.notify.emit("Đã xuất danh sách hồ sơ: " + Path(path).name,
                          "success")
+
+    def _package_case(self) -> None:
+        path = self.detail_panel.case_path
+        if not path:
+            self.notify.emit("Chọn một hồ sơ trước khi xuất gói.", "warning")
+            return
+        default = (self._ctx.paths.data_dir / "packages" /
+                   (Path(path).stem + ".zalocase.zip"))
+        out, _ = QFileDialog.getSaveFileName(
+            self, "Xuất gói hồ sơ", str(default),
+            "Gói hồ sơ (*.zip);;Tất cả tệp (*)")
+        if not out:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            from ...application.package_case import PackageCaseUseCase
+            result = PackageCaseUseCase(self._ctx.case_repo).execute(path, out)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit("Không xuất được gói hồ sơ: %s" % exc, "danger")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.notify.emit(
+            "Đã xuất gói hồ sơ: %s (SHA-256 %s…)" % (
+                Path(result["path"]).name, result["sha256"][:16]),
+            "success")
 
     def _show_history(self, path: str) -> None:
         """Mở lịch sử audit; kiểm tra manifest/chuỗi hash trước khi hiển thị."""

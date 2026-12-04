@@ -1,6 +1,8 @@
 """Test xóa hồ sơ: chỉ xóa case DB và vùng giải nén do công cụ tạo."""
+import json
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 from tests.test_backups import android_chat_db, build_android_backup
@@ -113,6 +115,26 @@ class CaseDeletionTests(unittest.TestCase):
         self.assertEqual(edit["detail"]["after"]["priority"], "high")
         self.assertIn("tags", edit["detail"]["before"])
         self.assertTrue(AuditLog.verify(meta["audit"])[0])
+
+    def test_package_contains_case_manifest_and_audit(self) -> None:
+        from zalo_analyzer.qt.application.package_case import PackageCaseUseCase
+
+        self.repo.close_case(self.case_path, reason="Đã xong",
+                             actor="a@example.com", lock_edit=True)
+        out = self.root / "exports" / "case.zip"
+        result = PackageCaseUseCase(self.repo).execute(self.case_path, out)
+        self.assertTrue(Path(result["path"]).is_file())
+        self.assertEqual(len(result["sha256"]), 64)
+        with zipfile.ZipFile(out) as zf:
+            names = set(zf.namelist())
+            self.assertIn(self.case_path.name, names)
+            self.assertIn("manifest.json", names)
+            self.assertIn("audit_log.json", names)
+            self.assertIn("README.txt", names)
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            audit = json.loads(zf.read("audit_log.json").decode("utf-8"))
+            self.assertEqual(manifest["case_path"], str(self.case_path))
+            self.assertIn("case_close", [item["action"] for item in audit])
 
     def test_manifest_detects_changed_source(self) -> None:
         self.assertTrue(self.repo.verify_integrity(self.case_path)["ok"])
