@@ -10,6 +10,7 @@ Các cột *_l là bản chữ thường của cột văn bản để tìm kiế
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import mimetypes
 import sqlite3
@@ -63,13 +64,13 @@ CREATE INDEX idx_contact_name ON contacts(name);
 CREATE INDEX idx_calls_ts ON calls(ts);
 CREATE TABLE sample_images (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mime TEXT, size_bytes INTEGER,
-  sha256 TEXT, added_at TEXT, data BLOB NOT NULL);
+  sha256 TEXT, added_at TEXT, data BLOB NOT NULL, thumb BLOB);
 CREATE INDEX idx_sample_images_name ON sample_images(name);
 """
 _SAMPLE_DDL = """
 CREATE TABLE IF NOT EXISTS sample_images (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mime TEXT, size_bytes INTEGER,
-  sha256 TEXT, added_at TEXT, data BLOB NOT NULL);
+  sha256 TEXT, added_at TEXT, data BLOB NOT NULL, thumb BLOB);
 CREATE INDEX IF NOT EXISTS idx_sample_images_name ON sample_images(name);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
@@ -328,6 +329,32 @@ def update_meta(path: str | Path, values: dict) -> None:
     con.close()
 
 
+def _ensure_sample_table(con: sqlite3.Connection) -> None:
+    """Tạo bảng ảnh mẫu và bổ sung cột thumb cho case DB cũ."""
+    con.executescript(_SAMPLE_DDL)
+    columns = {row[1].lower()
+               for row in con.execute("PRAGMA table_info(sample_images)")}
+    if "thumb" not in columns:
+        con.execute("ALTER TABLE sample_images ADD COLUMN thumb BLOB")
+
+
+def _make_thumb_png(data: bytes, size: int = 36) -> bytes:
+    """Ảnh đại diện nhỏ, nhúng cùng case DB; lỗi ảnh thì trả về rỗng."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(data)) as im:
+            im.draft("RGB", (size * 4, size * 4))
+            im = ImageOps.exif_transpose(im).convert("RGBA")
+            im.thumbnail((size, size))
+            canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            canvas.paste(im, ((size - im.width) // 2, (size - im.height) // 2), im)
+        out = io.BytesIO()
+        canvas.save(out, "PNG")
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 - ảnh hỏng vẫn cho lưu, chỉ thiếu ảnh đại diện
+        return b""
+
+
 def add_sample_images(path: str | Path, files, added_at: str = "") -> list[dict]:
     """Sao chép ảnh mẫu vào case DB (BLOB) và trả về metadata của từng ảnh.
 
@@ -349,17 +376,19 @@ def add_sample_images(path: str | Path, files, added_at: str = "") -> list[dict]
             raise ValueError("Ảnh mẫu rỗng: " + source.name)
         mime = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
         payload.append((source.name, mime, len(data),
-                        hashlib.sha256(data).hexdigest(), stamp, data))
+                        hashlib.sha256(data).hexdigest(), stamp, data,
+                        _make_thumb_png(data)))
     if not payload:
         return []
     con = sqlite3.connect(str(case_path))
     try:
-        con.executescript(_SAMPLE_DDL)
+        _ensure_sample_table(con)
         entries = []
-        for name, mime, size, digest, when, data in payload:
+        for name, mime, size, digest, when, data, thumb in payload:
             cur = con.execute(
-                "INSERT INTO sample_images (name, mime, size_bytes, sha256, added_at, data)"
-                " VALUES (?, ?, ?, ?, ?, ?)", (name, mime, size, digest, when, data))
+                "INSERT INTO sample_images (name, mime, size_bytes, sha256, added_at, data, thumb)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (name, mime, size, digest, when, data, thumb))
             entries.append({"id": int(cur.lastrowid), "name": name, "mime": mime,
                             "size_bytes": size, "sha256": digest, "added_at": when})
         con.commit()
@@ -375,7 +404,7 @@ def delete_sample_images(path: str | Path, image_ids) -> int:
         return 0
     con = sqlite3.connect(str(Path(path)))
     try:
-        con.executescript(_SAMPLE_DDL)
+        _ensure_sample_table(con)
         before = con.total_changes
         con.executemany("DELETE FROM sample_images WHERE id = ?", [(i,) for i in ids])
         con.commit()
@@ -438,6 +467,48 @@ class CaseStore:
         except sqlite3.Error:
             return None
         return bytes(row[0]) if row and row[0] is not None else None
+
+    def sample_image_thumbnail(self, image_id: int) -> bytes | None:
+        """PNG đại diện nhỏ của ảnh mẫu (tự tạo cho case DB cũ chưa có thumb)."""
+        try:
+            row = self.con.execute(
+                "SELECT thumb, data FROM sample_images WHERE id = ?",
+                (int(image_id),)).fetchone()
+        except sqlite3.Error:
+            try:
+                row = self.con.execute(
+                    "SELECT NULL, data FROM sample_images WHERE id = ?",
+                    (int(image_id),)).fetchone()
+            except sqlite3.Error:
+                return None
+        if not row:
+            return None
+        thumb, data = row
+        if thumb:
+            return bytes(thumb)
+        if data:
+            return _make_thumb_png(bytes(data)) or None
+        return None
+
+    def first_sample_thumbnail(self) -> bytes | None:
+        """Ảnh đại diện của mẫu đầu tiên; dùng cho cột Ảnh trong bảng hồ sơ."""
+        try:
+            row = self.con.execute(
+                "SELECT thumb, data FROM sample_images ORDER BY id LIMIT 1").fetchone()
+        except sqlite3.Error:
+            try:
+                row = self.con.execute(
+                    "SELECT NULL, data FROM sample_images ORDER BY id LIMIT 1").fetchone()
+            except sqlite3.Error:
+                return None
+        if not row:
+            return None
+        thumb, data = row
+        if thumb:
+            return bytes(thumb)
+        if data:
+            return _make_thumb_png(bytes(data)) or None
+        return None
 
     def visible_keys(self) -> list[str]:
         vis = self.meta().get("visible", KEYS)

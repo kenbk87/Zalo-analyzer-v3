@@ -19,7 +19,7 @@ class NewCaseDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Tạo hồ sơ mới")
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(780)
         self.setObjectName("PageRoot")
 
         layout = QVBoxLayout(self)
@@ -36,38 +36,48 @@ class NewCaseDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        form = QFormLayout()
-        form.setSpacing(8)
+        columns = QHBoxLayout()
+        columns.setSpacing(18)
+        left = QFormLayout()
+        left.setSpacing(8)
+        right = QFormLayout()
+        right.setSpacing(8)
+
         self.edit_name = QLineEdit()
         self.edit_name.setPlaceholderText("Tên hồ sơ, ví dụ: Nu Côi")
-        form.addRow("Tên hồ sơ *", self.edit_name)
+        left.addRow("Tên hồ sơ *", self.edit_name)
 
         self.edit_number = QLineEdit()
         self.edit_number.setPlaceholderText("Số/quyết định hoặc mã vụ việc")
-        form.addRow("Số hồ sơ", self.edit_number)
+        left.addRow("Số hồ sơ", self.edit_number)
 
         self.edit_owner = QLineEdit()
         self.edit_owner.setPlaceholderText("Họ tên chủ thiết bị")
-        form.addRow("Chủ thiết bị", self.edit_owner)
+        left.addRow("Chủ thiết bị", self.edit_owner)
 
         self.edit_device = QLineEdit()
         self.edit_device.setPlaceholderText("Hãng, model, số IMEI/serial")
-        form.addRow("Thiết bị", self.edit_device)
+        left.addRow("Thiết bị", self.edit_device)
 
         self.edit_officer = QLineEdit()
         self.edit_officer.setPlaceholderText("Họ tên giám định viên phụ trách")
-        form.addRow("Giám định viên", self.edit_officer)
+        right.addRow("Giám định viên", self.edit_officer)
 
         self.edit_tags = QLineEdit()
         self.edit_tags.setPlaceholderText("Ví dụ: ưu tiên, khẩn cấp, cần đối chiếu")
-        form.addRow("Nhãn", self.edit_tags)
+        right.addRow("Nhãn", self.edit_tags)
 
         self.priority_box = QComboBox()
         for label, value in (("Bình thường", "normal"), ("Cao", "high"),
                              ("Khẩn", "urgent")):
             self.priority_box.addItem(label, value)
-        form.addRow("Ưu tiên", self.priority_box)
+        right.addRow("Ưu tiên", self.priority_box)
+        columns.addLayout(left, 1)
+        columns.addLayout(right, 1)
+        layout.addLayout(columns)
 
+        form = QFormLayout()
+        form.setSpacing(8)
         source_row = QHBoxLayout()
         self.source_edit = QLineEdit()
         self.source_edit.setPlaceholderText(
@@ -81,23 +91,29 @@ class NewCaseDialog(QDialog):
         source_row.addWidget(self.btn_pick_folder)
         form.addRow("Nguồn bằng chứng *", source_row)
 
-        self.cb_recover = QCheckBox("Phục hồi bản ghi đã xóa (khuyến nghị)")
-        self.cb_recover.setChecked(True)
-        form.addRow("", self.cb_recover)
-        self.cb_full = QCheckBox(
-            "Giải nén đầy đủ ảnh nén (áp dụng cho .zip/.tar)")
-        form.addRow("", self.cb_full)
-
         self.image_picker = SampleImagePicker()
         form.addRow("Ảnh mẫu cần giám định", self.image_picker)
+        layout.addLayout(form)
 
+        checks = QHBoxLayout()
+        self.cb_recover = QCheckBox("Phục hồi bản ghi đã xóa (khuyến nghị)")
+        self.cb_recover.setChecked(True)
+        self.cb_full = QCheckBox(
+            "Giải nén đầy đủ ảnh nén (áp dụng cho .zip/.tar)")
+        checks.addWidget(self.cb_recover)
+        checks.addWidget(self.cb_full)
+        checks.addStretch(1)
+        layout.addLayout(checks)
+
+        note_form = QFormLayout()
+        note_form.setSpacing(8)
         self.edit_note = QPlainTextEdit()
         self.edit_note.setPlaceholderText(
             "Ghi chú về vụ việc: diễn biến, yêu cầu giám định, điểm cần lưu ý…")
-        self.edit_note.setMinimumHeight(100)
+        self.edit_note.setMinimumHeight(90)
         self.edit_note.setTabChangesFocus(True)
-        form.addRow("Ghi chú", self.edit_note)
-        layout.addLayout(form)
+        note_form.addRow("Ghi chú", self.edit_note)
+        layout.addLayout(note_form)
 
         self.error = QLabel("")
         self.error.setObjectName("StatusDanger")

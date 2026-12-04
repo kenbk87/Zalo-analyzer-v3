@@ -114,10 +114,12 @@ class CaseMetadataPersistenceTests(unittest.TestCase):
         self.source = self.root / "phone.ab"
         build_android_backup(self.source, [
             ("apps/com.zing.zalo/db/zalo", db.read_bytes())])
+        from PIL import Image
+
         self.image_a = self.root / "anh-mau-1.png"
-        self.image_a.write_bytes(b"\x89PNG\r\n\x1a\nnoi-dung-a")
+        Image.new("RGB", (12, 10), (30, 90, 160)).save(self.image_a)
         self.image_b = self.root / "anh-mau-2.jpg"
-        self.image_b.write_bytes(b"\xff\xd8noi-dung-b")
+        Image.new("RGB", (10, 12), (190, 70, 50)).save(self.image_b)
         self.case_dir = self.root / "cases"
         out = analyze_job(NULL_REPORTER, {
             "source": str(self.source),
@@ -167,6 +169,10 @@ class CaseMetadataPersistenceTests(unittest.TestCase):
         try:
             self.assertEqual(store.sample_image_bytes(images[0]["id"]),
                              self.image_a.read_bytes())
+            thumb = store.sample_image_thumbnail(images[0]["id"])
+            self.assertTrue(thumb and thumb.startswith(b"\x89PNG"))
+            summary = self.repo.list_cases(7.0)[0]
+            self.assertEqual(summary.thumbnail, thumb)
         finally:
             store.close()
 

@@ -78,6 +78,7 @@ class CaseSummary:
     tags: tuple[str, ...] = ()
     priority: str = "normal"
     sample_images: tuple[dict, ...] = ()
+    thumbnail: bytes = b""     # PNG đại diện của ảnh mẫu đầu tiên (nếu có)
 
     @property
     def is_closed(self) -> bool:

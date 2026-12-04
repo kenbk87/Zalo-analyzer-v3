@@ -68,6 +68,11 @@ class CasesPageSelectionTest(unittest.TestCase):
         self.page.deleteLater()
         self.app.processEvents()
 
+    def test_case_list_has_sample_image_column(self) -> None:
+        model = self.page.table.table.model()
+        self.assertEqual(model.headerData(0, Qt.Horizontal), "Ảnh mẫu")
+        self.assertEqual(model.headerData(1, Qt.Horizontal), "Tên")
+
     def test_clicking_row_updates_detail_panel(self) -> None:
         table = self.page.table.table
         index = table.model().index(1, 0)

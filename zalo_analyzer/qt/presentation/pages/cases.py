@@ -91,11 +91,13 @@ class CasesPage(QWidget):
         self.banner = InfoBanner()
         left.addWidget(self.banner)
 
-        headers = ["Tên", "Nền tảng", "Tin nhắn", "Phục hồi", "Cập nhật",
-                   "Trạng thái"]
+        headers = ["Ảnh mẫu", "Tên", "Nền tảng", "Tin nhắn", "Phục hồi",
+                   "Cập nhật", "Trạng thái"]
         self.table = SimpleTable(headers)
-        self.table.set_stretch_column(0)
-        self.table.set_column_widths({1: 110, 2: 96, 3: 96, 4: 150, 5: 110})
+        self.table.set_stretch_column(1)
+        self.table.set_column_widths({0: 58, 2: 110, 3: 96, 4: 96, 5: 150,
+                                      6: 110})
+        self.table.table.verticalHeader().setDefaultSectionSize(44)
         self.table.rowSelected.connect(self._on_row_selected)
         self.table.rowActivated.connect(self._on_row_activated)
         left.addWidget(self.table, 1)
@@ -193,7 +195,7 @@ class CasesPage(QWidget):
         return (1 if case.is_closed else 0,)
 
     def _visible_rows(self) -> list[tuple]:
-        return [(c.display_name, c.platform, fmt_int(c.messages),
+        return [(c.thumbnail, c.display_name, c.platform, fmt_int(c.messages),
                  fmt_int(c.recovered), c.updated_at, c.state_label)
                 for c in self._visible_cases()]
 

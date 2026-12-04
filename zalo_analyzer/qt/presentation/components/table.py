@@ -8,8 +8,8 @@ from __future__ import annotations
 import re
 from typing import Iterable, Sequence
 
-from PySide6.QtCore import (QAbstractTableModel, QModelIndex, Qt, Signal)
-from PySide6.QtGui import QColor
+from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSize, Qt, Signal)
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView,
                                QLabel, QLineEdit, QTableView, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -22,6 +22,8 @@ _NUMBER = re.compile(r"^[-+]?\d+$")
 
 def sort_key(value) -> tuple:
     """Khoá sắp xếp: số đứng trước, chữ sau; ô trống luôn xuống cuối."""
+    if isinstance(value, (bytes, bytearray)):
+        return (3, 0, "")
     text = "" if value is None else str(value).strip()
     if not text:
         return (3, 0, "")
@@ -72,6 +74,14 @@ class _TupleModel(QAbstractTableModel):
             v = self._rows[index.row()][index.column()]
         except IndexError:
             v = ""
+        if isinstance(v, (bytes, bytearray)):
+            if role == Qt.DecorationRole and v:
+                pixmap = QPixmap()
+                if pixmap.loadFromData(bytes(v)):
+                    return pixmap
+            if role in (Qt.DisplayRole, Qt.EditRole, Qt.ToolTipRole):
+                return ""
+            return None
         if role in (Qt.DisplayRole, Qt.EditRole):
             return "" if v is None else str(v)
         if role == Qt.ToolTipRole:
@@ -163,6 +173,7 @@ class SimpleTable(QWidget):
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.setIconSize(QSize(36, 36))
         header = self.table.horizontalHeader()
         header.setStretchLastSection(True)
         header.setSectionResizeMode(QHeaderView.Interactive)

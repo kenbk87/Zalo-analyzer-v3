@@ -12,6 +12,7 @@ viết SQL trực tiếp — để giữ logic phân trang / lọc / sort ở co
 from __future__ import annotations
 
 import shutil
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,6 +42,20 @@ PRIORITIES = ("normal", "high", "urgent")
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+@lru_cache(maxsize=256)
+def _cached_first_thumbnail(case_text: str, identity: str) -> bytes:
+    # Đệm ảnh đại diện theo (đường dẫn, SHA-256 ảnh đầu) để bảng không đọc
+    # BLOB lớn lặp lại mỗi lần làm mới; case DB cũ chưa có thumb vẫn dùng được.
+    try:
+        store = CaseStore(Path(case_text))
+        try:
+            return store.first_sample_thumbnail() or b""
+        finally:
+            store.close()
+    except Exception:  # noqa: BLE001 - thiếu ảnh/hồ sơ hỏng chỉ làm trống ô Ảnh
+        return b""
 
 
 def _platform_label(value: str) -> str:
@@ -491,6 +506,12 @@ class CaseRepository:
                 converted["time_utc"] = format_iso(
                     item.get("time_utc"), tz_hours)
                 history.append(converted)
+        images = tuple(item for item in (meta.get("sample_images") or ())
+                       if isinstance(item, dict))
+        thumbnail = b""
+        if images:
+            identity = str(images[0].get("sha256") or images[0].get("id") or "")
+            thumbnail = _cached_first_thumbnail(str(path), identity)
         return CaseSummary(
             case_path=path,
             name=name,
@@ -518,7 +539,8 @@ class CaseRepository:
             state_history=tuple(history),
             tags=tuple(meta.get("tags") or ()),
             priority=str(meta.get("priority") or "normal"),
-            sample_images=tuple(meta.get("sample_images") or ()),
+            sample_images=images,
+            thumbnail=thumbnail,
         )
 
     def delete_case(self, path: Path) -> dict:
