@@ -6,15 +6,30 @@ khoá sắp xếp số/chuỗi để "1.234" đứng sau "999" thay vì so sánh
 from __future__ import annotations
 
 import re
-from typing import Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
-from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSize, Qt, Signal)
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView,
-                               QLabel, QLineEdit, QTableView, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..theme.tokens import FONT_FAMILY, FONT_SIZE, color
+from zalo_analyzer.core.recovery.labels import (
+    STATUS_ATTR,
+    STATUS_DELETED,
+    STATUS_EDITED,
+    STATUS_SEEN,
+    STATUS_SENT,
+)
+
+from ..theme.tokens import color
 
 _NUMBER = re.compile(r"^[-+]?\d+$")
 
@@ -94,11 +109,11 @@ class _TupleModel(QAbstractTableModel):
                 status = ""
             if status:
                 mapping = {
-                    "Đã gửi": "success",
-                    "Đã xem": "info",
-                    "Đã xóa": "danger",
-                    "Đã thu hồi": "danger",
-                    "Đổi thuộc tính": "warning",
+                    STATUS_SENT: "success",
+                    STATUS_SEEN: "info",
+                    STATUS_DELETED: "danger",
+                    STATUS_EDITED: "danger",
+                    STATUS_ATTR: "warning",
                     "Phục hồi": "warning",
                 }
                 key = mapping.get(status)

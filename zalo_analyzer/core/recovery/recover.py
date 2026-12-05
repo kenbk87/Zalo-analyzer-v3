@@ -19,7 +19,6 @@ còn gì để phục hồi.
 """
 from __future__ import annotations
 
-import os
 import pickle
 import shutil
 import sqlite3
@@ -29,8 +28,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from zalo_analyzer.core.recovery.journal import JournalError, JournalFile
-from zalo_analyzer.core.recovery.sqlite_format import (LEAF_TABLE_PAGE, TableSpec, carve_region,
-                                                        scan_freed_leaf_page, scan_leaf_page)
+from zalo_analyzer.core.recovery.sqlite_format import (
+    LEAF_TABLE_PAGE,
+    TableSpec,
+    btree_leaf_pages,
+    carve_region,
+    scan_freed_leaf_page,
+    scan_leaf_page,
+)
 from zalo_analyzer.core.recovery.wal import WalError, WalFile
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 
@@ -138,11 +143,19 @@ class _LiveIndex:
 
 def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str | None,
                     live_rows: list[tuple], reporter: Reporter = NULL_REPORTER,
-                    include_db_pages: bool = True, key_column: str | None = None) -> tuple[list[RecoveredRow], RecoveryStats]:
+                    include_db_pages: bool = True, key_column: str | None = None,
+                    root_page: int | None = None,
+                    other_roots: dict[str, int] | None = None
+                    ) -> tuple[list[RecoveredRow], RecoveryStats]:
     """live_rows: các dòng HIỆN HÀNH dạng (rowid, *TẤT CẢ các cột theo thứ tự table_info).
 
     So sánh trên TẤT CẢ các cột (không chỉ vài cột hiển thị) nên phát hiện được cả thay đổi trạng thái gửi/xem.
     ts_column=None: bảng không có cột thời gian (danh bạ); khi đó cần key_column (uid) để kiểm tra hợp lệ.
+
+    root_page: trang gốc b-tree của bảng (từ sqlite_master). Có giá trị thì chỉ quét các trang lá
+    của chính bảng đó trong file DB và bỏ qua các khung WAL/journal của trang đang thuộc bảng khác
+    (``other_roots``) — nếu không, trang của bảng khác cùng số cột bị giải mã nhầm thành dòng của
+    bảng này và sinh bản ghi "đã xóa" giả. Trang freelist vẫn được dò vì có thể còn dữ liệu cũ.
     """
     db_path = Path(db_path)
     stats = RecoveryStats()
@@ -221,6 +234,18 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
             data = dbf.read(page_size)
             return data if len(data) == page_size else None
 
+        # Phạm vi dò phải theo ĐÚNG cây b-tree của bảng: quét mọi trang lá trong file sẽ giải mã
+        # trang của bảng khác (cùng số cột) thành dòng của bảng này. Không xác định được cây
+        # (bảng đã bị DROP, trang gốc hỏng) thì giữ cách cũ: quét mọi trang lá.
+        table_pages = btree_leaf_pages(db_page, root_page) if root_page else set()
+        # Trang đang là lá của bảng khác: khung WAL/journal của nó thuộc bảng đó, không phải bảng này.
+        foreign_pages: set[int] = set()
+        if table_pages:
+            for other in (other_roots or {}).values():
+                if other and other != root_page:
+                    foreign_pages |= btree_leaf_pages(db_page, other)
+            foreign_pages -= table_pages
+
         # ---- 1) các khung WAL (kể cả khung cũ/chưa commit)
         wal_path = db_path.with_name(db_path.name + "-wal")
         if wal_path.is_file() and wal_path.stat().st_size > 32:
@@ -229,7 +254,7 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
                 if wal.page_size != page_size:
                     stats.notes.append("Bỏ qua WAL: page size khác với database")
                 else:
-                    _scan_wal(wal, spec, usable, enc, db_page, consider, stats, is_new_page)
+                    _scan_wal(wal, spec, usable, enc, db_page, consider, stats, is_new_page, foreign_pages)
             except WalError as exc:
                 stats.notes.append(f"Không đọc được WAL: {exc}")
 
@@ -241,7 +266,8 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
                 if journal.page_size != page_size:
                     stats.notes.append("Bỏ qua journal: page size khác với database")
                 else:
-                    _scan_journal(journal, spec, usable, enc, db_page, consider, stats, is_new_page)
+                    _scan_journal(journal, spec, usable, enc, db_page, consider, stats, is_new_page,
+                                  foreign_pages)
             except (JournalError, OSError) as exc:
                 stats.notes.append(f"Không đọc được journal: {exc}")
 
@@ -257,6 +283,8 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
                 for j in range(len(chunk) // page_size):
                     pgno = start + j + 1
                     if pgno == 1 or chunk[j * page_size] != LEAF_TABLE_PAGE:
+                        continue
+                    if table_pages and pgno not in table_pages:
                         continue
                     page = chunk[j * page_size:(j + 1) * page_size]
                     if not is_new_page(page):
@@ -281,7 +309,7 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
 
 
 def _scan_wal(wal: WalFile, spec: TableSpec, usable: int, enc: int, db_page, consider, stats: RecoveryStats,
-              is_new_page) -> None:
+              is_new_page, skip_pages: set[int] | None = None) -> None:
     frames = wal.frames()
     stats.wal_frames = len(frames)
     stats.wal_stale = sum(f.state == "stale" for f in frames)
@@ -300,7 +328,7 @@ def _scan_wal(wal: WalFile, spec: TableSpec, usable: int, enc: int, db_page, con
 
         for fr in frames:
             latest[fr.page_number] = fr.data_offset
-            if fr.page_number == 1:
+            if fr.page_number == 1 or (skip_pages and fr.page_number in skip_pages):
                 continue
             fh.seek(fr.data_offset)
             first = fh.read(1)
@@ -315,7 +343,7 @@ def _scan_wal(wal: WalFile, spec: TableSpec, usable: int, enc: int, db_page, con
 
 
 def _scan_journal(journal: JournalFile, spec: TableSpec, usable: int, enc: int, db_page, consider,
-                  stats: RecoveryStats, is_new_page) -> None:
+                  stats: RecoveryStats, is_new_page, skip_pages: set[int] | None = None) -> None:
     """Quét các phiên bản trang cũ trong journal; checksum sai vẫn quét (ghi dở dang vẫn có ích)."""
     pages = journal.pages()
     stats.journal_pages = len(pages)
@@ -326,7 +354,8 @@ def _scan_journal(journal: JournalFile, spec: TableSpec, usable: int, enc: int, 
         return known.get(pgno) or db_page(pgno)
 
     for page in pages:
-        if page.page_number == 1 or not page.data or page.data[0] != LEAF_TABLE_PAGE:
+        if (page.page_number == 1 or (skip_pages and page.page_number in skip_pages)
+                or not page.data or page.data[0] != LEAF_TABLE_PAGE):
             continue
         if not is_new_page(page.data):
             continue

@@ -11,8 +11,9 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from zalo_analyzer.config.constants import SNAPSHOT_DATABASES
 
@@ -48,7 +49,7 @@ class SQLiteSource:
         self._conn: sqlite3.Connection | None = None
         self._tmp: str | None = None
 
-    def __enter__(self) -> "SQLiteSource":
+    def __enter__(self) -> SQLiteSource:
         self._connect()
         return self
 
@@ -132,6 +133,19 @@ class SQLiteSource:
 
     def has_table(self, table: str) -> bool:
         return table.lower() in (t.lower() for t in self.tables())
+
+    def root_pages(self) -> dict[str, int]:
+        """Tên bảng -> trang gốc b-tree (từ sqlite_master). Bảng ảo/không có rootpage bị bỏ qua."""
+        try:
+            rows = self.query("SELECT name, rootpage FROM sqlite_master WHERE type='table' AND rootpage > 0")
+        except SQLiteReadError:
+            return {}
+        return {str(name): int(root) for name, root in rows if root}
+
+    def root_page(self, table: str) -> int | None:
+        want = table.lower()
+        return next((root for name, root in self.root_pages().items()
+                     if name.lower() == want), None)
 
     def columns(self, table: str) -> list[str]:
         if not _IDENT.match(table):

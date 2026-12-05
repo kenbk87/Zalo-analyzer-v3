@@ -1,23 +1,34 @@
 """ReportsPage: tạo báo cáo .docx từ case DB bằng engine ReportService."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import contextlib
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
-                               QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-                               QProgressBar, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..components.cards import InfoBanner, Panel
 from ...domain.entities import ReportRequest
+from ..components.cards import InfoBanner, Panel
 from ..job_listener import QtJobListener
 from ..theme.icons import make_icon
 
 if TYPE_CHECKING:
-    from ...context import AppContext
+    pass
 
 
 class ReportsPage(QWidget):
@@ -145,7 +156,7 @@ class ReportsPage(QWidget):
         self._last_dir = self._ctx.paths.data_dir / "reports"
         tz = timezone(timedelta(
             hours=float(getattr(self._ctx, "tz_hours", 7.0))))
-        stamp = datetime.now(timezone.utc).astimezone(tz).strftime(
+        stamp = datetime.now(UTC).astimezone(tz).strftime(
             "%Y%m%d_%H%M%S")
         stem = Path(data).stem
         self.output_edit.setText(str(self._last_dir / (stem + "_report_" + stamp + ".docx")))
@@ -244,10 +255,8 @@ class ReportsPage(QWidget):
         elif event == "status":
             self.log.appendPlainText("[trạng thái] " + str(payload))
         elif event == "progress":
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 self.progress.setValue(int(float(payload)))
-            except (TypeError, ValueError):
-                pass
         elif event == "done":
             out = Path(str((payload or {}).get("path", "")))
             self.progress.setValue(100)

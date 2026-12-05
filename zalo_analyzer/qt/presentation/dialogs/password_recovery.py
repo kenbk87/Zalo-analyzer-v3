@@ -1,23 +1,42 @@
 """Hộp thoại dò mật khẩu giải mã ảnh sao lưu bằng danh sách/mẫu ứng viên."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Thread
-from typing import Callable
 
-from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFileDialog,
-                               QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QProgressBar, QPushButton, QScrollArea, QSpinBox,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME
 from zalo_analyzer.core.evidence.gpu_search import (
-    GpuSnapshot, find_hashcat, is_bundled_hashcat,
+    GpuSnapshot,
+    find_hashcat,
+    is_bundled_hashcat,
 )
 from zalo_analyzer.core.evidence.password_search import (
-    COMMON_PASSWORDS, PasswordSearchOptions, charset_space_size, count_wordlist,
-    mask_space_size, pin_space_size,
+    COMMON_PASSWORDS,
+    PasswordSearchOptions,
+    charset_space_size,
+    count_wordlist,
+    mask_space_size,
+    pin_space_size,
 )
 
 from ..theme.tokens import COLOR, FONT_SIZE
@@ -223,6 +242,21 @@ class PasswordRecoveryDialog(QDialog):
         self.cb_variants.toggled.connect(self._schedule_estimate)
         left_form.addRow(self.cb_variants)
 
+        self.cb_rules = QCheckBox("Mở rộng từ điển bằng rules (chỉ GPU)")
+        self.cb_rules.setToolTip(
+            "Dùng hashcat -r để thử các biến thể của bộ quy tắc best66.rule. "
+            "Chỉ áp dụng khi dò bằng GPU; nếu chuyển sang CPU, phần mở rộng này được bỏ qua.")
+        self.cb_rules.setChecked(False)
+        self.cb_rules.toggled.connect(self._schedule_estimate)
+        left_form.addRow(self.cb_rules)
+
+        self.suffix_edit = QLineEdit()
+        self.suffix_edit.setPlaceholderText("VD: ?d?d?d?d  →  them1234 (tùy chọn)")
+        self.suffix_edit.setToolTip(
+            "Ghép mỗi từ với một hậu tố sinh từ mask này (hybrid). Áp dụng cho cả CPU lẫn GPU.")
+        self.suffix_edit.textChanged.connect(self._schedule_estimate)
+        left_form.addRow("Hậu tố (hybrid)", self.suffix_edit)
+
         self.mask_edit = QLineEdit()
         self.mask_edit.setPlaceholderText("VD: ?u?l?l?l?d?d  →  Abcd12")
         self.mask_edit.textChanged.connect(self._schedule_estimate)
@@ -351,6 +385,7 @@ class PasswordRecoveryDialog(QDialog):
         self.cb_gpu.setToolTip(
             "Dùng hashcat trên GPU cho danh sách ứng viên lớn; tự quay lại CPU nếu "
             "không có hashcat hoặc GPU.")
+        self.cb_gpu.toggled.connect(self._sync_rules_state)
         gpu_head.addWidget(self.cb_gpu)
         gpu_head.addStretch(1)
         self.btn_hashcat = QPushButton("Chọn hashcat…")
@@ -464,6 +499,27 @@ class PasswordRecoveryDialog(QDialog):
         self.max_edit.setValue(min(self._estimate_total, self._MAX_LIMIT))
         self._refresh_estimate()
 
+    def _rules_file(self) -> str:
+        """Đường dẫn best66.rule cạnh hashcat, rỗng nếu bản hashcat không kèm rules."""
+        if not self._hashcat_path:
+            return ""
+        path = Path(self._hashcat_path).parent / "rules" / "best66.rule"
+        return str(path) if path.is_file() else ""
+
+    def _sync_rules_state(self, *_args) -> None:
+        """Chỉ cho bật rules khi có tệp quy tắc và đang dùng GPU."""
+        available = bool(self._rules_file()) and self.cb_gpu.isChecked() and not self._busy
+        self.cb_rules.setEnabled(available)
+        if not available:
+            if self.cb_rules.isChecked():
+                self.cb_rules.setChecked(False)
+            self.cb_rules.setToolTip(
+                "Cần hashcat kèm rules/best66.rule và bật GPU để dùng rules.")
+        else:
+            self.cb_rules.setToolTip(
+                "Dùng hashcat -r để thử các biến thể của bộ quy tắc best66.rule. "
+                "Chỉ áp dụng khi dò bằng GPU; nếu chuyển sang CPU, phần mở rộng này được bỏ qua.")
+
     def _wordlist_count(self) -> tuple[int, str]:
         raw = self.wordlist_edit.text().strip()
         if not raw:
@@ -493,7 +549,14 @@ class PasswordRecoveryDialog(QDialog):
         pin = pin_space_size(4, 6) if self.cb_pin.isChecked() else 0
         word_count, word_error = self._wordlist_count()
         variants = 60 if self.cb_variants.isChecked() else 1
-        word_total = word_count * variants
+        suffix_total = mask_space_size(self.suffix_edit.text().strip())
+        rules = 66 if (self.cb_rules.isChecked() and self.cb_gpu.isChecked()) else 1
+        if suffix_total:
+            # rules và hậu tố chạy thành hai lượt riêng; biến thể không dùng khi có hậu tố.
+            per_word = suffix_total + (rules if rules > 1 else 0)
+        else:
+            per_word = rules if rules > 1 else variants
+        word_total = word_count * per_word
         mask_text = self.mask_edit.text().strip()
         mask_total = mask_space_size(mask_text)
         charset_total = charset_space_size(
@@ -514,13 +577,18 @@ class PasswordRecoveryDialog(QDialog):
         if word_error:
             self.wordlist_hint.setText(word_error)
         elif word_count:
-            if variants > 1:
-                self.wordlist_hint.setText(
-                    f"≈ {word_count:,} dòng · tối đa {variants} biến thể/dòng "
-                    f"→ ≈ {self._format_count(word_total)} ứng viên")
-            else:
-                self.wordlist_hint.setText(
-                    f"≈ {word_count:,} dòng → ≈ {self._format_count(word_total)} ứng viên")
+            details = []
+            if suffix_total:
+                details.append(f"{self._format_count(suffix_total)} hậu tố/dòng")
+            if rules > 1:
+                details.append(f"×{rules} rules")
+            elif variants > 1 and not suffix_total:
+                details.append(f"tối đa {variants} biến thể/dòng")
+            extra = " · ".join(details)
+            self.wordlist_hint.setText(
+                f"≈ {word_count:,} dòng"
+                + (f" · {extra}" if extra else "")
+                + f" → ≈ {self._format_count(word_total)} ứng viên")
         elif self.wordlist_edit.text().strip():
             self.wordlist_hint.setText("Tệp không có dòng mật khẩu hợp lệ.")
         else:
@@ -599,6 +667,7 @@ class PasswordRecoveryDialog(QDialog):
                 self.gpu_path_lbl.setText("hashcat: " + Path(path).name)
             self.gpu_path_lbl.setToolTip(path)
             self.btn_hashcat.setText("Đổi…")
+            self._sync_rules_state()
             return
         if path:
             self.gpu_path_lbl.setText(
@@ -610,6 +679,7 @@ class PasswordRecoveryDialog(QDialog):
             self.gpu_path_lbl.setToolTip(
                 "Bản cài đặt đầy đủ có sẵn hashcat trong thư mục tools/hashcat.")
         self.btn_hashcat.setText("Chọn hashcat…")
+        self._sync_rules_state()
 
     def _on_gpu(self, snapshot: GpuSnapshot | None) -> None:
         if snapshot is None:
@@ -746,6 +816,8 @@ class PasswordRecoveryDialog(QDialog):
             charset=self.charset_edit.text(),
             charset_min=int(self.len_min.value()),
             charset_max=int(self.len_max.value()),
+            rules=(self._rules_file() if self.cb_rules.isChecked() else ""),
+            suffix_mask=self.suffix_edit.text().strip(),
             max_attempts=self._max_attempts,
             use_gpu=self.cb_gpu.isChecked(),
             hashcat_path=self._hashcat_path)
@@ -845,6 +917,8 @@ class PasswordRecoveryDialog(QDialog):
         self.cb_common.setEnabled(not busy)
         self.cb_pin.setEnabled(not busy)
         self.cb_variants.setEnabled(not busy)
+        self.cb_rules.setEnabled(not busy and bool(self._rules_file()) and self.cb_gpu.isChecked())
+        self.suffix_edit.setEnabled(not busy)
         self.wordlist_edit.setEnabled(not busy)
         self.btn_browse.setEnabled(not busy)
         self.mask_edit.setEnabled(not busy)

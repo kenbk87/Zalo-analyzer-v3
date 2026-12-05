@@ -1,9 +1,10 @@
 """Tạo báo cáo .docx từ template (docxtpl, có dự phòng không phụ thuộc)."""
 from __future__ import annotations
 
+import contextlib
 import re
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -116,10 +117,8 @@ def _render_with_zip_xml(template: Path, context: dict, output: Path) -> Path:
                 dst.writestr(info, data)
         tmp.replace(output)
     finally:
-        try:
+        with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
     return output
 
 
@@ -162,7 +161,7 @@ class ReportService:
             "sha256_anh": evidence_sha256,
             "phien_ban_tool": f"{APP_NAME} {APP_VERSION}",
             "thoi_diem_phan_tich": format_ms(
-                datetime.now(timezone.utc).timestamp() * 1000, tz_hours)
+                datetime.now(UTC).timestamp() * 1000, tz_hours)
             + " (" + format_tz(tz_hours) + ")",
         })
         return context
@@ -185,7 +184,7 @@ class ReportService:
             "sha256_anh": evidence_sha256 or meta.get("sha256", ""),
             "phien_ban_tool": f"{APP_NAME} {APP_VERSION}",
             "thoi_diem_phan_tich": format_ms(
-                datetime.now(timezone.utc).timestamp() * 1000, tz_hours)
+                datetime.now(UTC).timestamp() * 1000, tz_hours)
             + " (" + format_tz(tz_hours) + ")",
         })
         return context

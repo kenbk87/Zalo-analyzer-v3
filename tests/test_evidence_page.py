@@ -27,8 +27,7 @@ class EvidencePageWorkflowTest(unittest.TestCase):
 
     def setUp(self) -> None:
         from zalo_analyzer.qt.domain.entities import Evidence
-        from zalo_analyzer.qt.infrastructure.evidence_repository import (
-            JsonEvidenceRepository)
+        from zalo_analyzer.qt.infrastructure.evidence_repository import JsonEvidenceRepository
         from zalo_analyzer.qt.presentation.pages.evidence import EvidencePage
 
         self.tmp = tempfile.TemporaryDirectory()

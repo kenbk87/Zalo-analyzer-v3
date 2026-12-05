@@ -7,12 +7,11 @@ Khi cần icon phức tạp (logo Zalo), dùng QPixmap.load() từ file PNG.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 
-from .tokens import COLOR, FONT_FAMILY, FONT_SIZE
+from .tokens import COLOR, FONT_FAMILY
 
 
 def app_icon() -> QIcon:
@@ -57,7 +56,7 @@ def make_icon(name: str, *, theme: str = "light",
 
 
 def make_pixmap(glyph: str, *, theme: str = "light",
-                size: int = 18, color: Optional[str] = None,
+                size: int = 18, color: str | None = None,
                 bold: bool = False) -> QPixmap:
     palette = COLOR[theme]
     return _glyph_pixmap(glyph, color or palette["text"], size=size, bold=bold)

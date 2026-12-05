@@ -1,12 +1,11 @@
 """Inputs: SearchInput, Switch, TagChip."""
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
+from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QWidget
 
 from ..theme.tokens import FONT_FAMILY, FONT_SIZE
-
 
 
 class SearchInput(QLineEdit):

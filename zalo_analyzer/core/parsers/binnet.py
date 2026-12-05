@@ -93,7 +93,7 @@ def _looks_natural(s: str) -> bool:
             return False
     if sum(c.isalnum() or c in _NATURAL_PUNCT for c in s) / len(s) < 0.9:
         return False
-    if any(a.islower() and b.isupper() for a, b in zip(s, s[1:])):       # 'yIj': chữ HOA lọt giữa từ
+    if any(a.islower() and b.isupper() for a, b in zip(s, s[1:], strict=False)):       # 'yIj': chữ HOA lọt giữa từ
         return False
     letters = _plain_letters(s).lower()
     if len(letters) < 4:
@@ -124,7 +124,8 @@ def is_meaningful(s: str, strict: bool = False) -> bool:
     letters = sum(ch.isalpha() for ch in s)
     if letters == 0 or letters / len(s) < 0.4:
         return False
-    if strict and (not _has_vowel(s) or _transition_ratio(s) > 0.4 or not _looks_natural(s)):
+    # "return not (...)" khó đọc hơn dạng dưới đây
+    if strict and (not _has_vowel(s) or _transition_ratio(s) > 0.4 or not _looks_natural(s)):  # noqa: SIM103
         return False
     return True
 
@@ -158,7 +159,7 @@ class BinNetEntry:
         self.kind, self.parsed = _classify(self.value)
 
     def text(self) -> str:
-        return self.parsed if self.kind == "text" else ""
+        return str(self.parsed) if self.kind == "text" else ""
 
 
 @dataclass
@@ -293,23 +294,23 @@ def describe_binnet(raw: bytes) -> BinNetInfo:
                 continue
             if e.kind != "text":
                 continue
-            s: str = e.parsed  # type: ignore[assignment]
-            if s[0] in "{[":
+            text: str = e.parsed  # type: ignore[assignment]
+            if text[0] in "{[":
                 try:
-                    data = json.loads(s)
+                    data = json.loads(text)
                 except ValueError:
                     data = None
                 if isinstance(data, (dict, list)):
                     _flatten("", data, info.params)
                     continue
-            if info.type is None and _ID_RE.match(s):
-                info.type = s
-            elif _URL_RE.match(s):
-                _add(info.urls, s)
-            elif is_meaningful(s):
-                _add(info.texts, s)
+            if info.type is None and _ID_RE.match(text):
+                info.type = text
+            elif _URL_RE.match(text):
+                _add(info.urls, text)
+            elif is_meaningful(text):
+                _add(info.texts, text)
             else:
-                _add(info.minor, s)
+                _add(info.minor, text)
     return info
 
 

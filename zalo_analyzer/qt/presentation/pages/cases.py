@@ -10,9 +10,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
-                               QLabel, QMessageBox, QPushButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..components.cards import InfoBanner
 from ..components.case_detail import CaseDetailPanel, fmt_int
@@ -23,7 +31,7 @@ from ..dialogs.case_info import CaseInfoDialog
 from ..theme.icons import make_icon
 
 if TYPE_CHECKING:
-    from ...context import AppContext
+    pass
 
 
 class CasesPage(QWidget):

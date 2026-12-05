@@ -9,6 +9,7 @@ calltype 0 = thoại, 1 = video (Zalo dùng cùng quy ước cho cuộc gọi 1-
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass
 
@@ -43,10 +44,8 @@ def parse_call(detail: str | None, raw: bytes | None = None) -> CallInfo | None:
             if info.params:
                 for key in ("calltype", "duration", "reason"):
                     if key not in values:
-                        try:
+                        with contextlib.suppress(KeyError, ValueError):
                             values[key] = int(str(info.params[key]).split(".")[0])
-                        except (KeyError, ValueError):
-                            pass
         except (TypeError, ValueError):
             pass
     if kind is None:
@@ -55,7 +54,8 @@ def parse_call(detail: str | None, raw: bytes | None = None) -> CallInfo | None:
 
 
 def call_type_label(info: CallInfo) -> str:
-    name = {0: "Thoại", 1: "Video"}.get(info.call_type, "Không rõ")
+    name = {0: "Thoại", 1: "Video"}.get(info.call_type if info.call_type is not None else -1,
+                                         "Không rõ")
     return f"{name} nhóm" if info.kind == "group" else name
 
 

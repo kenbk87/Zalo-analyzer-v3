@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import re
 import struct
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Callable, Iterator
 
 LEAF_TABLE_PAGE = 0x0D
+INTERIOR_TABLE_PAGE = 0x05
 TS_MIN_MS = 1_199_145_600_000   # 2008-01-01
 TS_MAX_MS = 4_102_444_800_000   # 2100-01-01
 
@@ -173,9 +174,9 @@ def parse_leaf_cell(page: bytes, off: int, usable: int, enc: int,
 def _decode_body(buf: bytes, body: int, limit: int, types: list[int], spec: TableSpec, enc: int):
     if not (0 < len(types) <= spec.ncols):
         return None
-    if spec.ts_index is not None:
-        if len(types) <= spec.ts_index or types[spec.ts_index] not in TS_SERIAL_TYPES:
-            return None
+    if spec.ts_index is not None and (len(types) <= spec.ts_index
+                                      or types[spec.ts_index] not in TS_SERIAL_TYPES):
+        return None
     end = body
     for t in types:
         end += serial_size(t)
@@ -347,3 +348,44 @@ def scan_leaf_page(page: bytes, spec: TableSpec, usable: int, enc: int,
     for a, b, kind in regions:
         for values in carve_region(page, a, b, kind, spec, enc):
             yield values, None, kind
+
+
+def btree_leaf_pages(read_page: Callable[[int], bytes | None], root: int,
+                     max_pages: int = 100_000) -> set[int]:
+    """Số hiệu các trang LÁ của cây b-tree bảng có trang gốc ``root``.
+
+    Phục hồi phải giới hạn phạm vi dò theo cây của đúng bảng: nếu quét mọi trang lá trong
+    file, trang của bảng khác (cùng số cột) bị giải mã thành dòng của bảng đang xét và sinh
+    bản ghi "đã xóa" không có thật. Trả về tập rỗng nếu không đi được (trang gốc hỏng, không
+    phải b-tree bảng, hoặc bảng WITHOUT ROWID có trang lá kiểu chỉ mục).
+    """
+    leaves: set[int] = set()
+    seen: set[int] = set()
+    stack = [root]
+    while stack and len(seen) < max_pages:
+        pgno = stack.pop()
+        if pgno <= 0 or pgno in seen:
+            continue
+        seen.add(pgno)
+        page = read_page(pgno)
+        if not page:
+            continue
+        kind = page[0]
+        if kind == LEAF_TABLE_PAGE:
+            leaves.add(pgno)
+            continue
+        if kind != INTERIOR_TABLE_PAGE or len(page) < 12:
+            continue
+        ncell = int.from_bytes(page[3:5], "big")
+        stack.append(int.from_bytes(page[8:12], "big"))      # con phải nhất
+        # Mảng con trỏ cell: mỗi ô 2 byte, trỏ tới cell bắt đầu bằng 4 byte số trang con.
+        ptr = 12
+        for _ in range(ncell):
+            if ptr + 2 > len(page):
+                break
+            off = int.from_bytes(page[ptr:ptr + 2], "big")
+            if off + 4 <= len(page):
+                stack.append(int.from_bytes(page[off:off + 4], "big"))
+            ptr += 2
+    return leaves
+

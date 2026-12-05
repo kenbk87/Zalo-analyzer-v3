@@ -5,17 +5,25 @@ import zipfile
 from pathlib import Path
 
 from tests.test_backups import (
-    android_chat_db, build_encrypted_android_backup, ios_source_files,
+    android_chat_db,
+    build_encrypted_android_backup,
+    ios_source_files,
     write_encrypted_itunes_manifest,
 )
 from zalo_analyzer.core.evidence.android_backup import (
     AndroidBackupLockedError,
+)
+from zalo_analyzer.core.evidence.android_backup import (
     verify_password as verify_android_password,
 )
 from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.itunes_backup import (
-    BackupLockedError, encryption_status,
-    verify_archive_password, verify_password as verify_itunes_password,
+    BackupLockedError,
+    encryption_status,
+    verify_archive_password,
+)
+from zalo_analyzer.core.evidence.itunes_backup import (
+    verify_password as verify_itunes_password,
 )
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 

@@ -1,26 +1,35 @@
 """AnalyzePage: chọn bằng chứng, chạy analyze_job, hiện tiến độ và log."""
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout,
-                               QLabel, QLineEdit, QPlainTextEdit, QProgressBar,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..components.cards import InfoBanner, Panel
+from ..components.cards import Panel
 from ..dialogs import PasswordDialog
 from ..job_listener import QtJobListener
 from ..theme.icons import make_icon
-from ..theme.tokens import FONT_SIZE
 
 if TYPE_CHECKING:
-    from ...context import AppContext
-    from ...domain.entities import AnalyzeRequest
+    pass
 
 
 
@@ -294,10 +303,8 @@ class AnalyzePage(QWidget):
                 self.log_view.appendPlainText("\n".join(self._buffer_log))
                 self._buffer_log.clear()
         elif event == "progress":
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 self.progress.setValue(int(float(payload)))
-            except (TypeError, ValueError):
-                pass
         elif event == "status":
             self._last_status = str(payload)
             self.status_lbl.setText(self._last_status)

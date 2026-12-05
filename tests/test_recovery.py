@@ -8,12 +8,23 @@ from collections import Counter
 from pathlib import Path
 
 from zalo_analyzer.core.db.sqlite_reader import SQLiteSource
+from zalo_analyzer.core.platforms.common import recover_contacts
 from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.recovery.journal import MAGIC, page_checksum
-from zalo_analyzer.core.recovery.labels import (STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT,
-                                                VALUE_LABELS, column_kind, describe)
+from zalo_analyzer.core.recovery.labels import (
+    STATUS_ATTR,
+    STATUS_DELETED,
+    STATUS_EDITED,
+    STATUS_SEEN,
+    STATUS_SENT,
+    VALUE_LABELS,
+    column_kind,
+    describe,
+)
 from zalo_analyzer.core.recovery.recover import RecoveryStats, recover_deleted
+from zalo_analyzer.core.recovery.sqlite_format import btree_leaf_pages
 from zalo_analyzer.core.recovery.wal import WalError, WalFile
+from zalo_analyzer.core.reporter import Reporter
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.dataframe import build_dataframe
 
@@ -454,9 +465,90 @@ class CoverageTests(unittest.TestCase):
 
     def test_parse_result_defaults_to_empty_manifest(self):
         from pathlib import Path
+
         from zalo_analyzer.core.models import ParseResult
         self.assertEqual(ParseResult(platform='android', source_dir=Path('.')).recovery, {})
 
 
+class TableScopeTests(unittest.TestCase):
+    """Phục hồi chỉ quét cây b-tree của CHÍNH bảng: trang của bảng khác cùng số cột không sinh bản ghi giả."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _contacts_db(self) -> Path:
+        db = self.root / "profile.sqlite"
+        c = sqlite3.connect(db)
+        c.execute("CREATE TABLE BuddyEntity (zaloid INTEGER, displayname TEXT, phoneNumber TEXT)")
+        c.execute("CREATE TABLE ProfileEntity (userid INTEGER, displayname TEXT, phone TEXT)")
+        c.execute("INSERT INTO BuddyEntity VALUES (222, 'Bạn A', '+84912223344')")
+        c.execute("INSERT INTO ProfileEntity VALUES (111, 'Chủ máy', '0901111222')")
+        c.commit()
+        c.close()
+        return db
+
+    def _roots(self, db: Path) -> dict[str, int]:
+        with SQLiteSource(db) as s:
+            return {name.lower(): root for name, root in s.root_pages().items()}
+
+    def test_contact_recovery_ignores_other_tables(self):
+        db = self._contacts_db()
+        with SQLiteSource(db) as s:
+            info, live = s.select_all("BuddyEntity")
+        cols = [r[1] for r in info]
+        roots = self._roots(db)
+        rows, stats = recover_deleted(db, info, None, live, key_column=cols[0],
+                                      root_page=roots["buddyentity"],
+                                      other_roots={n: r for n, r in roots.items() if n != "buddyentity"})
+        self.assertEqual(rows, [])
+        self.assertEqual(stats.db_pages_scanned, 1)      # chỉ trang lá của BuddyEntity
+        self.assertEqual(recover_contacts(db, Reporter()), [])
+
+    def test_leaf_pages_follow_interior_pages(self):
+        db = self.root / "big.db"
+        make_db(db, 400).close()
+        with open(db, "rb") as f:
+            head = f.read(100)
+        page_size = struct.unpack(">H", head[16:18])[0] or 65536
+
+        def read_page(pgno: int) -> bytes | None:
+            with open(db, "rb") as f:
+                f.seek((pgno - 1) * page_size)
+                data = f.read(page_size)
+            return data if len(data) == page_size else None
+
+        root = self._roots(db)["chatcontent"]
+        self.assertEqual(read_page(root)[0], 0x05)       # bảng lớn: trang gốc là trang TRONG
+        leaves = btree_leaf_pages(read_page, root)
+        self.assertGreater(len(leaves), 1)
+        self.assertNotIn(root, leaves)
+        self.assertTrue(all(read_page(p)[0] == 0x0D for p in leaves))
+
+    def test_deleted_row_still_recovered_with_scope(self):
+        db = self.root / "chat.db"
+        con = make_db(db, 400)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")
+        con.execute("DELETE FROM ChatContent WHERE rowid = 200")
+        con.commit()
+        snap = self.root / "snap"
+        snap.mkdir()
+        shutil.copy(db, snap / db.name)
+        shutil.copy(str(db) + "-wal", snap / (db.name + "-wal"))
+        con.close()
+        with SQLiteSource(snap / db.name) as s:
+            info, live = s.select_all("ChatContent")
+        roots = self._roots(snap / db.name)
+        rows, _ = recover_deleted(snap / db.name, info, "TimeStamp", live,
+                                  root_page=roots["chatcontent"],
+                                  other_roots={n: r for n, r in roots.items() if n != "chatcontent"})
+        self.assertIn(200, {r.rowid for r in rows})
+
+
 if __name__ == "__main__":
     unittest.main()
+

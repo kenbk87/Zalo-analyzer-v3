@@ -40,8 +40,7 @@ class NewCaseDialogTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_form_collects_metadata_and_requires_name(self) -> None:
-        from zalo_analyzer.qt.presentation.dialogs.case_create import (
-            NewCaseDialog)
+        from zalo_analyzer.qt.presentation.dialogs.case_create import NewCaseDialog
 
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "phone.ab"
@@ -83,8 +82,7 @@ class NewCaseDialogTests(unittest.TestCase):
 
     def test_case_info_dialog_stages_multiple_image_changes(self) -> None:
         from zalo_analyzer.qt.domain.entities import CaseSummary
-        from zalo_analyzer.qt.presentation.dialogs.case_info import (
-            CaseInfoDialog)
+        from zalo_analyzer.qt.presentation.dialogs.case_info import CaseInfoDialog
 
         with tempfile.TemporaryDirectory() as tmp:
             added = Path(tmp) / "anh-moi.png"

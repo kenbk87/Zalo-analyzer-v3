@@ -4,22 +4,39 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tests.test_backups import (
-    android_chat_db, build_encrypted_android_backup, ios_source_files,
+    android_chat_db,
+    build_encrypted_android_backup,
+    ios_source_files,
     write_encrypted_itunes_manifest,
 )
 from zalo_analyzer.core.evidence.android_backup import PasswordChecker as AndroidChecker
 from zalo_analyzer.core.evidence.gpu_search import (
-    GpuEnvironment, HashcatSearcher, _attempts_from_status, _candidate_index,
-    _cracked_from_files, _parse_devices, _parse_nvidia_line,
-    detect_gpu_environment, is_bundled_hashcat,
+    GpuEnvironment,
+    HashcatSearcher,
+    _attempts_from_status,
+    _candidate_index,
+    _cracked_from_files,
+    _hashcat_mask,
+    _parse_devices,
+    _parse_nvidia_line,
+    _plan_stages,
+    _sweep_stale,
+    detect_gpu_environment,
+    is_bundled_hashcat,
+    min_gpu_candidates,
 )
 from zalo_analyzer.core.evidence.itunes_backup import PasswordChecker as ItunesChecker
-from zalo_analyzer.core.evidence.password_search import PasswordSearchOptions
+from zalo_analyzer.core.evidence.password_search import (
+    COMMON_PASSWORDS,
+    PasswordSearchOptions,
+    mask_space_size,
+)
 from zalo_analyzer.qt.application.analyze_case import AnalyzeCaseUseCase
 
 
@@ -195,6 +212,121 @@ class GpuProgressTests(unittest.TestCase):
             self.assertEqual(_candidate_index(path, "abc123"), 2)
             self.assertEqual(_candidate_index(path, "missing"), 0)
 
+
+class GpuPlannerTests(unittest.TestCase):
+    def test_uses_native_mask_when_it_fits_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            options = PasswordSearchOptions(
+                use_common=False, use_pin=False, variants=False,
+                mask="?u?l?l?l", max_attempts=10_000_000)
+            stages = _plan_stages(Path(tmp), options)
+            self.assertEqual(len(stages), 1)
+            self.assertEqual(stages[0].pre[:2], ("-a", "3"))
+            self.assertEqual(stages[0].post, ("?u?l?l?l",))
+            self.assertEqual(stages[0].count, mask_space_size(options.mask))
+
+    def test_custom_charset_symbols_are_emitted_before_hash(self) -> None:
+        mask, flags = _hashcat_mask("?a?a")
+        self.assertEqual(mask, "?1?1")
+        self.assertEqual(len(flags), 1)
+        self.assertEqual(flags[0][0], "1")
+
+    def test_mask_too_large_for_budget_falls_back_to_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            options = PasswordSearchOptions(
+                use_common=False, use_pin=False, variants=False,
+                mask="?d?d?d", max_attempts=100)
+            stages = _plan_stages(Path(tmp), options)
+            self.assertEqual(len(stages), 1)
+            self.assertEqual(stages[0].pre, ("-a", "0"))
+            self.assertIsNotNone(stages[0].wordlist)
+            assert stages[0].wordlist is not None
+            lines = stages[0].wordlist.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 100)
+
+    def test_default_pin_uses_native_increment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            options = PasswordSearchOptions(
+                words=(), use_common=False, use_pin=True, variants=False,
+                max_attempts=2_000_000)
+            stages = _plan_stages(Path(tmp), options)
+            self.assertEqual(len(stages), 1)
+            self.assertEqual(stages[0].post, ("?d" * 6,))
+            self.assertIn("--increment-min", stages[0].pre)
+            self.assertIn("--increment-max", stages[0].pre)
+            self.assertEqual(stages[0].count, 1_110_000)
+
+    def test_common_passwords_run_before_native_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            options = PasswordSearchOptions(
+                words=(), use_common=True, use_pin=True, variants=False,
+                max_attempts=2_000_000)
+            stages = _plan_stages(Path(tmp), options)
+            self.assertEqual([stage.pre[0] for stage in stages], ["-a", "-a"])
+            self.assertEqual(stages[0].pre, ("-a", "0"))
+            self.assertEqual(stages[0].count, len(COMMON_PASSWORDS))
+            self.assertEqual(stages[1].post, ("?d" * 6,))
+
+    def test_rules_expand_wordlist_on_gpu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            words = tuple("w%d" % index for index in range(200))
+            options = PasswordSearchOptions(
+                words=words, use_common=False, use_pin=False, variants=False,
+                max_attempts=1_000_000, rules="best66.rule")
+            stages = _plan_stages(Path(tmp), options)
+            self.assertEqual(len(stages), 1)
+            self.assertEqual(stages[0].pre, ("-a", "0", "-r", "best66.rule"))
+            self.assertEqual(stages[0].count, 13_200)
+
+    def test_hybrid_appends_suffix_on_gpu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            words = tuple("w%d" % index for index in range(100))
+            options = PasswordSearchOptions(
+                words=words, use_common=False, use_pin=False, variants=False,
+                max_attempts=20_000, suffix_mask="?d?d")
+            stages = _plan_stages(Path(tmp), options)
+            self.assertEqual(len(stages), 1)
+            self.assertEqual(stages[0].pre, ("-a", "6"))
+            self.assertEqual(stages[0].post[0].endswith("words.txt"), True)
+            self.assertEqual(stages[0].post[1], "?d?d")
+            self.assertEqual(stages[0].count, 10_000)
+
+    def test_rules_and_suffix_are_separate_stages(self) -> None:
+        # -a 6 áp rules sau mask, nên phải tách hai lượt để tập ứng viên đúng ý.
+        with tempfile.TemporaryDirectory() as tmp:
+            words = tuple("w%d" % index for index in range(100))
+            options = PasswordSearchOptions(
+                words=words, use_common=False, use_pin=False, variants=False,
+                max_attempts=20_000, rules="best66.rule", suffix_mask="?d")
+            stages = _plan_stages(Path(tmp), options)
+            self.assertEqual([stage.pre[:2] for stage in stages],
+                             [("-a", "0"), ("-a", "6")])
+            self.assertEqual([stage.count for stage in stages], [6_600, 1_000])
+
+    def test_stale_sessions_are_swept_but_recent_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_dir = root / "zalo-abc-old"
+            recent_dir = root / "zalo-abc-recent"
+            old_file = root / "zalo-abc-old-0.restore"
+            other = root / "zalo-def-old"
+            for path in (old_dir, recent_dir, other):
+                path.mkdir()
+            old_file.write_text("x", encoding="utf-8")
+            stale = time.time() - 8 * 24 * 60 * 60
+            for path in (old_dir, old_file, other):
+                os.utime(path, (stale, stale))
+            _sweep_stale(root, "abc")
+            self.assertFalse(old_dir.exists())
+            self.assertFalse(old_file.exists())
+            self.assertTrue(recent_dir.exists())
+            self.assertTrue(other.exists())
+
+    def test_mode_specific_gpu_threshold(self) -> None:
+        self.assertEqual(min_gpu_candidates(14800), 1)
+        self.assertEqual(min_gpu_candidates(18900), 1_000)
+        self.assertEqual(min_gpu_candidates(18900, 200), 200)
+        self.assertEqual(min_gpu_candidates(18900, 10_000_000), 1_000)
 
 @unittest.skipUnless(os.environ.get("HASHCAT_TEST_PATH"),
                      "đặt HASHCAT_TEST_PATH để chạy kiểm thử GPU thật")

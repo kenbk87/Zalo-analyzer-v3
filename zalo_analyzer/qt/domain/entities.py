@@ -79,6 +79,8 @@ class CaseSummary:
     priority: str = "normal"
     sample_images: tuple[dict, ...] = ()
     thumbnail: bytes = b""     # PNG đại diện của ảnh mẫu đầu tiên (nếu có)
+    schema_state: str = "ok"   # ok | older | missing | newer (xem CaseStore.schema)
+    schema_warning: str = ""   # câu ngắn khi tệp do bản khác tạo ("" = bình thường)
 
     @property
     def is_closed(self) -> bool:
@@ -111,6 +113,7 @@ class CaseSummary:
             ("Nhãn", ", ".join(self.tags)),
             ("Ưu tiên", self.priority_label if self.priority != "normal" else ""),
             ("Ảnh mẫu", f"{len(self.sample_images)} ảnh" if self.sample_images else ""),
+            ("Tương thích tệp", self.schema_warning),
         ]
         return [(label, value.strip()) for label, value in rows
                 if value and value.strip()]
@@ -140,7 +143,8 @@ class MessageRow:
     row_id: int
     time: str = ""
     direction: str = ""      # 'Gửi' | 'Nhận'
-    status: str = ""         # '' | 'Đã gửi' | 'Đã xem' | 'Đã thu hồi' | 'Đã xóa' | 'Đổi thuộc tính'
+    status: str = ""         # nhãn trong core.recovery.labels: 'Đã gửi', 'Đã xem',
+                             # 'Đã bị sửa/thu hồi', 'Đã bị xóa', 'Đổi thuộc tính'
     sender_name: str = ""
     receiver_name: str = ""
     content: str = ""

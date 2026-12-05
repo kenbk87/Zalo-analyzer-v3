@@ -65,7 +65,7 @@ class WalFile:
         self.frame_count = (self.path.stat().st_size - HEADER_SIZE) // (FRAME_HEADER + ps)
 
     def frames(self) -> list[WalFrame]:
-        ps, fsz = self.page_size, FRAME_HEADER + self.page_size
+        fsz = FRAME_HEADER + self.page_size
         raw: list[tuple[int, int, int, str, int]] = []
         s0, s1 = self._start
         chain, last_commit = self.header_ok, -1

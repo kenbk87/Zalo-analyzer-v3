@@ -5,7 +5,7 @@ Tầng domain chỉ mô tả dữ liệu; việc gọi mạng, lưu token… n�
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 @dataclass(frozen=True)
@@ -37,7 +37,7 @@ class UserAccount:
             return True
         if self.expires_at <= 0:
             return True
-        return datetime.now(timezone.utc).timestamp() >= self.expires_at - skew_seconds
+        return datetime.now(UTC).timestamp() >= self.expires_at - skew_seconds
 
 
 def empty_account() -> UserAccount:

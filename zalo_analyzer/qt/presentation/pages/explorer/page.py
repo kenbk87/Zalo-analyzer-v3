@@ -10,13 +10,14 @@ này chỉ còn điều phối.
 """
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
-                               QPushButton, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
+from .....core.store.case_store import CaseSchemaError
 from ....domain.entities import ExportRequest
 from ...components.cards import InfoBanner
 from ...dialogs.detail import RecordDetailDialog
@@ -24,12 +25,11 @@ from ...dialogs.export import ExportDialog
 from ...job_listener import QtJobListener
 from ...theme.icons import make_icon
 from .cells import call_cells, contact_cells, fmt_int, message_cells
-from .columns import (CALL_COLUMNS, CONTACT_COLUMNS, MESSAGE_COLUMNS,
-                      PAGE_SIZE)
+from .columns import CALL_COLUMNS, CONTACT_COLUMNS, MESSAGE_COLUMNS, PAGE_SIZE
 from .dataset_tab import DatasetTab
 
 if TYPE_CHECKING:
-    from ....context import AppContext
+    pass
 
 
 class ExplorerPage(QWidget):
@@ -174,6 +174,14 @@ class ExplorerPage(QWidget):
         self.case_opened.emit(str(path))
         try:
             self._meta = self._ctx.case_repo.meta(path)
+        except CaseSchemaError as exc:
+            # Bản mới hơn: hiện đúng lời khuyên, không phải lỗi SQL thô.
+            self._meta = {}
+            self.banner.setText(str(exc))
+            self.banner.setVisible(True)
+            for tab in (self.tab_messages, self.tab_contacts, self.tab_calls):
+                tab.reset()
+            return
         except Exception as exc:  # noqa: BLE001
             self._meta = {}
             self.banner.setText(f"Không đọc được case: {exc}")
@@ -334,10 +342,8 @@ class ExplorerPage(QWidget):
         if event == "log":
             return
         if event == "progress":
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 self.banner.setText(f"Đang xuất dữ liệu… {int(float(payload))}%")
-            except (TypeError, ValueError):
-                pass
         elif event == "done":
             data = payload if isinstance(payload, dict) else {}
             path = str(data.get("file") or data.get("path") or "")
@@ -346,10 +352,9 @@ class ExplorerPage(QWidget):
                 self._meta.setdefault("audit", [])
                 self._meta["audit"].extend(created)
                 if self._case is not None:
-                    try:  # audit phải nằm trong case DB, không chỉ trong RAM
+                    # audit phải nằm trong case DB, không chỉ trong RAM
+                    with contextlib.suppress(Exception):
                         self._ctx.case_repo.append_audit(self._case, created)
-                    except Exception:  # noqa: BLE001
-                        pass
             self.banner.setText("Đã xuất: " + (path or "xong"))
             name = Path(path).name if path else "xong"
             self.notify.emit("Đã xuất dữ liệu: " + name, "success")

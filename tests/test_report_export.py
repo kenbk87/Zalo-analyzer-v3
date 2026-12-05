@@ -12,7 +12,6 @@ from unittest.mock import patch
 
 from zalo_analyzer.core.services.report_service import ReportService
 
-
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / "Report.docx"
 CONTEXT = {

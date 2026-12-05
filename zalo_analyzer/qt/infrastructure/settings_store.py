@@ -5,8 +5,6 @@ tên tổ chức và ứng dụng lấy từ config.constants để đồng nh�
 """
 from __future__ import annotations
 
-from typing import Any
-
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME
 
 from ..domain.protocols import SettingsStore

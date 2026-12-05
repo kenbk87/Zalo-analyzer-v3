@@ -32,8 +32,13 @@ class AnalyzeCaseUseCase:
         Khi hashcat có sẵn, danh sách lớn được thử trên GPU; nếu không, tự quay lại CPU.
         """
         from zalo_analyzer.core.evidence import android_backup, itunes_backup
+        from zalo_analyzer.core.evidence.extractor import default_work_root
         from zalo_analyzer.core.evidence.gpu_search import (
-            GpuSearchError, GpuSnapshot, HashcatSearcher, detect_gpu_environment,
+            GpuSearchError,
+            GpuSnapshot,
+            HashcatSearcher,
+            detect_gpu_environment,
+            min_gpu_candidates,
         )
         from zalo_analyzer.core.evidence.password_search import search_password
 
@@ -66,7 +71,10 @@ class AnalyzeCaseUseCase:
                             options, on_progress, stop, on_gpu,
                             device_name=device.name if device else "",
                             memory_total=device.memory_total if device else 0,
-                            min_candidates=getattr(options, "gpu_min_candidates", 10_000))
+                            min_candidates=min_gpu_candidates(
+                                mode, getattr(options, "gpu_min_candidates", 10_000)),
+                            work_dir=(getattr(options, "work_dir", "")
+                                      or str(default_work_root() / "hashcat")))
                     except GpuSearchError:
                         return cpu("GPU gặp lỗi — đang dò lại bằng CPU.")
                     if result is not None:

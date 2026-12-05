@@ -105,6 +105,7 @@ class CasesPageSelectionTest(unittest.TestCase):
         from unittest.mock import patch
 
         from PySide6.QtWidgets import QDialog
+
         from zalo_analyzer.qt.presentation.pages import cases as cases_mod
 
         values = {

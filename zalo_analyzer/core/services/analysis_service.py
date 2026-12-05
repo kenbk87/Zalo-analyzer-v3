@@ -4,24 +4,34 @@ from __future__ import annotations
 from pathlib import Path
 
 from zalo_analyzer.core.evidence.android_backup import (
-    is_android_backup, extract_zalo as extract_android_backup,
+    extract_zalo as extract_android_backup,
+)
+from zalo_analyzer.core.evidence.android_backup import (
+    is_android_backup,
 )
 from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.extractor import extract_archive, prepare_workdir
-from zalo_analyzer.core.evidence.itunes_backup import (
-    extract_zalo as extract_itunes_backup, extract_zalo_from_archive, is_backup_dir,
-)
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.evidence.integrity import AuditLog
+from zalo_analyzer.core.evidence.itunes_backup import (
+    extract_zalo as extract_itunes_backup,
+)
+from zalo_analyzer.core.evidence.itunes_backup import (
+    extract_zalo_from_archive,
+    is_backup_dir,
+)
 from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
-from zalo_analyzer.core.services.attachments import (
-    build_directory_index, index_archive_names, keep_used_sources, referenced_basenames,
-)
 from zalo_analyzer.core.platforms.base import ParserError
 from zalo_analyzer.core.platforms.detector import PlatformInfo, detect_platform
 from zalo_analyzer.core.platforms.ios import IOSParser
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
+from zalo_analyzer.core.services.attachments import (
+    build_directory_index,
+    index_archive_names,
+    keep_used_sources,
+    referenced_basenames,
+)
 
 
 class PlatformNotFoundError(ParserError):
@@ -123,10 +133,10 @@ class AnalysisService:
                 for label, prefix in collector.media_roots():
                     result.attachments.append(AttachmentSource(label, archive=archive, archive_prefix=prefix))
             for acct in result.accounts:
-                prefix = collector.ios_documents.get(acct.id)
-                if result.platform == "ios" and prefix:
+                doc_prefix = collector.ios_documents.get(acct.id)
+                if result.platform == "ios" and doc_prefix:
                     result.attachments.append(AttachmentSource(f"Documents/{acct.id}", archive=archive,
-                                                               archive_prefix=prefix))
+                                                               archive_prefix=doc_prefix))
             index_archive_names(collector.media_names, result.attachments, result.attachment_files)
             result.attachments, result.attachment_files = keep_used_sources(
                 result.attachments, result.attachment_files, result.referenced_names)

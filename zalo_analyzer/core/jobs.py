@@ -8,6 +8,7 @@ import re
 import threading
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
@@ -16,11 +17,14 @@ from zalo_analyzer.core.reporter import Reporter
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.export_service import ExportService
 from zalo_analyzer.core.store.case_store import (
-    CaseStore, CaseWriter, Query, add_sample_images, attachments_from_meta,
+    CaseStore,
+    CaseWriter,
+    Query,
+    add_sample_images,
+    attachments_from_meta,
     update_meta,
 )
 from zalo_analyzer.core.timeutil import format_ms, format_tz
-
 
 SMALL_EXPORT = 200_000     # tới ngưỡng này thì xuất qua DataFrame (giữ định dạng đầy đủ), trên nữa thì ghi theo lô
 DATASETS = ("messages", "contacts", "profile", "calls", "conversations", "logs")
@@ -65,7 +69,7 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
     tags = p.get("tags") or []
     if isinstance(tags, str):
         tags = tags.split(",")
-    case_info = {
+    case_info: dict[str, Any] = {
         "case_name": case_name or source.stem or source.name or "Hồ sơ",
         "case_number": str(p.get("case_number") or "").strip(),
         "owner": str(p.get("owner") or "").strip(),

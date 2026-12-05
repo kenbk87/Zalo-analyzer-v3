@@ -7,7 +7,12 @@ from pathlib import Path
 from tests.test_core import SAMPLE
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.parsers.binnet import (
-    binnet_to_dict, binnet_views, describe_binnet, dump_binnet, parse_binnet, render_binnet,
+    binnet_to_dict,
+    binnet_views,
+    describe_binnet,
+    dump_binnet,
+    parse_binnet,
+    render_binnet,
 )
 
 

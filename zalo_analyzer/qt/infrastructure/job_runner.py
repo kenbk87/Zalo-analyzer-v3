@@ -16,15 +16,19 @@ from __future__ import annotations
 
 import time
 import traceback
-from dataclasses import asdict
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock, Thread
-from typing import Any, Callable
+from typing import Any
 
 from ..domain.entities import (
-    AnalyzeRequest, ExportRequest, JobStatus, ReportRequest,
+    AnalyzeRequest,
+    ExportRequest,
+    JobStatus,
+    ReportRequest,
 )
 from ..domain.protocols import JobListener
+
 
 # ----------------------------------------------------------------- lazy imports
 def _core_modules():
@@ -194,9 +198,10 @@ class JobRunner:
 
     def _run_report(self, listener: JobListener, job_id: int,
                     req: ReportRequest) -> None:
-        from .report_template import ensure_report_template
         from zalo_analyzer.core.services.report_service import ReportService
         from zalo_analyzer.core.store.case_store import CaseStore
+
+        from .report_template import ensure_report_template
 
         self._emit(listener, "status", "Đang chuẩn bị báo cáo")
         self._emit(listener, "progress", 5)
@@ -256,8 +261,7 @@ class JobRunner:
 
     def _invoke(self, fn, params: dict, listener: JobListener, job_id: int) -> dict:
         """Gọi một hàm job của core, cầu nối callback Reporter -> JobListener."""
-        jobs, AuditLog, Reporter = _core_modules()
-        audit = AuditLog()
+        jobs, _AuditLog, Reporter = _core_modules()
 
         def log(msg: str) -> None:
             if self._is_cancelled(job_id):

@@ -5,9 +5,9 @@ import hashlib
 import json
 import platform
 import sys
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
 
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION
 
@@ -47,7 +47,7 @@ class AuditLog:
         self.add("start", environment_info())
 
     @classmethod
-    def from_entries(cls, entries: list[dict]) -> "AuditLog":
+    def from_entries(cls, entries: list[dict]) -> AuditLog:
         """Dựng lại nhật ký từ danh sách đã lưu (không thêm mục 'start' mới)."""
         obj = cls.__new__(cls)
         obj.entries = list(entries)
@@ -82,7 +82,7 @@ class AuditLog:
                 prev = str(existing["hash"])
                 break
         entry = {
-            "time_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "time_utc": datetime.now(UTC).isoformat(timespec="seconds"),
             "action": action,
             "detail": detail,
             "prev": prev,

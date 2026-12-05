@@ -4,19 +4,36 @@ from __future__ import annotations
 from pathlib import Path
 
 from zalo_analyzer.config.constants import (
-    IOS_APP_STATE_DB, IOS_CHAT_DB, IOS_CHATGROUP_DB, IOS_CHAT_DBS_DIR, IOS_PROFILE_DB, IOS_ZALO_BUNDLE_ID,
+    IOS_APP_STATE_DB,
+    IOS_CHAT_DB,
+    IOS_CHAT_DBS_DIR,
+    IOS_CHATGROUP_DB,
+    IOS_PROFILE_DB,
+    IOS_ZALO_BUNDLE_ID,
     SQLITE_SUFFIXES,
 )
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
-from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    conversation_id_from_filename, convert_rows, discover_phones, emit_messages, load_table, normalize_phone,
-    read_conversation_dbs, recover_contacts, recovered_messages, relative_source, safe_query, to_int, to_text, ts_to_ms,
+    conversation_id_from_filename,
+    convert_rows,
+    discover_phones,
+    emit_messages,
+    load_table,
+    normalize_phone,
+    read_conversation_dbs,
+    recover_contacts,
+    recovered_messages,
+    relative_source,
+    safe_query,
+    to_int,
+    to_text,
+    ts_to_ms,
 )
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 
 _PROFILE_CONTACT_SQL = (
     "SELECT zaloid, displayname FROM BuddyEntity WHERE zaloid NOT IN (SELECT userid FROM ProfileEntity) "
@@ -48,10 +65,13 @@ class IOSParser(ZaloParser):
         account_dirs = self._find_account_dirs(app_dir)
         loose = self._loose_conversation_dbs(app_dir)
         with self.reporter.stage("Đọc tin nhắn Zalo", 10, 92):
+            produced = 0
             if account_dirs or loose:
-                self._parse_per_conversation(result, app_dir, account_dirs, loose, coverage)
-            # Có ảnh vừa có chat_dbs vừa có chat.sqlite: chỉ đọc tiếp bản một-file khi bản kia không cho tin nhắn
-            if result.message_count == 0 and (not account_dirs or self._has_single_db(app_dir)):
+                produced = self._parse_per_conversation(result, app_dir, account_dirs, loose, coverage)
+            # Có ảnh vừa có chat_dbs vừa có chat.sqlite: chỉ đọc tiếp bản một-file khi bản kia không cho tin nhắn.
+            # Dùng số tin đã đọc chứ không dùng message_count: khi ghi thẳng xuống case DB (sink),
+            # tin nhắn đã chuyển sang writer nên message_count luôn bằng 0.
+            if not produced and (not account_dirs or self._has_single_db(app_dir)):
                 self.reporter.log("Đọc từ chat.sqlite / chatgroup.sqlite")
                 self._parse_single_db(result, app_dir, coverage)
 
@@ -252,16 +272,18 @@ class IOSParser(ZaloParser):
 
     def _parse_per_conversation(self, result: ParseResult, app_dir: Path, account_dirs: list[Path],
                                 loose: list[tuple[int | None, Path]],
-                                coverage: RecoveryCoverage | None = None) -> None:
+                                coverage: RecoveryCoverage | None = None) -> int:
+        """Đọc các DB hội thoại; trả về số tin nhắn đã đọc (0 nếu không có DB nào)."""
         jobs = list(loose)
         for acct_dir in account_dirs:
             owner = to_int(acct_dir.name)
             result.accounts.append(Account(owner or 0, result.name_of(owner), acct_dir))
             for suffix in SQLITE_SUFFIXES:
                 jobs += [(owner, p) for p in self.index.files_ending(suffix, under=acct_dir) if is_sqlite_file(p)]
-        msgs, result.conversation_count = read_conversation_dbs(jobs, app_dir, self.reporter, self.recover,
-                                                               sink=self.sink, coverage=coverage)
+        msgs, result.conversation_count, produced = read_conversation_dbs(
+            jobs, app_dir, self.reporter, self.recover, sink=self.sink, coverage=coverage)
         emit_messages(result, msgs, self.sink)
+        return produced
 
     # -- biến thể 2 -----------------------------------------------------------
     def _parse_single_db(self, result: ParseResult, app_dir: Path,

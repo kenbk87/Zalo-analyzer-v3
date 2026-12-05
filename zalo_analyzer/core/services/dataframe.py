@@ -11,7 +11,7 @@ import pandas as pd
 from zalo_analyzer.config.constants import COLUMN_LABELS, DEFAULT_TZ_HOURS, OPTIONAL_COLUMNS
 from zalo_analyzer.core.models import ParseResult
 from zalo_analyzer.core.services.attachments import direction_of, resolve_attachment
-from zalo_analyzer.core.timeutil import format_times, format_tz, time_label
+from zalo_analyzer.core.timeutil import format_times, time_label
 
 __all__ = ["build_dataframe", "format_times", "time_label"]
 

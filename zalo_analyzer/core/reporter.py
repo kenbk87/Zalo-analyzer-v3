@@ -1,9 +1,9 @@
 """Kênh báo tiến độ/log trung lập với giao diện (core không import Qt)."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable, Iterator
 
 
 @dataclass
@@ -38,7 +38,7 @@ class Reporter:
         self.progress(round(mapped, 2))
 
     @contextmanager
-    def stage(self, label: str, lo: float = 0.0, hi: float = 100.0) -> Iterator["Reporter"]:
+    def stage(self, label: str, lo: float = 0.0, hi: float = 100.0) -> Iterator[Reporter]:
         """Mở một bước có tên: tiến độ phía trong được ánh xạ vào đoạn [lo, hi] của stage cha."""
         prev = self._span
         base_lo, base_hi = prev

@@ -4,37 +4,66 @@ Module này không gửi dữ liệu ra ngoài. Bản phát hành có kèm hashc
 ứng dụng ưu tiên bản kèm sẵn, sau đó mới đến hashcat người dùng chọn, HASHCAT_PATH hoặc
 PATH. Nếu không có hashcat/GPU, lớp gọi quay lại dò bằng CPU như trước.
 
-Ứng viên được ghi vào thư mục tạm, hashcat đọc từ đó và trả mật khẩu qua outfile tạm.
-Thư mục tạm (kể cả potfile) bị xóa trong finally; mật khẩu không được ghi log.
+Ứng viên đơn giản được ghi ra tệp; không gian mask/charset/PIN để hashcat tự sinh
+bằng -a 3, từ điển có thể mở rộng bằng rules và hybrid (từ + hậu tố). Khi truyền
+work_dir, potfile/restore được giữ lại để lần chạy sau resume; thư mục tạm dùng
+một lần vẫn bị xóa trong finally. Mật khẩu không được ghi log.
 """
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import os
 import re
-import secrets
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from typing import Callable
 
-from .password_search import PasswordSearchOptions, PasswordSearchResult, iter_candidates
+from .password_search import (
+    _MASK_SETS,
+    COMMON_PASSWORDS,
+    PasswordSearchOptions,
+    PasswordSearchResult,
+    _word_variants,
+    charset_space_size,
+    load_wordlist,
+    mask_candidates,
+    mask_space_size,
+    pin_space_size,
+)
 
 __all__ = [
     "GpuDevice", "GpuEnvironment", "GpuSnapshot", "GpuSearchError",
     "HashcatSearcher", "detect_gpu_environment", "find_hashcat",
-    "is_bundled_hashcat", "read_nvidia_metrics",
+    "is_bundled_hashcat", "min_gpu_candidates", "read_nvidia_metrics",
 ]
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Dưới ngưỡng này, thời gian khởi động hashcat lớn hơn lợi ích GPU.
 MIN_GPU_CANDIDATES = 10_000
-_ENV_CACHE: dict[tuple[str, float], "GpuEnvironment"] = {}
+# Mode 14800 (iTunes) dùng PBKDF2 rất chậm: CPU chỉ ~0,2 H/s so với GPU hàng trăm H/s.
+_ALWAYS_GPU_MODES = frozenset({14800})
+_ENV_CACHE: dict[tuple[str, float], GpuEnvironment] = {}
+
+
+def min_gpu_candidates(mode: int, configured: int = MIN_GPU_CANDIDATES) -> int:
+    """Ngưỡng tối thiểu để dùng GPU, điều chỉnh theo mode hashcat.
+
+    iTunes (14800) luôn có lợi trên GPU nên hạ ngưỡng xuống 1. Các mode khác
+    chỉ cần đủ việc để bù thời gian khởi động hashcat; mức trần 1.000 tránh
+    việc người dùng đặt ngưỡng quá cao khiến GPU không bao giờ được dùng.
+    """
+    if int(mode) in _ALWAYS_GPU_MODES:
+        return 1
+    return max(1, min(int(configured), 1_000))
 
 
 class GpuSearchError(Exception):
@@ -226,7 +255,7 @@ def detect_gpu_environment(hashcat_path: str = "", refresh: bool = False) -> Gpu
             return env
         devices = _parse_devices((proc.stdout or "") + "\n" + (proc.stderr or ""))
     if not devices:
-        if proc.returncode != 0:
+        if proc is None or proc.returncode != 0:
             env = GpuEnvironment(hashcat=exe, error="hashcat không nhận diện được GPU")
         else:
             env = GpuEnvironment(hashcat=exe, error="hashcat không thấy thiết bị GPU")
@@ -399,8 +428,255 @@ def _cracked_from_files(outfile: Path, potfile: Path) -> str:
     return ""
 
 
+# --------------------------------------------------------------------------- #
+# Kế hoạch tấn công: ứng viên đơn giản ghi ra tệp, không gian lớn để hashcat tự sinh.
+# --------------------------------------------------------------------------- #
+_RULE_ESTIMATE = 66          # best66.rule có 66 quy tắc
+_MAX_CHARSET_LENGTH = 16
+_MAX_PIN_LENGTH = 12
+
+
+@dataclass(frozen=True)
+class _Stage:
+    """Một lượt hashcat: tham số trước/sau tệp hash và số ứng viên dự kiến."""
+
+    label: str
+    pre: tuple[str, ...]
+    post: tuple[str, ...]
+    count: int
+    wordlist: Path | None = None
+
+
+def _charset_argument(chars: str) -> str:
+    """Bộ ký tự sang cú pháp hashcat (dấu ? phải nhân đôi)."""
+    return "".join("??" if ch == "?" else ch for ch in chars)
+
+
+def _hashcat_mask(mask: str) -> tuple[str, list[tuple[str, str]]]:
+    """Đổi mask kiểu Python (?d ?l ?u ?a ?s ?x) sang mask hashcat.
+
+    Trả về (mask, danh sách (số hiệu charset, bộ ký tự)). ?d/?l/?u/?x dùng
+    builtin tương ứng; ?a và ?s dùng charset tùy chỉnh vì nội dung khác
+    builtin cùng tên của hashcat.
+    """
+    text = (mask or "").strip()
+    custom: dict[str, str] = {}
+    flags: list[tuple[str, str]] = []
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "?" and i + 1 < len(text):
+            nxt = text[i + 1]
+            if nxt == "?":
+                out.append("??")
+                i += 2
+                continue
+            low = nxt.lower()
+            chars = _MASK_SETS.get(low)
+            if chars is not None:
+                if low in ("d", "l", "u"):
+                    out.append("?" + low)
+                elif low == "x":
+                    out.append("?h")
+                else:
+                    if low not in custom:
+                        symbol = str(len(custom) + 1)
+                        custom[low] = symbol
+                        flags.append((symbol, _charset_argument(chars)))
+                    out.append("?" + custom[low])
+                i += 2
+                continue
+        out.append("??" if ch == "?" else ch)
+        i += 1
+    return "".join(out), flags
+
+
+def _iter_words(words: list[str], variants: bool):
+    """Ứng viên từ danh sách từ, kèm biến thể hoa/thường/hậu tố nếu bật."""
+    for word in words:
+        if variants:
+            yield from _word_variants(word)
+        else:
+            yield word
+
+
+def _iter_hybrid(words: list[str], mask: str):
+    """Ứng viên hybrid (từ + hậu tố) khi không đủ chỗ cho hashcat -a 6."""
+    for word in words:
+        for suffix in mask_candidates(mask):
+            yield word + suffix
+
+
+def _iter_charset(chars: tuple[str, ...], low: int, high: int):
+    for length in range(low, high + 1):
+        for combo in itertools.product(chars, repeat=length):
+            yield "".join(combo)
+
+
+def _iter_pin(low: int, high: int):
+    for length in range(low, high + 1):
+        for combo in itertools.product(string.digits, repeat=length):
+            yield "".join(combo)
+
+
+_STALE_SECONDS = 7 * 24 * 60 * 60
+
+
+def _sweep_stale(root: Path, target: str) -> None:
+    """Dọn session/restore cũ (>7 ngày) của cùng hash để thư mục không phình ra."""
+    now = time.time()
+    for path in root.glob("zalo-" + target + "*"):
+        try:
+            if now - path.stat().st_mtime <= _STALE_SECONDS:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _plan_stages(root: Path, options: PasswordSearchOptions,
+                 stop: Event | None = None) -> list[_Stage]:
+    """Chia phạm vi dò thành các lượt hashcat, ưu tiên không gian sinh tự nhiên.
+
+    Mỗi lượt bị giới hạn bởi ngân sách còn lại (`max_attempts`). Không gian
+    mask/charset/PIN vừa ngân sách được hashcat sinh bằng -a 3; phần còn lại
+    ghi ra tệp như trước để giữ đúng giới hạn lượt thử.
+    """
+    budget = max(0, int(options.max_attempts))
+    stages: list[_Stage] = []
+    pending: list = []
+    seen: set[str] = set()
+
+    def flush() -> None:
+        nonlocal budget
+        if not pending or budget <= 0:
+            pending.clear()
+            return
+        limit = budget
+        path = root / ("candidates%d.txt" % len(stages))
+        written = 0
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                for source in pending:
+                    for candidate in source:
+                        if written >= limit:
+                            break
+                        if stop is not None and stop.is_set():
+                            break
+                        text = str(candidate)
+                        if not text or text in seen:
+                            continue
+                        seen.add(text)
+                        fh.write(text + "\n")
+                        written += 1
+                    if written >= limit or (stop is not None and stop.is_set()):
+                        break
+        except OSError as exc:
+            raise GpuSearchError("Không tạo được danh sách ứng viên tạm") from exc
+        pending.clear()
+        if written:
+            budget = limit - written
+            stages.append(_Stage("danh sách", ("-a", "0"), (str(path),), written, path))
+
+    words = [str(word) for word in options.words if str(word)]
+    if options.wordlist_path:
+        words.extend(load_wordlist(options.wordlist_path))
+
+    if words:
+        suffix = options.suffix_mask.strip()
+        # hashcat -a 6 áp rules SAU khi ghép mask, nên rules + hậu tố phải chạy thành
+        # hai lượt riêng để tập ứng viên đúng như người dùng mong đợi (và rẻ hơn).
+        rules_done = False
+        if options.rules:
+            count = len(words) * _RULE_ESTIMATE
+            if count <= budget:
+                flush()
+                path = root / "words.txt"
+                path.write_text("\n".join(dict.fromkeys(words)) + "\n", encoding="utf-8")
+                stages.append(_Stage("từ điển + rules",
+                                     ("-a", "0", "-r", options.rules), (str(path),), count))
+                budget -= count
+                rules_done = True
+        if suffix:
+            space = mask_space_size(suffix)
+            count = len(words) * space
+            if space and count <= budget:
+                flush()
+                path = root / "words.txt"
+                path.write_text("\n".join(dict.fromkeys(words)) + "\n", encoding="utf-8")
+                mask, flags = _hashcat_mask(suffix)
+                pre = ["-a", "6"]
+                for symbol, value in flags:
+                    pre += ["-" + symbol, value]
+                stages.append(_Stage("hybrid", tuple(pre), (str(path), mask), count))
+                budget -= count
+            else:
+                pending.append(_iter_hybrid(words, suffix))
+        elif not rules_done:
+            pending.append(_iter_words(words, options.variants))
+
+    mask = options.mask.strip()
+    if mask:
+        space = mask_space_size(mask)
+        if space and space <= budget:
+            flush()
+            converted, flags = _hashcat_mask(mask)
+            pre = ["-a", "3"]
+            for symbol, value in flags:
+                pre += ["-" + symbol, value]
+            stages.append(_Stage("mask", tuple(pre), (converted,), space))
+            budget -= space
+        else:
+            pending.append(mask_candidates(mask))
+
+    chars = tuple(dict.fromkeys(options.charset or ""))
+    if chars:
+        low = max(1, min(options.charset_min, options.charset_max))
+        high = min(_MAX_CHARSET_LENGTH, max(options.charset_min, options.charset_max))
+        space = charset_space_size(options.charset, low, high)
+        if space and space <= budget:
+            flush()
+            pre = ["-a", "3", "-1", _charset_argument("".join(chars)),
+                   "--increment", "--increment-min", str(low),
+                   "--increment-max", str(high)]
+            stages.append(_Stage("bộ ký tự", tuple(pre), ("?1" * high,), space))
+            budget -= space
+        else:
+            pending.append(_iter_charset(chars, low, high))
+
+    if options.use_common:
+        pending.append(iter(COMMON_PASSWORDS))
+
+    if options.use_pin:
+        low = max(1, min(options.pin_min, options.pin_max))
+        high = min(_MAX_PIN_LENGTH, max(options.pin_min, options.pin_max))
+        space = pin_space_size(low, high)
+        if space and space <= budget:
+            flush()
+            pre = ["-a", "3", "--increment", "--increment-min", str(low),
+                   "--increment-max", str(high)]
+            stages.append(_Stage("PIN", tuple(pre), ("?d" * high,), space))
+            budget -= space
+        else:
+            pending.append(_iter_pin(low, high))
+
+    flush()
+    return stages
+
+
 class HashcatSearcher:
-    """Dò một hash Android/iOS bằng hashcat trên GPU với danh sách ứng viên có sẵn."""
+    """Dò một hash Android/iOS bằng hashcat trên GPU.
+
+    Ứng viên đơn giản (từ điển, biến thể) ghi ra tệp; không gian mask/charset/PIN
+    để hashcat tự sinh bằng -a 3; từ điển lớn có thể mở rộng bằng -r rules và
+    từ + hậu tố số dùng -a 6. Potfile và restore nằm trong `work_dir` để lần dò
+    sau không làm lại việc đã xong. Potfile chứa mật khẩu đã tìm (dạng thô), nên
+    thư mục này cần được bảo vệ và có thể xóa khi không cần dò lại.
+    """
 
     def __init__(self, hashcat: str, mode: int, hash_line: str,
                  supports_profile_dir: bool = True) -> None:
@@ -415,12 +691,17 @@ class HashcatSearcher:
                on_status: Callable[[GpuSnapshot], None] | None = None,
                device_name: str = "", memory_total: int = 0,
                min_candidates: int = MIN_GPU_CANDIDATES,
+               work_dir: str | Path | None = None,
                ) -> PasswordSearchResult | None:
         """Trả kết quả, hoặc None khi danh sách quá nhỏ để GPU có lợi.
 
         `None` không phải lỗi: lớp gọi sẽ tiếp tục dò bằng CPU. Lỗi hashcat
         thật sự được báo bằng GpuSearchError để lớp gọi quyết định fallback.
+        `work_dir` giữ potfile/restore giữa các lần chạy; bỏ trống thì dùng
+        thư mục tạm và không resume được.
         """
+        if options.max_attempts < 1:
+            raise ValueError("Số lần thử tối đa phải lớn hơn 0")
         if stop is not None and stop.is_set():
             return PasswordSearchResult(stopped=True)
         if on_status is not None:
@@ -428,55 +709,100 @@ class HashcatSearcher:
                                   memory_total=memory_total or None,
                                   note="Đang khởi tạo GPU…", active=True))
         started = time.monotonic()
-        with tempfile.TemporaryDirectory(prefix="zalo_gpu_") as tmp:
-            root = Path(tmp)
-            hash_file = root / "target.txt"
-            words_file = root / "candidates.txt"
-            potfile = root / "hashcat.potfile"
-            outfile = root / "recovered.txt"
-            profile = root / "profile"
-            profile.mkdir(exist_ok=True)
-            hash_file.write_text(self.hash_line + "\n", encoding="ascii")
-            count = 0
+        temp: tempfile.TemporaryDirectory | None = None
+        if work_dir:
+            root = Path(work_dir)
             try:
-                with open(words_file, "w", encoding="utf-8", newline="\n") as fh:
-                    for candidate in iter_candidates(options):
-                        if stop is not None and stop.is_set():
-                            break
-                        if count >= options.max_attempts:
-                            break
-                        fh.write(candidate + "\n")
-                        count += 1
-            except OSError as exc:
-                raise GpuSearchError("Không tạo được danh sách ứng viên tạm") from exc
-            if count == 0:
-                return PasswordSearchResult(exhausted=True,
-                                            elapsed=time.monotonic() - started)
-            if count < min_candidates:
-                return None
+                root.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                # Không ghi được thư mục lâu dài (quyền/ổ đầy): vẫn dò được bằng thư mục tạm.
+                temp = tempfile.TemporaryDirectory(prefix="zalo_gpu_")
+                root = Path(temp.name)
+        else:
+            temp = tempfile.TemporaryDirectory(prefix="zalo_gpu_")
+            root = Path(temp.name)
+        try:
+            return self._search_in(root, options, started, on_progress, stop,
+                                   on_status, device_name, memory_total, min_candidates)
+        finally:
+            if temp is not None:
+                temp.cleanup()
+
+    def _search_in(self, root: Path, options: PasswordSearchOptions, started: float,
+                   on_progress: Callable[[int, float], None] | None, stop: Event | None,
+                   on_status: Callable[[GpuSnapshot], None] | None, device_name: str,
+                   memory_total: int, min_candidates: int) -> PasswordSearchResult | None:
+        target = hashlib.sha256(
+            (str(self.mode) + "|" + self.hash_line).encode("utf-8")).hexdigest()[:16]
+        fingerprint = repr(options)
+        if options.wordlist_path:
+            try:
+                stat = Path(options.wordlist_path).stat()
+                fingerprint += f"|{stat.st_size}|{stat.st_mtime_ns}"
+            except OSError:
+                pass
+        key = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:12]
+        _sweep_stale(root, target)
+        session = "zalo-" + target + "-" + key
+        session_dir = root / session
+        session_dir.mkdir(parents=True, exist_ok=True)
+        hash_file = session_dir / "target.txt"
+        hash_file.write_text(self.hash_line + "\n", encoding="ascii")
+        outfile = session_dir / "recovered.txt"
+        potfile = root / ("target-" + target + ".potfile")
+        profile = session_dir / "profile"
+        profile.mkdir(exist_ok=True)
+
+        stages = _plan_stages(session_dir, options, stop)
+        planned = sum(stage.count for stage in stages)
+        if stop is not None and stop.is_set():
+            return PasswordSearchResult(attempts=0, elapsed=time.monotonic() - started,
+                                        stopped=True)
+        if planned == 0:
+            shutil.rmtree(session_dir, ignore_errors=True)
+            return PasswordSearchResult(exhausted=True, elapsed=time.monotonic() - started)
+        if planned < min_candidates:
+            shutil.rmtree(session_dir, ignore_errors=True)
+            return None
+
+        sessions = [session + "-" + str(index) for index in range(len(stages))]
+        restores = [root / (name + ".restore") for name in sessions]
+
+        def finish() -> None:
             if stop is not None and stop.is_set():
-                return PasswordSearchResult(stopped=True,
-                                            elapsed=time.monotonic() - started)
-            args = [
-                self.hashcat, "-m", str(self.mode), "-a", "0",
-                str(hash_file), str(words_file),
-                "--status", "--status-json", "--status-timer", "1",
-                "--potfile-path", str(potfile),
-                "--outfile", str(outfile), "--outfile-format", "2",
-                "--restore-disable", "--session",
-                "zalo-" + secrets.token_hex(4),
-                "-D", "2", "--quiet",
-            ]
+                return
+            for path in restores:
+                path.unlink(missing_ok=True)
+            shutil.rmtree(session_dir, ignore_errors=True)
+
+        attempts_total = 0
+        for index, stage in enumerate(stages):
+            if stop is not None and stop.is_set():
+                return PasswordSearchResult(attempts=attempts_total,
+                                            elapsed=time.monotonic() - started, stopped=True)
+            if attempts_total >= options.max_attempts:
+                break
+            marker = session_dir / ("stage%d.done" % index)
+            if marker.exists():
+                attempts_total += stage.count
+                continue
+            outfile.unlink(missing_ok=True)
+            run_attempts = 0
+            stopped = False
+            args = [self.hashcat, "-m", str(self.mode), *stage.pre, str(hash_file),
+                    *stage.post, "--status", "--status-json", "--status-timer", "1",
+                    "--potfile-path", str(potfile), "--outfile", str(outfile),
+                    "--outfile-format", "2", "--session", sessions[index],
+                    "--restore-file-path", str(restores[index]),
+                    "-D", "2", "--quiet"]
             if self.supports_profile_dir:
                 args.extend(["--profile-dir", str(profile)])
-            attempts = 0
-            stopped = False
             proc = None
             try:
                 proc = subprocess.Popen(
                     args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                    errors="replace", bufsize=1, cwd=str(root),
+                    errors="replace", bufsize=1, cwd=str(session_dir),
                     creationflags=_CREATE_NO_WINDOW)
                 if proc.stdout is None:
                     raise GpuSearchError("Không đọc được đầu ra của hashcat")
@@ -495,12 +821,15 @@ class HashcatSearcher:
                     if not isinstance(payload, dict) or "progress" not in payload:
                         continue
                     elapsed = time.monotonic() - started
-                    attempts = max(attempts,
-                                   _attempts_from_status(payload, elapsed, count))
+                    reported = _attempts_from_status(payload, elapsed, stage.count)
+                    if reported > run_attempts:
+                        run_attempts = reported
                     if on_progress is not None:
-                        on_progress(attempts, elapsed)
+                        on_progress(min(attempts_total + run_attempts,
+                                        options.max_attempts), elapsed)
                     if on_status is not None:
-                        on_status(_snapshot_from_status(payload, device_name, memory_total))
+                        on_status(_snapshot_from_status(payload, device_name,
+                                                        memory_total))
                 code = proc.wait()
             except (OSError, subprocess.SubprocessError) as exc:
                 if proc is not None and proc.poll() is None:
@@ -521,16 +850,24 @@ class HashcatSearcher:
             password = _cracked_from_files(outfile, potfile)
             elapsed = time.monotonic() - started
             if password:
-                # Vị trí trong danh sách chính xác hơn ước tính từ tốc độ.
-                index = _candidate_index(words_file, password)
-                if index:
-                    attempts = index
-                return PasswordSearchResult(password=password, attempts=max(attempts, 1),
-                                            elapsed=elapsed, found=True)
+                if stage.wordlist is not None:
+                    found_at = _candidate_index(stage.wordlist, password)
+                    if found_at:
+                        run_attempts = found_at
+                finish()
+                return PasswordSearchResult(
+                    password=password,
+                    attempts=max(1, attempts_total + run_attempts),
+                    elapsed=elapsed, found=True)
             if stopped:
-                return PasswordSearchResult(attempts=attempts, elapsed=elapsed,
-                                            stopped=True)
+                return PasswordSearchResult(attempts=attempts_total + run_attempts,
+                                            elapsed=elapsed, stopped=True)
             if code not in (0, 1):
                 raise GpuSearchError("hashcat dừng với mã " + str(code))
-            return PasswordSearchResult(attempts=max(attempts, count), elapsed=elapsed,
-                                        exhausted=True)
+            marker.write_text("done", encoding="ascii")
+            attempts_total += stage.count
+
+        finish()
+        return PasswordSearchResult(
+            attempts=min(attempts_total, options.max_attempts),
+            elapsed=time.monotonic() - started, exhausted=True)

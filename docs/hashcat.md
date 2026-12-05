@@ -52,8 +52,22 @@ Ghi mã SHA-256 của ZIP vào mô tả bản phát hành để người dùng k
 4. `PATH`, `%USERPROFILE%\hashcat`, `C:\hashcat`, `C:\Program Files\hashcat`.
 
 Không tìm thấy hashcat hoặc không có GPU: hộp thoại tự quay lại dò bằng CPU (chậm hơn
-nhưng cho cùng kết quả), và danh sách dưới 10 000 ứng viên luôn dò bằng CPU vì thời gian
-khởi động hashcat lớn hơn lợi ích.
+nhưng cho cùng kết quả). Ngưỡng dùng GPU phụ thuộc mode: iTunes (14800) luôn dò bằng GPU, Android
+(18900) dùng GPU từ 1 000 ứng viên — dưới ngưỡng thì thời gian khởi động hashcat lớn hơn lợi ích.
+
+## Cách dò trên GPU
+
+* Từ điển/biến thể và các nguồn nhỏ được ghi ra tệp rồi chạy `-a 0`.
+* Mẫu (mask), bộ ký tự và PIN vừa ngân sách lượt thử được hashcat tự sinh bằng `-a 3`
+  (kèm `--increment` cho bộ ký tự/PIN); phần vượt ngân sách quay lại cách ghi tệp cũ.
+* Từ điển có thể mở rộng bằng `-r rules/best66.rule` và ghép hậu tố bằng `-a 6`.
+  Rules chỉ áp dụng khi chạy GPU; nếu fallback CPU thì bỏ qua phần mở rộng này.
+* Potfile và tệp restore nằm trong `%LOCALAPPDATA%\ZaloAnalyzer\work\hashcat`
+  (`work_dir` của `HashcatSearcher.search`). Session được đặt tên theo mode, hash và
+  toàn bộ tùy chọn dò, nên lần chạy lại cùng tùy chọn sẽ resume; stage đã xong được đánh dấu để
+  không thử lại. Sau khi tìm thấy hoặc thử hết, thư mục session được dọn, potfile được giữ.
+* **Potfile chứa mật khẩu đã tìm ở dạng thô.** Không ghi potfile vào log/báo cáo; bảo vệ máy và
+  xóa thư mục `hashcat` khi không cần dò lại.
 
 ## Khi cập nhật hashcat
 
@@ -63,5 +77,6 @@ khởi động hashcat lớn hơn lợi ích.
    hai test GPU.
 4. Tạo lại ZIP, thay tệp trong release và cập nhật mã SHA-256 ở trên.
 
-Ứng dụng không gửi dữ liệu ra ngoài: ứng viên được ghi vào thư mục tạm, hashcat đọc từ đó
-và trả kết quả qua tệp tạm; thư mục tạm bị xóa sau khi dò.
+Ứng dụng không gửi dữ liệu ra ngoài: ứng viên được ghi vào thư mục làm việc cục bộ, hashcat
+đọc từ đó và trả kết quả qua tệp cục bộ. Khi dùng `work_dir`, session/restore được giữ để resume
+và potfile được giữ để không thử lại; các tệp này không bao giờ được đưa vào log hay báo cáo.

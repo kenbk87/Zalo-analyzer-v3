@@ -3,12 +3,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog,
-                               QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QVBoxLayout, QWidget)
-
-from ..theme.tokens import FONT_SIZE
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 FORMATS = [("Excel (.xlsx)", "xlsx"), ("CSV (.csv)", "csv"), ("HTML (.html)", "html")]
 DATASETS = [("Tin nhắn", "messages"), ("Danh bạ", "contacts"),

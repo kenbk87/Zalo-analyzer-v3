@@ -6,14 +6,22 @@ from pathlib import Path
 from threading import Event
 
 from tests.test_backups import (
-    android_chat_db, build_encrypted_android_backup, ios_source_files,
+    android_chat_db,
+    build_encrypted_android_backup,
+    ios_source_files,
     write_encrypted_itunes_manifest,
 )
 from zalo_analyzer.core.evidence.android_backup import PasswordChecker as AndroidChecker
 from zalo_analyzer.core.evidence.itunes_backup import PasswordChecker as ItunesChecker
 from zalo_analyzer.core.evidence.password_search import (
-    PasswordSearchOptions, charset_space_size, count_wordlist, iter_candidates,
-    load_wordlist, mask_space_size, pin_space_size, search_password,
+    PasswordSearchOptions,
+    charset_space_size,
+    count_wordlist,
+    iter_candidates,
+    load_wordlist,
+    mask_space_size,
+    pin_space_size,
+    search_password,
 )
 
 

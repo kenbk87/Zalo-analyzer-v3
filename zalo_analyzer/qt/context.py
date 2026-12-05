@@ -16,6 +16,7 @@ và dữ liệu người dùng không ghi được (chạy từ USB, đóng gói
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import tempfile
@@ -28,8 +29,7 @@ from .application.analyze_case import AnalyzeCaseUseCase
 from .application.dashboard_stats import DashboardStatsUseCase
 from .application.export_data import ExportDataUseCase
 from .application.generate_report import GenerateReportUseCase
-from .domain.protocols import (CaseRepository, EvidenceRepository,
-                               JobRunner, SettingsStore)
+from .domain.protocols import CaseRepository, EvidenceRepository, JobRunner, SettingsStore
 from .infrastructure.auth_service import AuthService, SettingsAccountStore
 from .infrastructure.case_repository import CaseRepository as CaseRepoImpl
 from .infrastructure.evidence_repository import JsonEvidenceRepository
@@ -100,11 +100,9 @@ class AppContext:
                     break
         for folder in (self.paths.case_dir, self.paths.work_dir,
                        self.paths.cache_dir):
-            try:
+            # Môi trường chỉ đọc: vẫn cho phép mở case có sẵn để tra cứu.
+            with contextlib.suppress(OSError):
                 folder.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                # Môi trường chỉ đọc: vẫn cho phép mở case có sẵn để tra cứu.
-                pass
 
         # Settings
         self.settings = settings or QtSettingsStore()

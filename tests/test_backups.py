@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from zalo_analyzer.core.evidence.android_backup import (
-    AndroidBackupError, AndroidBackupLockedError,
+    AndroidBackupError,
 )
 from zalo_analyzer.core.evidence.itunes_backup import BackupError, BackupLockedError
 from zalo_analyzer.core.services.analysis_service import AnalysisService
