@@ -13,9 +13,9 @@ from __future__ import annotations
 import itertools
 import string
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterator
 
 # Danh sách ngắn, phổ biến; không phải từ điển đầy đủ. Người dùng có thể nạp từ điển riêng.
 COMMON_PASSWORDS = (
@@ -61,6 +61,12 @@ class PasswordSearchOptions:
     use_gpu: bool = False
     hashcat_path: str = ""
     gpu_min_candidates: int = 10_000
+    # Tệp rules của hashcat chỉ dùng khi dò bằng GPU (mở rộng từ điển); mask hậu tố
+    # cho chế độ hybrid (từ + số) dùng được cho cả CPU và GPU. Để trống thì giữ cách cũ.
+    rules: str = ""
+    suffix_mask: str = ""
+    # Thư mục giữ potfile/restore giữa các lần dò; trống = thư mục tạm dùng một lần.
+    work_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -88,7 +94,7 @@ class PasswordSearchResult:
 def _iter_wordlist(path: str | Path, limit: int = 2_000_000) -> Iterator[str]:
     """Sinh từng mục từ điển, bỏ dòng trống/ghi chú và giới hạn số dòng."""
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as fh:
+        with open(path, encoding="utf-8-sig", errors="replace") as fh:
             count = 0
             for line in fh:
                 value = line.rstrip("\r\n")
@@ -201,10 +207,15 @@ def iter_candidates(options: PasswordSearchOptions) -> Iterator[str]:
             seen.add(candidate)
             yield candidate
 
+    suffix = options.suffix_mask.strip()
     for word in words:
         word = str(word)
         if not word:
             continue
+        if suffix:
+            # Hybrid: từ gốc + hậu tố, dùng chung cho cả CPU lẫn hashcat -a 6.
+            for tail in mask_candidates(suffix):
+                yield from fresh(word + tail)
         if options.variants:
             for candidate in _word_variants(word):
                 yield from fresh(candidate)

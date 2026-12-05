@@ -16,8 +16,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from zalo_analyzer.config.constants import (APP_AUTHOR, APP_NAME, APP_VERSION,
-                                            PROJECT_ROOT)
+from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, PROJECT_ROOT
 
 from ..context import _default_data_dir
 

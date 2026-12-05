@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from zalo_analyzer.config.constants import PROJECT_ROOT
-from zalo_analyzer.qt.context import AppContext, _ensure_writable, _paths_for
+from zalo_analyzer.qt.context import AppContext, _paths_for
 
 
 class _NullSettings:

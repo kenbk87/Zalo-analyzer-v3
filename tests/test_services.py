@@ -13,7 +13,12 @@ import pandas as pd
 
 import zalo_analyzer.core.evidence.extractor as extractor
 from zalo_analyzer.core.evidence.extractor import (
-    EXTRACT_MARKER, WorkdirError, extract_archive, make_workdir, prepare_workdir)
+    EXTRACT_MARKER,
+    WorkdirError,
+    extract_archive,
+    make_workdir,
+    prepare_workdir,
+)
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.services.export_service import ExportService
 
@@ -108,10 +113,10 @@ class XlsxExportTests(unittest.TestCase):
         self.assertEqual(self._sheet(path, 3)[1], "xin chào")      # ký tự điều khiển bị loại
 
     def test_batch_export_has_stt_column_and_lines_up(self):
-        from zalo_analyzer.core.models import Account, Message, ParseResult
-        from zalo_analyzer.core.store.case_store import write_case
         import zalo_analyzer.core.jobs as jobs
+        from zalo_analyzer.core.models import Account, Message, ParseResult
         from zalo_analyzer.core.reporter import NULL_REPORTER
+        from zalo_analyzer.core.store.case_store import write_case
         msgs = [Message(1, 7, 7, 1_700_000_000_000 + i * 1000, f"tin {i}", "", account_id=1) for i in range(5)]
         case = self.root / "c.sqlite"
         write_case(case, ParseResult("android", self.root, [Account(1, "Chủ máy")], {7: "Nhóm A"}, msgs, 1))
@@ -127,10 +132,10 @@ class XlsxExportTests(unittest.TestCase):
 
     def test_export_uses_the_active_tab_dataset(self):
         """Mỗi tab xuất đúng bảng của tab đó, không phải lúc nào cũng xuất tin nhắn."""
-        from zalo_analyzer.core.models import Account, Message, ParseResult
-        from zalo_analyzer.core.store.case_store import write_case
         import zalo_analyzer.core.jobs as jobs
+        from zalo_analyzer.core.models import Account, Message, ParseResult
         from zalo_analyzer.core.reporter import NULL_REPORTER
+        from zalo_analyzer.core.store.case_store import write_case
         msgs = [
             Message(1, 2, 2, 1_700_000_000_000, "xin chào", account_id=1),
             Message(1, 2, 2, 1_700_000_001_000, "", account_id=1,

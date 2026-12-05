@@ -1,22 +1,30 @@
 """Dashboard: 4 thẻ thống kê + biểu đồ + bảng hồ sơ gần đây + nhật ký."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-                                QLabel, QPushButton, QTableWidget,
-                                QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
-from ..components.cards import InfoBanner, Panel, StatCard
-from ..components.charts import ActivityChart, BarChart, DonutChart, _Slice
-from ..components.table import SimpleTable
-from ...domain.entities import case_state_label
 from zalo_analyzer.core.timeutil import format_iso
 
+from ...domain.entities import case_state_label
+from ..components.cards import InfoBanner, Panel, StatCard
+from ..components.charts import ActivityChart, DonutChart, _Slice
+from ..components.table import SimpleTable
+
 if TYPE_CHECKING:
-    from ...context import AppContext
+    pass
 
 
 
@@ -127,7 +135,7 @@ class DashboardPage(QWidget):
 
         # activity chart: 7 ngày gần nhất theo múi giờ đang chọn
         tz = timezone(timedelta(hours=float(self._ctx.tz_hours)))
-        today = datetime.now(timezone.utc).astimezone(tz).replace(
+        today = datetime.now(UTC).astimezone(tz).replace(
             hour=0, minute=0, second=0, microsecond=0)
         labels = [(today - timedelta(days=i)).strftime("%d/%m") for i in range(6, -1, -1)]
         self.activity_chart.set_data(labels, stats.messages_7d or [0] * 7)

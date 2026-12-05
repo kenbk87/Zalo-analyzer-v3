@@ -1,16 +1,14 @@
 """Biểu đồ vẽ tay (không cần QtCharts): DonutChart, BarChart, ActivityChart."""
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Iterable, Sequence
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QFrame, QLabel, QSizePolicy, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
 from ..theme.tokens import FONT_FAMILY, FONT_SIZE, color
-
 
 
 # --------------------------------------------------------------------------- #

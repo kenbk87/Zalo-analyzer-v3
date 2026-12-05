@@ -6,13 +6,16 @@ Use case chỉ nhận Protocol, không biết implementation.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Iterable, Protocol
+from typing import Protocol
 
 from .auth_entities import UserAccount
 from .entities import (
-    CallRow, CaseSummary, ContactRow, DashboardStats, Evidence,
-    MessageRow, PageResult,
+    CaseSummary,
+    DashboardStats,
+    Evidence,
+    PageResult,
 )
 
 

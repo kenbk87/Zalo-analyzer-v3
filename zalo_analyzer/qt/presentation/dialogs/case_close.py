@@ -1,9 +1,17 @@
 """CloseCaseDialog: nhập lý do đóng và tuỳ chọn khoá sửa."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFormLayout, QHBoxLayout,
-                               QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 class CloseCaseDialog(QDialog):

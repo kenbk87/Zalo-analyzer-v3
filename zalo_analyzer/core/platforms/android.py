@@ -5,18 +5,33 @@ import json
 from pathlib import Path
 
 from zalo_analyzer.config.constants import (
-    ANDROID_CONTACT_BIN_FILES, ANDROID_DATABASES_DIR, ANDROID_MAIN_DB_NAME, ANDROID_MEDIA_ROOTS, SQLITE_SUFFIXES,
+    ANDROID_CONTACT_BIN_FILES,
+    ANDROID_DATABASES_DIR,
+    ANDROID_MAIN_DB_NAME,
+    ANDROID_MEDIA_ROOTS,
+    SQLITE_SUFFIXES,
 )
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource, is_sqlite_file
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
-from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.common import (
-    conversation_id_from_filename, convert_rows, discover_phones, emit_messages, load_table, normalize_phone,
-    read_conversation_dbs, recover_contacts, recovered_messages, relative_source, resolve_receiver, safe_query, to_int,
-    to_text, ts_to_ms,
+    conversation_id_from_filename,
+    convert_rows,
+    discover_phones,
+    emit_messages,
+    load_table,
+    normalize_phone,
+    read_conversation_dbs,
+    recover_contacts,
+    recovered_messages,
+    relative_source,
+    resolve_receiver,
+    safe_query,
+    to_int,
+    to_text,
+    ts_to_ms,
 )
-
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 
 # Khóa có thể chứa số điện thoại trong hai tệp .bin (JSON) của danh bạ máy; bản Zalo đặt tên khác nhau.
 _BIN_PHONE_KEYS = ("phoneNumber", "phoneNumbers", "phone", "phone_number", "phoneNum", "msisdn", "mobile",
@@ -94,8 +109,11 @@ class AndroidParser(ZaloParser):
                 rp.log(f"Có {len(account_dirs)} tài khoản Zalo (thư mục databases/<id>)")
             if loose:
                 rp.log(f"Đọc thêm {len(loose)} DB hội thoại rời trong thư mục databases")
-            self._parse_per_conversation(result, account_dirs, loose, coverage)
-            if result.message_count == 0:
+            produced = self._parse_per_conversation(result, account_dirs, loose, coverage)
+            # Chưa có tin nào từ DB hội thoại -> thử bảng chat_content của DB 'zalo' (bản Zalo cũ).
+            # Dùng số tin đã đọc chứ không dùng message_count: khi ghi thẳng xuống case DB (sink),
+            # tin nhắn đã chuyển sang writer nên message_count luôn bằng 0.
+            if not produced:
                 rp.log("Đọc tin nhắn từ bảng chat_content của DB 'zalo'")
                 if not self._parse_single_db(result, main_db, coverage) and not (account_dirs or loose):
                     raise ParserError("DB 'zalo' không có bảng chat_content và cũng không có DB hội thoại")
@@ -141,7 +159,7 @@ class AndroidParser(ZaloParser):
         return sorted(set(out), key=lambda p: str(p).lower())[:20]
 
     def _find_account_dirs(self) -> list[Path]:
-        dirs = []
+        dirs: list[Path] = []
         for databases in self.index.dirs_ending(f"com.zing.zalo/{ANDROID_DATABASES_DIR}", under=self.base_dir):
             dirs.extend(d for d in self.index.child_dirs(databases) if d.name.isdigit())
         return sorted(set(dirs))
@@ -255,7 +273,8 @@ class AndroidParser(ZaloParser):
     # -- biến thể 1: mỗi hội thoại một DB ----------------------------------
     def _parse_per_conversation(self, result: ParseResult, account_dirs: list[Path],
                                 extra_jobs: list[tuple[int | None, Path]] | None = None,
-                                coverage: RecoveryCoverage | None = None) -> None:
+                                coverage: RecoveryCoverage | None = None) -> int:
+        """Đọc các DB hội thoại; trả về số tin nhắn đã đọc (0 nếu không có DB nào)."""
         jobs: list[tuple[int | None, Path]] = list(extra_jobs or [])
         for acct_dir in account_dirs:
             owner = int(acct_dir.name)
@@ -263,10 +282,11 @@ class AndroidParser(ZaloParser):
             for suffix in SQLITE_SUFFIXES:
                 jobs += [(owner, p) for p in self.index.files_ending(suffix, under=acct_dir) if is_sqlite_file(p)]
         if not jobs:
-            return
-        msgs, result.conversation_count = read_conversation_dbs(jobs, self.base_dir, self.reporter, self.recover,
-                                                               sink=self.sink, coverage=coverage)
+            return 0
+        msgs, result.conversation_count, produced = read_conversation_dbs(
+            jobs, self.base_dir, self.reporter, self.recover, sink=self.sink, coverage=coverage)
         emit_messages(result, msgs, self.sink)
+        return produced
 
     # -- biến thể 2: một DB duy nhất ---------------------------------------
     def _parse_single_db(self, result: ParseResult, main_db: Path,

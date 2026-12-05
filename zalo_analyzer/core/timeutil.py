@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import numpy as np
 
 from zalo_analyzer.config.constants import COLUMN_LABELS, TIME_FORMAT
 
-UTC = timezone.utc
+UTC = UTC
 _TZ_RE = re.compile(r"^\s*UTC\s*(?:([+-])\s*(\d{1,2})(?::(\d{2}))?)?\s*$", re.I)
 
 

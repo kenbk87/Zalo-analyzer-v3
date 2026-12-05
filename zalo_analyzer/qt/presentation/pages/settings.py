@@ -6,25 +6,32 @@ lẻ), có đồng hồ xem trước; đăng nhập/đăng xuất nằm ngay đ�
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout,
-                               QHBoxLayout, QLabel, QMessageBox, QPushButton,
-                               QRadioButton, QSizePolicy, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
-from zalo_analyzer.config.constants import (APP_AUTHOR, APP_NAME, APP_VERSION,
-                                            DEFAULT_TZ_HOURS)
+from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, DEFAULT_TZ_HOURS
 
 from ..components.cards import InfoBanner, Panel
-from ..theme.tokens import FONT_SIZE
 
 if TYPE_CHECKING:
-    from ...context import AppContext
+    pass
 
 
 # Tên vùng giờ quen thuộc: người dùng chọn theo tên, không phải đoán số.
@@ -371,7 +378,7 @@ class SettingsPage(QWidget):
 
     def _update_clock(self) -> None:
         tz = timezone(timedelta(hours=float(self._ctx.tz_hours)))
-        now = datetime.now(timezone.utc).astimezone(tz)
+        now = datetime.now(UTC).astimezone(tz)
         self.clock_lbl.setText(
             "Đồng hồ theo múi giờ này: " + now.strftime("%H:%M · %d/%m/%Y")
             + f"  ({_tz_label(self._ctx.tz_hours)})")

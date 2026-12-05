@@ -14,8 +14,7 @@ from zalo_analyzer.core.parsers.binnet import binnet_views
 from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.recovery.labels import describe
 from zalo_analyzer.core.recovery.recover import recover_deleted
-from zalo_analyzer.core.recovery.schema import (discover_dropped_tables, recover_dropped_chatcontent,
-                                                table_info_from_sql)
+from zalo_analyzer.core.recovery.schema import discover_dropped_tables, recover_dropped_chatcontent, table_info_from_sql
 from zalo_analyzer.core.reporter import Reporter
 
 CHATCONTENT_COLUMNS = ["SenderId", "TimeStamp", "MsgContent", "LocalPath", "BinNet"]
@@ -152,7 +151,7 @@ def read_phones(db: SQLiteSource, table: str, reporter: Reporter, label: str) ->
         return []
     select = ', '.join(f'"{c}"' for c in (uid, *phones))
     sql = f'SELECT {select} FROM "{table}"'
-    out = []
+    out: list[tuple] = []
     for row in safe_query(db, sql, reporter, label):
         out.extend((row[0], text) for text in map(normalize_phone, row[1:]) if text)
     return out
@@ -200,7 +199,7 @@ def discover_phones(db: SQLiteSource, reporter: Reporter, preferred: tuple[str, 
         for row in safe_query(db, f'SELECT {select} FROM "{table}"', reporter, f'số điện thoại ({table})'):
             uid_value = row[cols.index(uid)]
             uid_text = to_text(uid_value).strip()
-            for col, value in zip(cols, row):
+            for col, value in zip(cols, row, strict=False):
                 low = col.lower()
                 if low == uid.lower() or any(hint in low for hint in _NOT_PHONE_COLUMNS):
                     continue
@@ -277,11 +276,16 @@ def recover_contacts(path: Path, reporter: Reporter, max_rows: int = 200_000,
         try:
             with SQLiteSource(path) as db:
                 info, live = db.select_all(table)
+                roots = {name.lower(): root for name, root in db.root_pages().items()}
             cols = [r[1] for r in info]
             layout = _contact_layout(cols)
             if layout is None or len(live) > max_rows:
                 continue
-            rows, stats = recover_deleted(path, info, None, live, reporter, key_column=cols[layout[0]])
+            want = table.lower()
+            others = {name: root for name, root in roots.items() if name != want}
+            rows, stats = recover_deleted(
+                path, info, None, live, reporter, key_column=cols[layout[0]],
+                root_page=roots.get(want) if others else None, other_roots=others)
             if coverage is not None:
                 coverage.add(stats, path.name)
         except Exception as exc:          # DB hỏng / bảng đổi schema giữa chừng: bỏ qua bảng này
@@ -290,23 +294,24 @@ def recover_contacts(path: Path, reporter: Reporter, max_rows: int = 200_000,
         _collect_contacts(cols, rows, found)
 
     # Bảng danh bạ đã bị DROP: định nghĩa cũ còn trong sqlite_master/WAL/journal.
+    dropped: list | None = None
     try:
         dropped = discover_dropped_tables(path)
     except Exception as exc:              # DB hỏng: không để mất phần đã phục hồi
         reporter.log(f'Không dò được bảng danh bạ đã xóa trong {path.name}: {exc}')
-        dropped = []
-    for obj in dropped:
+    for obj in dropped or []:
         if obj.name.lower() in current or not _is_contact_table(obj.name):
             continue
-        info = table_info_from_sql(obj.sql)
-        if not info:
+        dropped_info = table_info_from_sql(obj.sql)
+        if not dropped_info:
             continue
-        cols = [r[1] for r in info]
+        cols = [r[1] for r in dropped_info]
         layout = _contact_layout(cols)
         if layout is None:
             continue
         try:
-            rows, stats = recover_deleted(path, info, None, [], reporter, key_column=cols[layout[0]])
+            rows, stats = recover_deleted(path, dropped_info, None, [], reporter,
+                                          key_column=cols[layout[0]])
         except Exception as exc:
             reporter.log(f'Không phục hồi được bảng danh bạ đã xóa {obj.name}: {exc}')
             continue
@@ -365,9 +370,12 @@ def safe_query(db: SQLiteSource, sql: str, reporter: Reporter, label: str, param
 class TableData:
     """Nội dung hiện tại của một bảng (TẤT CẢ các cột) + cách chọn ra các cột cần để dựng Message."""
 
-    def __init__(self, info: list[tuple], live_rows: list[tuple], wanted: list[str], name: str = ""):
+    def __init__(self, info: list[tuple], live_rows: list[tuple], wanted: list[str], name: str = "",
+                 root_page: int | None = None, other_roots: dict[str, int] | None = None):
         self.info = info
         self.name = name
+        self.root_page = root_page                  # trang gốc b-tree (None với bảng đã bị DROP)
+        self.other_roots = other_roots or {}        # trang gốc các bảng khác: khung WAL của chúng không phải của bảng này
         self.columns = [r[1] for r in info]
         self.live_rows = live_rows                       # (rowid, *tất cả cột)
         low = [c.lower() for c in self.columns]
@@ -380,7 +388,12 @@ class TableData:
 
 def load_table(db: SQLiteSource, table: str, wanted: list[str]) -> TableData:
     info, rows = db.select_all(table)
-    return TableData(info, rows, wanted)
+    roots = {name.lower(): root for name, root in db.root_pages().items()}
+    want = table.lower()
+    others = {name: root for name, root in roots.items() if name != want}
+    # DB chỉ có một bảng: không có trang của bảng khác để lẫn, khỏi đi cây b-tree (đỡ đọc thêm cả file).
+    return TableData(info, rows, wanted, root_page=roots.get(want) if others else None,
+                     other_roots=others)
 
 
 _CONVERT_BATCH = 2000
@@ -411,10 +424,11 @@ def convert_rows(rows: list[tuple], pick, make) -> list:
 
     Cách cũ `[make(pick(r[1:])) for r in rows]` giữ NGUYÊN bảng thô và toàn bộ Message trong RAM cùng lúc,
     nên đỉnh bộ nhớ gấp đôi; với DB hội thoại vài trăm nghìn dòng thì Windows đóng tiến trình (OOM)."""
-    out = []
+    out: list = []
     for start in range(0, len(rows), _CONVERT_BATCH):
         chunk = rows[start:start + _CONVERT_BATCH]
-        rows[start:start + len(chunk)] = [None] * len(chunk)   # dòng thô đã đổi: trả bộ nhớ ngay
+        # dòng thô đã đổi xong: ghi None vào chỗ cũ để nhả bộ nhớ ngay
+        rows[start:start + len(chunk)] = [None] * len(chunk)   # type: ignore[list-item]
         out.extend(make(pick(r[1:])) for r in chunk)
     return out
 
@@ -424,7 +438,8 @@ def recovered_messages(path: Path, table: TableData, ts_column: str, reporter: R
                        coverage: RecoveryCoverage | None = None) -> list[Message]:
     """Phục hồi tin nhắn đã xóa/sửa của một bảng và đổi sang Message bằng hàm `make(vals, status, origin, note)`."""
     try:
-        rows, stats = recover_deleted(path, table.info, ts_column, table.live_rows, reporter)
+        rows, stats = recover_deleted(path, table.info, ts_column, table.live_rows, reporter,
+                                      root_page=table.root_page, other_roots=table.other_roots)
         if coverage is not None:
             coverage.add(stats, path.name)
     except Exception as exc:  # lỗi phục hồi không được làm hỏng phần phân tích chính
@@ -566,16 +581,20 @@ def worker_count(n_jobs: int) -> int:
 
 def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path, reporter: Reporter,
                           recover: bool = False, sink=None,
-                          coverage: RecoveryCoverage | None = None) -> tuple[list[Message], int]:
+                          coverage: RecoveryCoverage | None = None
+                         ) -> tuple[list[Message], int, int]:
     """Đọc song song nhiều DB hội thoại (I/O là chính nên thread phát huy hiệu quả).
 
+    Trả về (tin nhắn, số hội thoại có dữ liệu, số tin đã đọc). Số tin tách riêng vì khi có
+    sink danh sách tin nhắn không được giữ lại, mà người gọi vẫn cần biết có tin hay không.
     Kết quả giữ nguyên thứ tự `jobs` để đầu ra ổn định giữa các lần chạy.
     sink(messages): nếu có, mỗi hội thoại được đưa đi ngay (ghi xuống case DB) thay vì giữ trong RAM.
     """
     if not jobs:
-        return [], 0
+        return [], 0, 0
     results: list[list[Message] | None] = [None] * len(jobs)
     has_data = [False] * len(jobs)
+    counts = [0] * len(jobs)
     lock, done = threading.Lock(), 0
     workers = worker_count(len(jobs))
 
@@ -585,6 +604,7 @@ def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path, repor
         if msgs is None:
             return i
         has_data[i] = True
+        counts[i] = len(msgs)
         if sink is None:
             results[i] = msgs
         else:
@@ -604,4 +624,4 @@ def read_conversation_dbs(jobs: list[tuple[int | None, Path]], root: Path, repor
     for r in results:
         if r is not None:
             messages.extend(r)
-    return messages, sum(has_data)
+    return messages, sum(has_data), sum(counts)

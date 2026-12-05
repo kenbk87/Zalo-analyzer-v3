@@ -61,7 +61,8 @@ def describe(kind: str, rowid: int | None, columns: list[str], values: tuple, li
         return STATUS_DELETED, f"Tin nhắn này không còn trong cơ sở dữ liệu hiện tại{rid}."
 
     idx = {c: i for i, c in enumerate(columns)}
-    lab = lambda c: labels.get(c, c)  # noqa: E731
+    def lab(column: str) -> str:        # nhãn cột hiển thị cho người đọc
+        return labels.get(column) or column
     pairs = [(c, values[idx[c]], live[idx[c]] if live is not None else None) for c in changed if c in idx]
 
     if content_col in changed:

@@ -6,17 +6,20 @@ lúc nào để phát hiện ảnh gốc bị đổi hoặc chuỗi audit bị s
 """
 from __future__ import annotations
 
-import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION
 from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
 
-
 MANIFEST_SUFFIX = ".manifest.json"
 MANIFEST_VERSION = 1
+# Phiên bản cấu trúc case DB (bảng/cột trong zalo_analyzer/core/store/case_store.py).
+# Tăng khi cấu trúc đổi; mỗi lần tăng phải thêm bước bổ sung tương ứng vào
+# case_store._upgrade_store_schema() và một test trong tests/test_case_schema.py.
+# case_store.check_case_schema() dùng số này để cảnh báo (tệp cũ hơn) hoặc từ
+# chối đọc (tệp mới hơn, cấu trúc có thể khác).
 CASE_SCHEMA_VERSION = 3
 
 
@@ -56,7 +59,7 @@ def build_manifest(case: str | Path, meta: dict,
         "manifest_version": MANIFEST_VERSION,
         "case_schema": CASE_SCHEMA_VERSION,
         "tool": f"{APP_NAME} {APP_VERSION}",
-        "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
         "case_path": str(case_path),
         "source": source_info,
         "platform": meta.get("platform") or "",

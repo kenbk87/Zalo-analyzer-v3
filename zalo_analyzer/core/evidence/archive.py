@@ -12,9 +12,10 @@ import re
 import shutil
 import tarfile
 import zipfile
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, IO, Iterator
+from typing import IO
 
 from zalo_analyzer.core.evidence.extractor import to_long_path
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
@@ -58,20 +59,31 @@ class ArchiveReader:
             raise ValueError("Định dạng không được hỗ trợ (chỉ .zip hoặc .tar/.tar.gz)")
 
     # -- duyệt mục --------------------------------------------------------------
-    def _iter(self) -> Iterator[tuple[str, int, Callable[[], IO[bytes]], float]]:
-        """Sinh (tên, kích thước, hàm mở file, tiến độ 0..1). Chỉ gọi hàm mở với mục được chọn."""
+    def _iter(self) -> Generator[tuple[str, int, Callable[[], IO[bytes]], float], None, None]:
+        """Sinh (tên, kích thước, hàm mở file, tiến độ 0..1). Chỉ gọi hàm mở với mục được chọn.
+
+        Trả về Generator (không phải Iterator) để người gọi đóng được sớm bằng .close()
+        khi đã tìm đủ mục — nhờ vậy không phải đọc hết ảnh nén.
+        """
         if self.kind == "zip":
             with zipfile.ZipFile(self.path) as zf:
                 infos = zf.infolist()
                 for i, info in enumerate(infos, 1):
                     if not info.is_dir():
-                        yield info.filename, info.file_size, (lambda info=info: zf.open(info)), i / len(infos)
+                        def open_zip_member(info: zipfile.ZipInfo = info) -> IO[bytes]:
+                            return zf.open(info)
+                        yield info.filename, info.file_size, open_zip_member, i / len(infos)
         else:
             size = self.path.stat().st_size or 1
             with open(self.path, "rb") as raw, tarfile.open(fileobj=raw, mode="r:*") as tf:
                 for m in tf:
                     if m.isfile():  # bỏ qua thư mục, symlink, thiết bị
-                        yield m.name, m.size, (lambda m=m: tf.extractfile(m)), min(raw.tell() / size, 1.0)
+                        def open_tar_member(m: tarfile.TarInfo = m) -> IO[bytes]:
+                            handle = tf.extractfile(m)
+                            if handle is None:
+                                raise OSError("Không đọc được mục trong ảnh tar: " + m.name)
+                            return handle
+                        yield m.name, m.size, open_tar_member, min(raw.tell() / size, 1.0)
 
     def _scan(self, predicate: Callable[[str], bool], dest: Path | None, reporter: Reporter,
               on_name: Callable[[str], None] | None = None, strip: int = 0) -> ScanStats:

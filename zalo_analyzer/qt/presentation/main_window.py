@@ -1,24 +1,42 @@
 """MainWindow: khung ứng dụng PySide6 (sidebar + header + các page)."""
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QHBoxLayout, QMainWindow,
-                               QMenu, QStackedWidget, QStatusBar,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QStackedWidget,
+    QStatusBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION
+from zalo_analyzer.core.store.case_store import CaseSchemaError
 
 from .components.header import AppHeader
 from .components.sidebar import Sidebar
 from .components.toast import ToastHost
 from .dialogs import LoginDialog, NewCaseDialog
-from .navigation import NAV_ITEMS, PAGE_META, page_meta
-from .pages import (AnalyzePage, CasesPage, DashboardPage, EvidencePage,
-                    ExplorerPage, RecoveryPage, ReportsPage, SettingsPage)
+from .navigation import NAV_ITEMS, page_meta
+from .pages import (
+    AnalyzePage,
+    CasesPage,
+    DashboardPage,
+    EvidencePage,
+    ExplorerPage,
+    RecoveryPage,
+    ReportsPage,
+    SettingsPage,
+)
 from .theme.icons import app_icon
 from .theme.qss import build_qss
 from .theme.tokens import Theme, set_theme
@@ -29,7 +47,7 @@ if TYPE_CHECKING:
 class MainWindow(QMainWindow):
     """Cửa sổ chính của Zalo Analyzer (giao diện PySide6)."""
 
-    def __init__(self, ctx: "AppContext") -> None:
+    def __init__(self, ctx: AppContext) -> None:
         super().__init__()
         self._ctx = ctx
         self._navigating = False
@@ -201,11 +219,20 @@ class MainWindow(QMainWindow):
         if not Path(path).is_file():
             self.notify("Không tìm thấy case DB: " + path, "danger")
             return
+        summary = None
         try:  # case mở từ ngoài thư mục case vẫn hiện trong dashboard
-            self._ctx.case_repo.register_case(Path(path),
-                                              self._ctx.tz_hours)
+            summary = self._ctx.case_repo.register_case(Path(path),
+                                                        self._ctx.tz_hours)
+        except CaseSchemaError as exc:
+            # Hồ sơ của bản mới hơn: các bảng/cột có thể khác, đọc vào là sai số
+            # liệu. Từ chối mở và nói rõ cách xử lý thay vì hiện bảng trống.
+            QMessageBox.warning(self, "Hồ sơ không tương thích", str(exc))
+            self.notify("Hồ sơ do bản mới hơn tạo: " + Path(path).name, "danger")
+            return
         except Exception:  # noqa: BLE001 - không chặn việc mở case
             pass
+        if summary is not None and summary.schema_warning:
+            self.notify(summary.schema_warning, "warning")
         self.page_data.open_case(path)
         self._navigate("data")
 
@@ -428,9 +455,8 @@ class MainWindow(QMainWindow):
         self.toast.reflow()
 
     def closeEvent(self, event) -> None:
-        try:
+        # Không lưu được vị trí cửa sổ (settings hỏng) cũng không chặn việc đóng app.
+        with contextlib.suppress(Exception):
             self._ctx.settings.set("window_geometry",
                                    bytes(self.saveGeometry().toHex()).decode("ascii"))
-        except Exception:  # noqa: BLE001
-            pass
         super().closeEvent(event)

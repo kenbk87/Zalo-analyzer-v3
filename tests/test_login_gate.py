@@ -91,12 +91,12 @@ class LoginGateTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        from zalo_analyzer.qt.infrastructure.settings_store import (
-            InMemorySettingsStore,
-        )
         from zalo_analyzer.qt.context import (
             AppContext,
             _paths_for,
+        )
+        from zalo_analyzer.qt.infrastructure.settings_store import (
+            InMemorySettingsStore,
         )
         from zalo_analyzer.qt.presentation.main_window import MainWindow
 
@@ -203,12 +203,12 @@ class SettingsPageTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        from zalo_analyzer.qt.infrastructure.settings_store import (
-            InMemorySettingsStore,
-        )
         from zalo_analyzer.qt.context import (
             AppContext,
             _paths_for,
+        )
+        from zalo_analyzer.qt.infrastructure.settings_store import (
+            InMemorySettingsStore,
         )
         from zalo_analyzer.qt.presentation.pages import SettingsPage
 
@@ -296,12 +296,12 @@ class LoginDialogTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
+        from tests.test_auth_service import _FakeGateway
         from zalo_analyzer.qt.infrastructure.auth_service import (
             AuthService,
             InMemoryAccountStore,
         )
         from zalo_analyzer.qt.presentation.dialogs import LoginDialog
-        from tests.test_auth_service import _FakeGateway
 
         self.gateway = _FakeGateway()
         self.auth = AuthService(InMemoryAccountStore(), gateway=self.gateway)
@@ -371,12 +371,12 @@ class LoginDialogTest(unittest.TestCase):
         self.assertTrue(self.dialog.btn_submit.isEnabled())
 
     def test_unconfigured_gateway_disables_submit(self) -> None:
+        from tests.test_auth_service import _FakeGateway
         from zalo_analyzer.qt.infrastructure.auth_service import (
             AuthService,
             InMemoryAccountStore,
         )
         from zalo_analyzer.qt.presentation.dialogs import LoginDialog
-        from tests.test_auth_service import _FakeGateway
 
         broken = _FakeGateway()
         broken.configured = False

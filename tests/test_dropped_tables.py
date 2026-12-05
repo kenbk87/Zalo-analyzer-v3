@@ -7,8 +7,12 @@ from pathlib import Path
 
 from zalo_analyzer.core.platforms.common import read_chatcontent_db, recover_contacts
 from zalo_analyzer.core.recovery.recover import build_spec
-from zalo_analyzer.core.recovery.schema import (discover_dropped_tables, recover_dropped_chatcontent,
-                                                table_info_from_sql, timestamp_column)
+from zalo_analyzer.core.recovery.schema import (
+    discover_dropped_tables,
+    recover_dropped_chatcontent,
+    table_info_from_sql,
+    timestamp_column,
+)
 from zalo_analyzer.core.reporter import Reporter
 
 DDL = ("CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, "

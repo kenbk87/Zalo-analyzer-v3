@@ -1,0 +1,57 @@
+# Cấu hình công cụ kiểm tra chất lượng: ruff (lint), mypy (kiểu), coverage (độ phủ).
+#
+# Không khai báo bảng [project]: ứng dụng chạy trực tiếp từ mã nguồn
+# (setup_env.bat / setup_env.sh) hoặc đóng gói bằng PyInstaller, không cài bằng
+# pip. Phụ thuộc chạy thật nằm ở requirements.txt, phiên bản ở
+# zalo_analyzer/config/constants.py — mỗi thứ một nguồn duy nhất.
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["zalo_analyzer", "tests"]
+extend-exclude = ["myenv", ".venv", "tools", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = [
+    "E501",    # 318 dòng hiện dài hơn 120; bật lại sau khi format toàn bộ mã nguồn
+    "SIM108",  # if/else ba dòng đôi khi dễ đọc hơn toán tử ba ngôi
+    "UP031",   # chuỗi % có chủ đích (log, tiêu đề cột); đổi hàng loạt không đáng
+    "UP042",   # str + Enum là cố ý: so sánh trực tiếp với chuỗi, JSON; StrEnum đổi str()
+    "B008",    # QModelIndex() làm giá trị mặc định là mẫu quen thuộc của Qt
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["zalo_analyzer"]
+
+[tool.mypy]
+python_version = "3.11"
+# Chỉ kiểm tra phần lõi: tầng Qt kiểm tra bằng test giao diện, kiểu tín hiệu
+# của PySide6 chưa đủ tốt để bật mypy cho cả trình bày.
+files = ["zalo_analyzer/core"]
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+strict_equality = true
+ignore_missing_imports = true
+show_error_codes = true
+pretty = true
+
+[tool.coverage.run]
+source = ["zalo_analyzer"]
+
+[tool.coverage.report]
+# Ngưỡng hiện tại: lõi đạt ~83%, toàn bộ ~77%. Nâng dần khi thêm test.
+fail_under = 75
+skip_covered = true
+skip_empty = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]

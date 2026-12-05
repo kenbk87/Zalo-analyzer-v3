@@ -6,17 +6,23 @@ from pathlib import Path
 
 import pandas as pd
 
-from zalo_analyzer.core.evidence.archive import ArchiveReader
-from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
-from zalo_analyzer.core.services.analysis_service import AnalysisService
-from zalo_analyzer.core.services.attachments import (basename_of, direction_of, index_archive_names,
-                                                     keep_used_sources, referenced_basenames, resolve_attachment)
-from zalo_analyzer.core.services.dataframe import build_dataframe
-from zalo_analyzer.core.services.export_service import ExportService
-from zalo_analyzer.core.evidence.integrity import AuditLog
-from zalo_analyzer.core.store.case_store import CaseStore, write_case
 from tests.test_archive import PREFIX, build_stage
 from tests.test_core import TS
+from zalo_analyzer.core.evidence.archive import ArchiveReader
+from zalo_analyzer.core.evidence.integrity import AuditLog
+from zalo_analyzer.core.models import AttachmentSource, Message
+from zalo_analyzer.core.services.analysis_service import AnalysisService
+from zalo_analyzer.core.services.attachments import (
+    basename_of,
+    direction_of,
+    index_archive_names,
+    keep_used_sources,
+    referenced_basenames,
+    resolve_attachment,
+)
+from zalo_analyzer.core.services.dataframe import build_dataframe
+from zalo_analyzer.core.services.export_service import ExportService
+from zalo_analyzer.core.store.case_store import CaseStore, write_case
 
 PHONE = "/storage/emulated/0/Android/media/com.zing.zalo/Zalo/Pictures/IMG1.JPG"
 
@@ -80,7 +86,7 @@ class EndToEndTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _with_attachment_message(self, stage: Path) -> list[Path]:
-        files = build_stage(stage)
+        build_stage(stage)
         conv = stage / PREFIX / "data/data/com.zing.zalo/databases/111/222.db"
         con = sqlite3.connect(conv)
         con.execute("INSERT INTO ChatContent VALUES (222, ?, 'ảnh', '/sdcard/Pictures/Zalo/IMG1.jpg', NULL)", (TS + 5000,))
@@ -113,7 +119,7 @@ class EndToEndTests(unittest.TestCase):
             self.assertEqual(found["File đính kèm - vị trí trong ảnh"], "Pictures/Zalo/IMG1.jpg")
             self.assertIsNotNone(store.attachment_ref(int(ids["ảnh"])))
             self.assertIsNone(store.attachment_ref(int(ids["file mất"])))
-            links = [l for l in store.attachment_links() if l]
+            links = [link for link in store.attachment_links() if link]
             self.assertEqual(links, ["Attachments/Pictures/Zalo/IMG1.jpg"])
             self.assertNotIn("BinNet - tham số", store.visible_keys())
             out = store.extract_attachment(int(ids["ảnh"]), self.root / "open" / case.stem)

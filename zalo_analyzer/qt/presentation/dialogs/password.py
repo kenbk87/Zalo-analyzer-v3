@@ -6,13 +6,11 @@ log, audit, case DB hay thông điệp lỗi.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from threading import Thread
-from typing import Callable
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from ..theme.tokens import COLOR, FONT_SIZE
 from .password_recovery import PasswordRecoveryDialog

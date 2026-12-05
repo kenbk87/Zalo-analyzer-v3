@@ -44,6 +44,58 @@ class QtShellTest(unittest.TestCase):
         self.app.processEvents()
         self._tmp.cleanup()
 
+    # ------------------------------------------------- hồ sơ khác phiên bản
+    @staticmethod
+    def _make_case(path: Path, store_schema: int) -> Path:
+        """Tạo một case DB thật rồi ghi đè store_schema như bản khác tạo ra."""
+        import json
+        import sqlite3
+
+        from zalo_analyzer.core.models import Account, Message, ParseResult
+        from zalo_analyzer.core.store.case_store import write_case
+
+        msg = Message(sender_id=1, conversation_id=100, receiver_id=2,
+                      timestamp_ms=1_700_000_000_000, content="tin mẫu")
+        write_case(path, ParseResult("android", Path("/img"), [Account(1, "Chủ máy")],
+                                     {1: "Chủ máy", 2: "Bạn A", 100: "Nhóm A"}, [msg], 1))
+        con = sqlite3.connect(str(path))
+        try:
+            con.execute("INSERT OR REPLACE INTO meta VALUES ('store_schema', ?)",
+                        (json.dumps(store_schema),))
+            con.commit()
+        finally:
+            con.close()
+        return path
+
+    def test_newer_case_is_refused_with_explanation(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        from zalo_analyzer.core.evidence.manifest import CASE_SCHEMA_VERSION
+
+        case = self._make_case(self.root / "moi.zalocase.sqlite", CASE_SCHEMA_VERSION + 1)
+        shown: dict[str, str] = {}
+        original = QMessageBox.warning
+
+        def fake_warning(parent, title, text, *args, **kwargs):
+            shown["title"], shown["text"] = title, text
+            return QMessageBox.Ok
+
+        QMessageBox.warning = staticmethod(fake_warning)
+        try:
+            self.window._open_case(str(case))
+        finally:
+            QMessageBox.warning = original
+        self.assertIn("Cập nhật ứng dụng", shown.get("text", ""))
+        # Không mở hồ sơ: vẫn ở nguyên trang cũ, không nạp dữ liệu đọc sai.
+        self.assertIsNone(self.window.page_data.current_case())
+
+    def test_older_case_opens_with_warning(self):
+        from zalo_analyzer.core.evidence.manifest import CASE_SCHEMA_VERSION
+
+        case = self._make_case(self.root / "cu.zalocase.sqlite", CASE_SCHEMA_VERSION - 1)
+        self.window._open_case(str(case))
+        self.assertEqual(self.window.page_data.current_case(), case.resolve())
+
     def test_all_pages_navigable(self) -> None:
         from zalo_analyzer.qt.presentation.main_window import NAV_ITEMS
 
@@ -155,8 +207,7 @@ class DatasetTabTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        from zalo_analyzer.qt.presentation.pages.explorer import (
-            MESSAGE_COLUMNS, DatasetTab, message_cells)
+        from zalo_analyzer.qt.presentation.pages.explorer import MESSAGE_COLUMNS, DatasetTab, message_cells
         self.cells = message_cells
         self.tab = DatasetTab(MESSAGE_COLUMNS, with_status=True)
         self.tab.resize(1000, 420)

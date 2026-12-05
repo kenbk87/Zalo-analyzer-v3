@@ -1,2 +1,6 @@
 -r requirements.txt
 pyinstaller>=6.0
+# Công cụ kiểm tra chất lượng — cấu hình chung trong pyproject.toml
+ruff>=0.17,<0.18      # bộ luật đổi giữa các bản nhỏ: ghim để kết quả ổn định
+mypy>=2.4,<3
+coverage>=7.18,<8

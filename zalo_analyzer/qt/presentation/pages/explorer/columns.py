@@ -1,24 +1,9 @@
 """Mô tả cột và bộ lọc trạng thái cho 3 bảng dữ liệu vụ việc."""
 from __future__ import annotations
 
+from ...status_filters import STATUS_CHOICES as STATUS_CHOICES
 
 PAGE_SIZE = 400
-
-
-STATUS_CHOICES = [
-    ("Tất cả bản ghi", None),
-    ("Đã xóa", "Đã xóa"),
-    ("Đã sửa", "Đã sửa"),
-    ("Đã thu hồi", "Đã thu hồi"),
-    ("Đã gửi", "Đã gửi"),
-    ("Đã xem", "Đã xem"),
-    ("Đổi thuộc tính", "Đổi thuộc tính"),
-    ("Chỉ bản phục hồi", "*"),
-]
-
-
-def _c(key: str) -> str:
-    return COLOR[current_theme()][key]
 
 
 class Column:

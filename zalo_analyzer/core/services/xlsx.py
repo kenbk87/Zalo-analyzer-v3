@@ -182,7 +182,7 @@ def write_xlsx(out: str | Path, headers, rows, *, sheet_name: str = "Messages",
     sample = list(islice(iterator, _SAMPLE))
     widths = widths or _widths(headers, sample)
     link_iter = iter(links) if link_idx is not None and links is not None else None
-    hyper: list[tuple[int, int, str]] = [] if link_iter is not None else None
+    hyper: list[tuple[int, int, str]] | None = [] if link_iter is not None else None
     total = 0
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         zf.writestr("[Content_Types].xml", _content_types(bool(info)))
@@ -213,11 +213,11 @@ def write_xlsx(out: str | Path, headers, rows, *, sheet_name: str = "Messages",
             fh.write(b"</sheetData>")
             if total:
                 last = f"{_letters(width)}{total + 1}"
-                fh.write(f'<autoFilter ref="A1:{last}"/>'.encode("utf-8"))
+                fh.write(f'<autoFilter ref="A1:{last}"/>'.encode())
             if hyper:
                 refs = "".join(f'<hyperlink ref="{_letters(col)}{row}" r:id="rId{n}"/>'
                                for n, (row, col, _t) in enumerate(hyper, start=1))
-                fh.write(f'<hyperlinks>{refs}</hyperlinks>'.encode("utf-8"))
+                fh.write(f'<hyperlinks>{refs}</hyperlinks>'.encode())
             fh.write(b"</worksheet>")
         if hyper:
             rels = "".join(

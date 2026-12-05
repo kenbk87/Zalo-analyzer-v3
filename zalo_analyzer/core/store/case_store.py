@@ -18,7 +18,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -30,12 +30,100 @@ from zalo_analyzer.core.evidence.manifest import CASE_SCHEMA_VERSION
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
 from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
+from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.services.attachments import direction_ids, resolve_attachment
 from zalo_analyzer.core.services.calls import (
-    call_type_label, format_duration, outcome_label, parse_call,
+    call_type_label,
+    format_duration,
+    outcome_label,
+    parse_call,
 )
-from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.timeutil import format_ms, format_times, time_label
+
+
+# --------------------------------------------------------------------------- #
+# Tương thích phiên bản tệp hồ sơ (case DB)
+# --------------------------------------------------------------------------- #
+class CaseSchemaError(RuntimeError):
+    """Hồ sơ do bản Zalo Analyzer mới hơn tạo ra: không đọc được an toàn."""
+
+    def __init__(self, check: SchemaCheck):
+        super().__init__(check.message)
+        self.check = check
+
+
+@dataclass(frozen=True)
+class SchemaCheck:
+    """So sánh ``store_schema`` trong tệp hồ sơ với phiên bản ứng dụng đang chạy."""
+
+    found: int | None                      # phiên bản đọc được (None: tệp không ghi)
+    expected: int = CASE_SCHEMA_VERSION
+    state: str = "ok"                      # ok | older | missing | newer
+    summary: str = ""                      # câu ngắn cho danh sách / panel chi tiết
+    message: str = ""                      # câu đầy đủ cho hộp thoại và banner
+
+    @property
+    def blocking(self) -> bool:
+        """True khi không nên đọc: tệp thuộc bản mới hơn nên bảng/cột có thể khác."""
+        return self.state == "newer"
+
+    @property
+    def needs_upgrade(self) -> bool:
+        """True khi tệp cũ hơn nhưng vẫn đọc được (chỉ có thể thiếu thông tin mới)."""
+        return self.state in ("older", "missing")
+
+
+def _read_store_schema(con: sqlite3.Connection) -> int | None:
+    """Đọc ``store_schema`` từ bảng meta; None nếu tệp không ghi hoặc giá trị không phải số."""
+    try:
+        row = con.execute("SELECT value FROM meta WHERE key = 'store_schema'").fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    try:
+        return int(json.loads(row[0]))
+    except (TypeError, ValueError):
+        return None
+
+
+def _schema_check(found: int | None) -> SchemaCheck:
+    expected = CASE_SCHEMA_VERSION
+    if found == expected:
+        return SchemaCheck(found=found)
+    if found is None:
+        return SchemaCheck(
+            found=None, state="missing",
+            summary=f"Không ghi phiên bản tệp (bản này dùng schema {expected})",
+            message=("Tệp hồ sơ không ghi phiên bản lưu trữ. Vẫn đọc được, nhưng một số thông tin "
+                     "mới có thể để trống. Ứng dụng giữ nguyên tệp, không tự sửa."))
+    if found < expected:
+        return SchemaCheck(
+            found=found, state="older",
+            summary=f"Tạo bởi bản cũ hơn (schema {found}/{expected})",
+            message=(f"Hồ sơ được tạo bởi bản Zalo Analyzer cũ hơn (schema {found}; bản này dùng "
+                     f"schema {expected}). Dữ liệu vẫn đọc được, nhưng một số thông tin mới có thể "
+                     "để trống. Ứng dụng giữ nguyên tệp hồ sơ."))
+    return SchemaCheck(
+        found=found, state="newer",
+        summary=f"Tạo bởi bản mới hơn (schema {found} > {expected})",
+        message=(f"Hồ sơ được tạo bởi bản Zalo Analyzer mới hơn (schema {found}; bản này hiểu tới "
+                 f"schema {expected}). Cập nhật ứng dụng rồi mở lại để tránh đọc sai dữ liệu."))
+
+
+def check_case_schema(path: str | Path) -> SchemaCheck:
+    """So sánh phiên bản tệp hồ sơ với ứng dụng mà không dựng CaseStore.
+
+    Không kiểm tra tệp có phải case DB hay không (việc đó do CaseStore.meta() báo lỗi).
+    """
+    con = None
+    try:
+        con = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+        return _schema_check(_read_store_schema(con))
+    finally:
+        if con is not None:
+            con.close()
+
 
 KEYS = list(COLUMN_LABELS)                       # thứ tự hiển thị
 TEXT_KEYS = [k for k in KEYS if k != "time"]
@@ -286,7 +374,7 @@ class CaseWriter:
         meta = {
             "schema": 1, "store_schema": CASE_SCHEMA_VERSION,
             "tool": f"{APP_NAME} {APP_VERSION}",
-            "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "created_utc": datetime.now(UTC).isoformat(timespec="seconds"),
             "platform": result.platform, "source_dir": str(result.source_dir),
             "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
             "conversation_count": result.conversation_count, "contacts_count": len(result.contacts),
@@ -330,6 +418,25 @@ def update_meta(path: str | Path, values: dict) -> None:
     con.close()
 
 
+def _upgrade_store_schema(con: sqlite3.Connection) -> SchemaCheck:
+    """Bổ sung phần còn thiếu của tệp hồ sơ cũ rồi ghi lại phiên bản mới.
+
+    Chỉ gọi khi tệp ĐÃ được mở để ghi (thêm ảnh mẫu, sửa thông tin hồ sơ): tệp
+    bằng chứng chỉ đọc thì không bao giờ bị sửa. Mỗi lần CASE_SCHEMA_VERSION
+    tăng, thêm bước bổ sung tương ứng vào đây.
+
+    Trả về trạng thái SAU khi nâng cấp. Tệp của bản mới hơn giữ nguyên phiên
+    bản của nó (không hạ cấp).
+    """
+    before = _read_store_schema(con)
+    _ensure_sample_table(con)
+    if before is None or before < CASE_SCHEMA_VERSION:
+        con.execute("INSERT OR REPLACE INTO meta VALUES ('store_schema', ?)",
+                    (json.dumps(CASE_SCHEMA_VERSION),))
+        con.commit()
+    return _schema_check(_read_store_schema(con))
+
+
 def _ensure_sample_table(con: sqlite3.Connection) -> None:
     """Tạo bảng ảnh mẫu và bổ sung cột thumb cho case DB cũ."""
     con.executescript(_SAMPLE_DDL)
@@ -343,12 +450,12 @@ def _make_thumb_png(data: bytes, size: int = 36) -> bytes:
     """Ảnh đại diện nhỏ, nhúng cùng case DB; lỗi ảnh thì trả về rỗng."""
     try:
         from PIL import Image, ImageOps
-        with Image.open(io.BytesIO(data)) as im:
-            im.draft("RGB", (size * 4, size * 4))
-            im = ImageOps.exif_transpose(im).convert("RGBA")
-            im.thumbnail((size, size))
+        with Image.open(io.BytesIO(data)) as src:
+            src.draft("RGB", (size * 4, size * 4))
+            img = ImageOps.exif_transpose(src).convert("RGBA")
+            img.thumbnail((size, size))
             canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-            canvas.paste(im, ((size - im.width) // 2, (size - im.height) // 2), im)
+            canvas.paste(img, ((size - img.width) // 2, (size - img.height) // 2), img)
         out = io.BytesIO()
         canvas.save(out, "PNG")
         return out.getvalue()
@@ -361,12 +468,12 @@ def make_preview_png(data: bytes, max_width: int = 720,
     """PNG xem lớn cho panel chi tiết; giữ tỉ lệ, đủ nét ở kích thước hiển thị."""
     try:
         from PIL import Image, ImageOps
-        with Image.open(io.BytesIO(data)) as im:
-            im.draft("RGB", (max_width * 2, max_height * 2))
-            im = ImageOps.exif_transpose(im).convert("RGBA")
-            im.thumbnail((max_width, max_height))
+        with Image.open(io.BytesIO(data)) as src:
+            src.draft("RGB", (max_width * 2, max_height * 2))
+            img = ImageOps.exif_transpose(src).convert("RGBA")
+            img.thumbnail((max_width, max_height))
         out = io.BytesIO()
-        im.save(out, "PNG")
+        img.save(out, "PNG")
         return out.getvalue()
     except Exception:  # noqa: BLE001 - ảnh hỏng chỉ làm trống vùng xem lớn
         return b""
@@ -382,7 +489,7 @@ def add_sample_images(path: str | Path, files, added_at: str = "") -> list[dict]
     case_path = Path(path)
     if not case_path.is_file():
         raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(case_path))
-    stamp = added_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    stamp = added_at or datetime.now(UTC).isoformat(timespec="seconds")
     payload: list[tuple] = []
     for file in files:
         source = Path(file)
@@ -399,14 +506,14 @@ def add_sample_images(path: str | Path, files, added_at: str = "") -> list[dict]
         return []
     con = sqlite3.connect(str(case_path))
     try:
-        _ensure_sample_table(con)
+        _upgrade_store_schema(con)          # tệp cũ: bổ sung cột thiếu + ghi phiên bản mới
         entries = []
         for name, mime, size, digest, when, data, thumb in payload:
             cur = con.execute(
                 "INSERT INTO sample_images (name, mime, size_bytes, sha256, added_at, data, thumb)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (name, mime, size, digest, when, data, thumb))
-            entries.append({"id": int(cur.lastrowid), "name": name, "mime": mime,
+            entries.append({"id": int(cur.lastrowid or 0), "name": name, "mime": mime,
                             "size_bytes": size, "sha256": digest, "added_at": when})
         con.commit()
         return entries
@@ -421,7 +528,7 @@ def delete_sample_images(path: str | Path, image_ids) -> int:
         return 0
     con = sqlite3.connect(str(Path(path)))
     try:
-        _ensure_sample_table(con)
+        _upgrade_store_schema(con)
         before = con.total_changes
         con.executemany("DELETE FROM sample_images WHERE id = ?", [(i,) for i in ids])
         con.commit()
@@ -445,6 +552,12 @@ class CaseStore:
         self.con = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True)
         self._meta: dict | None = None
         self._has_calls_table: bool | None = None
+        # Tệp do bản mới hơn tạo ra có thể có bảng/cột khác: dừng ngay thay vì
+        # trả về dữ liệu đọc sai hoặc lỗi SQL khó hiểu ở tầng giao diện.
+        self.schema = _schema_check(_read_store_schema(self.con))
+        if self.schema.blocking:
+            self.con.close()
+            raise CaseSchemaError(self.schema)
 
     def close(self) -> None:
         self.con.close()
@@ -545,7 +658,8 @@ class CaseStore:
 
     # -- truy vấn ---------------------------------------------------------------------
     def _where(self, q: Query, tz_hours: float) -> tuple[str, list]:
-        clauses, params = [], []
+        clauses: list[str] = []
+        params: list[object] = []
         text = q.text.strip()
         if text:
             if q.column is not None and q.column not in KEYS:
@@ -600,7 +714,7 @@ class CaseStore:
         times = format_times(np.array([np.nan if r[1] is None else r[1] for r in rows], dtype="float64"), tz_hours)
         keys = self.visible_keys()
         out = []
-        for r, t in zip(rows, times):
+        for r, t in zip(rows, times, strict=False):
             vals = iter(r[2:])
             out.append((r[0], (str(r[0]), *[t if k == "time" else _s(next(vals)) for k in keys])))
         return out
@@ -639,7 +753,7 @@ class CaseStore:
         times = format_times(np.array([np.nan if r[5] is None else r[5] for r in rows], dtype="float64"), tz_hours)
         counts = (lambda n: int(n or 0)) if raw else (lambda n: f"{n or 0:,}")
         return [(str(r[0]), r[1] or "", r[2] or "", counts(r[3]), counts(r[4]), t, r[6] or "")
-                for r, t in zip(rows, times)]
+                for r, t in zip(rows, times, strict=False)]
 
     def contact_count(self) -> int:
         try:
@@ -783,14 +897,14 @@ class CaseStore:
                     continue
                 if to_ts is not None and ts > to_ts:
                     continue
-                detail = f"Thời lượng: {format_duration(duration)}"
+                call_detail = f"Thời lượng: {format_duration(duration)}"
                 if status:
-                    detail += f" • Trạng thái: {status}"
+                    call_detail += f" • Trạng thái: {status}"
                 events.append({
                     "ts": ts, "time": format_ms(ts, tz_hours), "kind": "call", "kind_label": "Cuộc gọi",
                     "direction": "Gọi đi" if direction == "out" else "Gọi đến",
                     "title": f"{call_type or 'Không rõ'} • {outcome or 'Không rõ'}",
-                    "detail": detail, "source": origin or "", "id": msg_id,
+                    "detail": call_detail, "source": origin or "", "id": msg_id,
                 })
         events.sort(key=lambda e: (e["ts"] is not None, e["ts"] or 0, e["id"] or 0), reverse=True)
         return events if limit is None else events[:limit]
@@ -851,7 +965,7 @@ class CaseStore:
             return []
         times = format_times(np.array([np.nan if r[1] is None else r[1] for r in raw], dtype="float64"), tz_hours)
         return [(str(r[0]), t, r[2], r[3], r[4], r[5], format_duration(r[6]), r[7], r[8])
-                for r, t in zip(raw, times)]
+                for r, t in zip(raw, times, strict=False)]
 
     def _calls_from_messages(self, needle: str, limit: int | None) -> list[tuple]:
         """Dự phòng cho case DB tạo trước khi có bảng calls: đọc thẳng binnet_detail của messages."""
@@ -891,7 +1005,7 @@ class CaseStore:
         marks = ",".join("?" * len(ids))
         sql = f"SELECT {', '.join(self._select_cols())} FROM messages WHERE id IN ({marks}) ORDER BY id"
         labels = ["STT", *self.labels(tz_hours)]
-        return [dict(zip(labels, vals)) for _id, vals in self._display(self.con.execute(sql, ids).fetchall(), tz_hours)]
+        return [dict(zip(labels, vals, strict=False)) for _id, vals in self._display(self.con.execute(sql, ids).fetchall(), tz_hours)]
 
     def row(self, row_id: int, tz_hours: float) -> dict[str, str]:
         """Một dòng đầy đủ, kèm các thông tin chỉ hiện ở hộp thoại chi tiết: tham số BinNet, vị trí file đính kèm

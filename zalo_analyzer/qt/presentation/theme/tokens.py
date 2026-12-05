@@ -5,9 +5,7 @@ Mọi widget trong presentation đọc từ đây để giữ giao diện đồn
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from enum import Enum
-
 
 # --------------------------------------------------------------------------- #
 # Font

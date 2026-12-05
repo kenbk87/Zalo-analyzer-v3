@@ -12,23 +12,23 @@ vào và đâu là kết quả đã xử lý.
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 
+from zalo_analyzer.core.timeutil import format_iso
+
+from ...domain.entities import Evidence
 from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.table import SimpleTable
 from ..theme.icons import make_icon
-from ...domain.entities import Evidence
-from zalo_analyzer.core.timeutil import format_iso
 
 if TYPE_CHECKING:
-    from ...context import AppContext
+    pass
 
 
 def _fmt_int(n: int) -> str:
@@ -207,7 +207,7 @@ class EvidencePage(QWidget):
             path=path, kind=kind, size_bytes=size,
             sha256=old.sha256 if old else "",
             added_at=old.added_at if old else datetime.now(
-                timezone.utc).isoformat(timespec="seconds"),
+                UTC).isoformat(timespec="seconds"),
         ))
         self.log.appendPlainText(f"Đã đăng ký: {path}")
         self._selected = Path(path)

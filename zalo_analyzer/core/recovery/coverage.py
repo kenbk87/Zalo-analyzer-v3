@@ -130,7 +130,7 @@ class RecoveryCoverage:
         }
 
     @classmethod
-    def from_meta(cls, data: dict | None) -> "RecoveryCoverage":
+    def from_meta(cls, data: dict | None) -> RecoveryCoverage:
         """Dựng lại từ metadata case DB; thiếu khóa (case do bản cũ tạo) coi như 0."""
         data = data or {}
         notes = data.get("notes") or []

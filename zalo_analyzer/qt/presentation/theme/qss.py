@@ -8,8 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .tokens import (BORDER_RADIUS, COLOR, FONT_FAMILY, FONT_SIZE, MONO_FAMILY,
-                     PADDING, SPACING, Theme)
+from .tokens import BORDER_RADIUS, COLOR, FONT_FAMILY, FONT_SIZE, MONO_FAMILY, PADDING, SPACING, Theme
 
 
 def _tpl(theme: str) -> dict:

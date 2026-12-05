@@ -13,6 +13,7 @@ chạy adb backup để giải mã luồng tar. Mật khẩu chỉ tồn tại t
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import struct
 import tarfile
@@ -20,12 +21,14 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from cryptography.hazmat.primitives import hashes, keywrap
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from zalo_analyzer.config.constants import (
-    ANDROID_BACKUP_DOMAINS, ANDROID_BACKUP_MAGIC, ANDROID_BACKUP_PACKAGES,
+    ANDROID_BACKUP_DOMAINS,
+    ANDROID_BACKUP_MAGIC,
+    ANDROID_BACKUP_PACKAGES,
 )
 from zalo_analyzer.core.evidence.archive import safe_relative
 from zalo_analyzer.core.evidence.extractor import to_long_path
@@ -362,7 +365,7 @@ def extract_zalo(backup: str | Path, dest: str | Path,
         if header.compressed:
             stream = io.BufferedReader(_ZlibReader(stream), buffer_size=1 << 20)
         try:
-            tf = tarfile.open(fileobj=stream, mode="r|")
+            tf = tarfile.open(fileobj=stream, mode="r|")   # noqa: SIM115 - cần bắt lỗi ngay khi mở
         except tarfile.TarError as exc:
             raise AndroidBackupError(f"Không đọc được luồng tar trong .ab: {exc}") from exc
         with tf:
@@ -388,10 +391,8 @@ def extract_zalo(backup: str | Path, dest: str | Path,
                 stats["selected"] += 1
                 if stats["selected"] % 50 == 0:
                     reporter.status("Trích xuất Zalo: {:,} tệp".format(stats["selected"]))
-                try:
+                with contextlib.suppress(OSError):
                     reporter.emit(round(raw.tell() / total * 100, 2))
-                except OSError:
-                    pass
     reporter.log("Android Backup: {:,} mục; trích xuất {:,} tệp Zalo{}".format(
         stats["entries"], stats["selected"],
         "; đã giải mã bằng mật khẩu" if header.encryption.lower() != "none" else ""))

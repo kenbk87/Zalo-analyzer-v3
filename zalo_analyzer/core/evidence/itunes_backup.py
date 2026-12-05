@@ -11,6 +11,7 @@ Mật khẩu chỉ tồn tại trong tiến trình phân tích, không ghi vào 
 """
 from __future__ import annotations
 
+import contextlib
 import plistlib
 import shutil
 import struct
@@ -58,10 +59,8 @@ def is_backup_dir(path: str | Path) -> bool:
     p = Path(path)
     if not p.is_dir():
         return False
-    for name in (BACKUP_MANIFEST_DB, BACKUP_MANIFEST_PLIST, BACKUP_STATUS_FILE):
-        if (p / name).is_file():
-            return True
-    return False
+    return any((p / name).is_file()
+               for name in (BACKUP_MANIFEST_DB, BACKUP_MANIFEST_PLIST, BACKUP_STATUS_FILE))
 
 
 def manifest_encrypted(manifest: Path) -> bool:
@@ -102,7 +101,7 @@ class BackupScan:
     total_files: int = 0
     app_rows: int = 0
     encrypted: bool = False
-    decryptor: "BackupDecryptor | None" = None
+    decryptor: BackupDecryptor | None = None
 
     @property
     def domains(self) -> list[str]:
@@ -282,8 +281,9 @@ class BackupDecryptor:
     """Mở Manifest.db và giải mã các tệp Zalo của một ảnh sao lưu iTunes có mật khẩu."""
 
     def __init__(self, root: Path, info: dict, password: str) -> None:
-        self._tempdir = Path(tempfile.mkdtemp(prefix="zalo_ios_dec_"))
-        self.manifest_path = self._tempdir / BACKUP_MANIFEST_DB
+        tempdir = Path(tempfile.mkdtemp(prefix="zalo_ios_dec_"))
+        self._tempdir: Path | None = tempdir     # None sau close()
+        self.manifest_path = tempdir / BACKUP_MANIFEST_DB
         try:
             raw_keybag = info.get("BackupKeyBag")
             if not isinstance(raw_keybag, bytes) or not raw_keybag:
@@ -324,10 +324,8 @@ class BackupDecryptor:
         except BackupError as exc:
             raise BackupError("Không giải mã được tệp " + src.name + ": " + str(exc)) from exc
         dest.write_bytes(plain)
-        try:
+        with contextlib.suppress(OSError):
             shutil.copystat(src, dest)
-        except OSError:
-            pass
         return True
 
     def close(self) -> None:
@@ -374,15 +372,15 @@ def scan_backup(root: str | Path, reporter: Reporter = NULL_REPORTER,
                 rel = str(relative or "").replace(chr(92), "/").lstrip("/")
                 if not rel:
                     continue
-                rel = safe_relative(rel)
-                if rel is None:  # Manifest bị sửa: bỏ mục có đường dẫn thoát khỏi hộp cát
+                safe = safe_relative(rel)
+                if safe is None:  # Manifest bị sửa: bỏ mục có đường dẫn thoát khỏi hộp cát
                     continue
                 if dom in IOS_ZALO_DOMAINS:
-                    scan.files.append(BackupFile(str(file_id), str(domain), rel,
+                    scan.files.append(BackupFile(str(file_id), str(domain), safe,
                                                  bytes(file_blob or b"")))
                     scan.app_rows += 1
-                elif dom == "homedomain" and rel.lower() == "library/frontboard/applicationstate.db":
-                    scan.files.append(BackupFile(str(file_id), str(domain), rel,
+                elif dom == "homedomain" and safe.lower() == "library/frontboard/applicationstate.db":
+                    scan.files.append(BackupFile(str(file_id), str(domain), safe,
                                                  bytes(file_blob or b"")))
     except Exception:
         scan.close()
@@ -421,11 +419,11 @@ def extract_zalo(root: str | Path, work: str | Path,
             else:
                 shutil.copy2(src, out)
             if i % 200 == 0 or i == len(scan.files):
-                reporter.status("Trích xuất Zalo: {:,}/{:,} tệp".format(i, len(scan.files)))
+                reporter.status(f"Trích xuất Zalo: {i:,}/{len(scan.files):,} tệp")
             reporter.emit(round(i / max(len(scan.files), 1) * 100, 2))
         reporter.log("Đã trích xuất {:,} tệp Zalo từ ảnh sao lưu{}".format(
             len(scan.files) - missing,
-            "; thiếu {:,} tệp trong ảnh".format(missing) if missing else ""))
+            f"; thiếu {missing:,} tệp trong ảnh" if missing else ""))
         if not scan.files:
             raise BackupError("Không thấy dữ liệu ứng dụng Zalo trong ảnh sao lưu iTunes")
         return scan
@@ -479,7 +477,7 @@ def extract_zalo_from_archive(reader, work: str | Path, temp_dir: str | Path,
             reader.extract_members(dests)
         reporter.log("Ảnh sao lưu zip: {:,} tệp Zalo; đã giải nén {:,}{}{}".format(
             len(scan.files), len(scan.files) - missing,
-            "; thiếu {:,} tệp trong ảnh".format(missing) if missing else "",
+            f"; thiếu {missing:,} tệp trong ảnh" if missing else "",
             "; đã giải mã bằng mật khẩu" if scan.decryptor is not None else ""))
         if not scan.files:
             raise BackupError("Không thấy dữ liệu ứng dụng Zalo trong ảnh sao lưu iTunes")
@@ -582,7 +580,7 @@ class PasswordChecker:
             return None
         salt = attrs.get(b"SALT", b"")
         dp_salt = attrs.get(b"DPSL", b"")
-        if not (0 < iterations and 0 < dpic):
+        if not (iterations > 0 and dpic > 0):
             return None
         if not isinstance(salt, bytes) or len(salt) != 20:
             return None

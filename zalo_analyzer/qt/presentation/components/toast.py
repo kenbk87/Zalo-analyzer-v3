@@ -1,8 +1,7 @@
 """Toast: thông báo nổi phía trên cửa sổ chính, tự ẩn sau vài giây."""
 from __future__ import annotations
 
-from PySide6.QtCore import (QEasingCurve, QPoint, QPropertyAnimation, QTimer,
-                            Qt, Signal)
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 

@@ -13,17 +13,27 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
-                               QPlainTextEdit, QPushButton, QSplitter,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
+from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED
 
 from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.table import SimpleTable
 from ..dialogs.detail import RecordDetailDialog
-from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 
 if TYPE_CHECKING:
-    from ...context import AppContext
+    pass
 
 
 def _fmt_int(n) -> str:
@@ -33,13 +43,13 @@ def _fmt_int(n) -> str:
         return str(n)
 
 
+# Nhãn hiển thị có thể khác, nhưng giá trị lọc phải đúng chuỗi CaseStore lưu.
 STATUS_FILTERS = [
     ("Chỉ bản ghi phục hồi", "*"),
     ("Tất cả bản ghi trong case", None),
-    ("Chỉ bản ghi đã xóa", "Đã xóa"),
-    ("Bản ghi đã sửa", "Đã sửa"),
-    ("Bản ghi đã thu hồi", "Đã thu hồi"),
-    ("Đổi thuộc tính", "Đổi thuộc tính"),
+    ("Chỉ bản ghi đã xóa", STATUS_DELETED),
+    ("Bản ghi đã sửa/thu hồi", STATUS_EDITED),
+    ("Đổi thuộc tính", STATUS_ATTR),
 ]
 
 HEADERS = ["Thời gian", "Chiều", "Trạng thái", "Người gửi", "Người nhận",
@@ -102,8 +112,8 @@ class RecoveryPage(QWidget):
         ctrl_row.setSpacing(8)
         ctrl_row.addWidget(QLabel("Lọc"))
         self.filter_combo = QComboBox()
-        for label, _value in STATUS_FILTERS:
-            self.filter_combo.addItem(label)
+        for label, value in STATUS_FILTERS:
+            self.filter_combo.addItem(label, value)
         self.filter_combo.currentIndexChanged.connect(self._reload)
         ctrl_row.addWidget(self.filter_combo)
         ctrl_row.addStretch(1)
@@ -216,8 +226,7 @@ class RecoveryPage(QWidget):
             self.banner.setVisible(True)
             self._clear_view("Chưa chọn case DB.")
             return
-        index = self.filter_combo.currentIndex()
-        status = STATUS_FILTERS[index][1] if 0 <= index < len(STATUS_FILTERS) else None
+        status = self.filter_combo.currentData()
         try:
             meta = self._ctx.case_repo.meta(self._case)
             page = self._ctx.case_repo.messages_page(

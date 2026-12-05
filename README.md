@@ -176,6 +176,11 @@ mọi trang lá của bảng tin nhắn (và cả bảng danh bạ) ở các nơ
 | Vùng freeblock / vùng trống trong trang | Dò (carve) bản ghi; khôi phục được cả khi 4 byte đầu cell bị ghi đè |
 | Định nghĩa bảng trong `sqlite_master` cũ | Phát hiện bảng đã bị `DROP TABLE`; dựng lại danh sách cột từ câu `CREATE TABLE` cũ để phục hồi dữ liệu |
 
+Phạm vi dò được giới hạn theo **cây b-tree của đúng bảng** (`rootpage` trong `sqlite_master`): trang lá của bảng
+khác trong cùng file không bị giải mã thành dòng của bảng đang xét, và khung WAL/journal của một trang đang thuộc
+bảng khác cũng bị bỏ qua. Nhờ vậy DB danh bạ có nhiều bảng cùng số cột không sinh bản ghi "đã xóa" giả. Không xác
+định được `rootpage` (bảng đã bị `DROP`, DB hỏng) thì quay lại cách cũ: dò mọi trang lá.
+
 Bảng **không có cột thời gian** (điển hình là danh bạ) vẫn phục hồi được: thay cho phép kiểm tra mốc thời gian,
 cột khóa `uid` phải giải mã ra số dương và số điện thoại phải đúng dạng số.
 
@@ -199,8 +204,11 @@ Nhãn "Đã gửi"/"Đã xem" được suy ra từ **TÊN CỘT** vì không có
 giải thích. Khi đã biết ý nghĩa của giá trị (vd. `Status`: 1=đã gửi, 2=đã nhận, 3=đã xem), khai báo trong `VALUE_LABELS`
 (`core/recovery/labels.py`); khi đó nhãn lấy đúng theo giá trị của bản ghi cũ và phần giải thích nêu giá trị hiện tại.
 
-Cột **Nguồn phục hồi** cho biết vị trí tìm thấy (WAL khung #, trang DB...). Có ô lọc theo trạng thái; dòng "đã xóa/sửa" tô đỏ,
-dòng "đã gửi / đã xem / đổi thuộc tính" tô vàng nhạt; file Excel xuất ra cũng tô nền. Checksum WAL được kiểm tra đúng thuật toán của SQLite.
+Cột **Nguồn phục hồi** cho biết vị trí tìm thấy (WAL khung #, trang DB...). Ô lọc theo trạng thái dùng đúng
+nhãn đang lưu trong CSDL (**Đã bị xóa**, **Đã bị sửa/thu hồi**, **Đã gửi**, **Đã xem**, **Đổi thuộc tính**,
+**Chỉ bản phục hồi**); "đã sửa" và "đã thu hồi" gộp chung vì dữ liệu chỉ phân biệt được nội dung đã đổi.
+Dòng "đã xóa/sửa" tô đỏ, dòng "đã gửi / đã xem / đổi thuộc tính" tô vàng nhạt; file Excel xuất ra cũng tô nền.
+Checksum WAL được kiểm tra đúng thuật toán của SQLite.
 
 Giới hạn cần nêu trong báo cáo giám định:
 * Nếu `secure_delete` bật (thường gặp), nội dung dòng xóa bị ghi đè bằng 0 nên chỉ còn phục hồi được từ các *phiên bản trang cũ*
@@ -275,13 +283,21 @@ Với danh sách ứng viên lớn, hộp thoại **tự tận dụng GPU qua ha
 iTunes/Finder dùng mode `14800`. Bản phát hành **đã kèm hashcat 8.1.0 cho Windows** trong
 `tools/hashcat` (MIT, kèm `LICENSE.txt` và giấy phép thư viện), nên không cần tải hashcat hay chọn đường dẫn.
 Ứng dụng ưu tiên bản kèm sẵn; nếu muốn dùng bản khác, chọn `hashcat.exe` bằng nút **Đổi…**, đặt
-`HASHCAT_PATH`, hoặc thêm hashcat vào `PATH`. Nếu không có hashcat/GPU, hoặc danh sách dưới 10.000 ứng viên,
-công cụ tự dò bằng CPU như trước.
+`HASHCAT_PATH`, hoặc thêm hashcat vào `PATH`. Nếu không có hashcat/GPU, hoặc danh sách quá nhỏ,
+công cụ tự dò bằng CPU như trước. Ngưỡng chuyển sang GPU phụ thuộc mode: iTunes luôn dò bằng GPU
+(PBKDF2 10 triệu vòng khiến CPU chỉ đạt ~0,2 H/s), Android dùng GPU từ 1.000 ứng viên.
+Ngoài danh sách ứng viên ghi sẵn, hashcat tự sinh không gian **mẫu (mask)**, **bộ ký tự** và **PIN**
+bằng chế độ mask/increment; từ điển có thể mở rộng bằng **rules** (`best66.rule` đi kèm) và ghép
+**hậu tố (hybrid)** ngay trên GPU. Tùy chọn rules chỉ áp dụng khi dò bằng GPU; nếu phải quay lại CPU,
+phần mở rộng này được bỏ qua (các nguồn còn lại vẫn chạy).
 Khi chạy GPU, bảng **Tăng tốc GPU** hiển thị thiết bị, mức sử dụng, nhiệt độ, quạt, VRAM, xung nhịp, công suất và
 tốc độ hash; các thông số này lấy từ hashcat và `nvidia-smi`. Số lần thử được cập nhật liên tục theo tiến độ
 hashcat (hoặc ước tính từ tốc độ khi hashcat chưa báo tiến độ); khi tìm thấy, số lần thử lấy theo đúng vị trí
-mật khẩu trong danh sách ứng viên. Ứng viên chỉ nằm trong thư mục tạm và bị xóa sau khi
-dò; kết quả hashcat được xác minh lại bằng bộ giải mã trước khi hiển thị.
+mật khẩu trong danh sách ứng viên. hashcat dùng `--session` ổn định kèm potfile trong
+`%LOCALAPPDATA%\ZaloAnalyzer\work\hashcat`: lần dò sau bỏ qua phần đã thử, và khi bấm Dừng thì lần
+chạy tiếp theo tự resume từ tệp restore. Thư mục này chứa **mật khẩu đã tìm ở dạng thô** (potfile) —
+hãy bảo vệ máy và xóa thư mục khi không cần dò lại. Kết quả hashcat được xác minh lại bằng bộ giải mã
+trước khi hiển thị.
 
 * Tệp đính kèm (ảnh, video...) **không** được giải nén lúc phân tích; chỉ ghi nhớ vị trí trong archive và
   trích xuất trực tiếp vào thư mục xuất khi bạn bấm "Xuất".
@@ -321,6 +337,7 @@ zalo_analyzer/
 │   └─ context.py               composition root, đường dẫn dữ liệu
 └─ config/constants.py          hằng số, đường dẫn, nhãn cột
 tests/                          unittest theo tính năng; dữ liệu giả lập tạo trong temp
+                                tests/corpus/ là golden corpus đã chốt (ảnh mẫu + expected.json)
 docs/                           hướng dẫn, tài liệu phục hồi và so sánh công cụ
 tools/hashcat/                  hashcat đóng kèm (không trong Git, phát hành dạng ZIP)
 config/firebase_config.example.json
@@ -342,13 +359,82 @@ không truy vấn DB trực tiếp. Dữ liệu chạy (case, cache, export) n�
 phương án dự phòng và đã được bỏ qua bởi Git.
 
 Pipeline: **Detect -> Locate -> Parse -> Normalize -> Present/Export**.
-`DataFrame` chỉ xuất hiện ở `services/dataframe.py` (lớp trình bày).
+Giao diện đọc thẳng từ case DB bằng SQL (phân trang); `DataFrame` chỉ dùng khi
+xuất dữ liệu (`CaseStore.to_dataframe`) và trong test (`services/dataframe.py`
+làm oracle để so sánh kết quả).
+
+## Kiểm tra chất lượng mã (lint / kiểu / độ phủ)
+
+Ba chốt chặn, cấu hình chung trong `pyproject.toml`; cài công cụ bằng
+`pip install -r requirements-dev.txt`.
+
+```
+myenv\Scripts\python.exe -m ruff check .                 # lint
+myenv\Scripts\python.exe -m mypy                          # kiểu tĩnh cho core/
+myenv\Scripts\python.exe -m coverage run -m unittest discover -s tests -t .
+myenv\Scripts\python.exe -m coverage report               # ngưỡng fail_under trong pyproject.toml
+```
+
+* **ruff** — bộ luật `E, F, W, I, UP, B, C4, SIM`, tối đa 120 cột. `E501` tạm tắt vì mã
+  cũ còn nhiều dòng dài; `--fix` sửa được phần lớn lỗi thứ tự import, cú pháp cũ,
+  `zip()` thiếu `strict=`, `try/except/pass`… Các luật cố ý không áp dụng được ghi kèm
+  lý do ngay trong `pyproject.toml`.
+* **mypy** — chỉ kiểm tra `zalo_analyzer/core` (`files` trong `pyproject.toml`); tầng Qt
+  được kiểm tra bằng test giao diện vì kiểu tín hiệu của PySide6 chưa đủ chặt. Chỗ nợ
+  kiểu dùng `# type: ignore[<mã>]` có mã cụ thể, không tắt cả file.
+* **coverage** — `fail_under = 75` (đo được ~77% toàn bộ, ~83% riêng `core/`). Thêm test
+  thì nâng ngưỡng theo số đo mới; không hạ ngưỡng để "cho qua".
+
+GitHub Actions chạy cả ba bước cho mỗi push/PR: `.github/workflows/quality.yml`.
+
+## Bộ dữ liệu mẫu (golden corpus)
+
+`tests/corpus/` giữ hai ảnh chứng cứ nhỏ đã chốt trong Git (`android/`, `ios/`) cùng
+kỳ vọng `expected.json`. `tests/test_golden_corpus.py` chạy chính `analyze_job` mà giao
+diện dùng, rồi so từng khóa: số tin/hội thoại/danh bạ/cuộc gọi, tin nhắn phục hồi, cột
+hiển thị, toàn bộ dòng hiển thị và vị trí tệp đính kèm. Nhờ vậy mọi thay đổi làm lệch
+kết quả phân tích đều bị phát hiện, kể cả khi không có test đơn vị nào cho trường hợp đó.
+
+| Bộ dữ liệu | Bao phủ |
+|---|---|
+| `android/` | DB hội thoại 1-1 + nhóm, danh bạ (bảng + `phonecontactlist.bin`), tin bị xóa/sửa phục hồi từ WAL, tin có BinNet cuộc gọi, ảnh đính kèm có thật + ảnh đã mất, tệp rác ngoài phạm vi |
+| `ios/` | `applicationState.db` (plist sandbox), `profile.sqlite` + `contact.sqlite`, DB hội thoại rời trong `chat_dbs/` (biến thể không có thư mục tài khoản) |
+
+Test còn băm SHA-256 mọi tệp chứng cứ trước/sau khi phân tích để chắc chắn công cụ chỉ
+đọc, không sửa ảnh gốc.
+
+Khi cố ý đổi hành vi phân tích:
+
+```
+myenv\Scripts\python.exe tests\corpus\make_corpus.py          # chỉ khi đổi chính dữ liệu mẫu
+myenv\Scripts\python.exe -m tests.test_golden_corpus --write   # ghi lại expected.json
+```
+
+Xem `git diff tests/corpus/expected.json` trước khi commit: mỗi thay đổi ở đó là một
+thay đổi hành vi và phải giải thích được. Chi tiết từng bộ dữ liệu và lưu ý (không mở
+trực tiếp `222.db` vì sẽ xóa WAL) nằm trong `tests/corpus/README.md`.
 
 ## Thêm biến thể schema / nền tảng mới
 
 1. Tạo (hoặc mở rộng) parser trong `core/platforms/`, kế thừa `ZaloParser`, trả về `ParseResult`.
 2. Đăng ký nhận diện trong `platforms/detector.py`.
 3. Thêm test với DB giả lập vào `tests/`.
+
+## Tương thích tệp hồ sơ (schema)
+
+Mỗi case DB ghi phiên bản cấu trúc ở `meta.store_schema` (`CASE_SCHEMA_VERSION`
+trong `core/evidence/manifest.py`). Khi mở hồ sơ:
+
+| Tệp hồ sơ | Ứng dụng xử lý |
+|---|---|
+| Cùng phiên bản | Mở bình thường |
+| Bản cũ hơn, hoặc không ghi phiên bản | Vẫn mở; toast + dòng "Tương thích tệp" trong panel nêu rõ. Chỉ đọc thì **không sửa** tệp |
+| Bản mới hơn | **Từ chối mở** kèm hộp thoại "Hồ sơ không tương thích" (bảng/cột khác nhau nên đọc vào là sai dữ liệu). Hồ sơ vẫn hiện trong danh sách với ghi chú |
+
+Tệp cũ chỉ được nâng cấp khi ứng dụng thực sự ghi vào nó (thêm ảnh mẫu, sửa
+thông tin hồ sơ): `_upgrade_store_schema()` bổ sung phần còn thiếu rồi cập nhật
+`store_schema`. Khi tăng `CASE_SCHEMA_VERSION`, thêm bước bổ sung tương ứng vào
+hàm đó và một test trong `tests/test_case_schema.py`.
 
 ## Pháp y
 

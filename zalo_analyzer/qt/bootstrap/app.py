@@ -11,10 +11,12 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
+
+if TYPE_CHECKING:  # chỉ để chú thích kiểu; MainWindow được nhập muộn trong create_app
+    from ..presentation.main_window import MainWindow
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +54,7 @@ def _set_windows_app_id() -> None:
         pass
 
 
-def create_app(argv: list[str] | None = None) -> tuple[QApplication, "MainWindow"]:
+def create_app(argv: list[str] | None = None) -> tuple[QApplication, MainWindow]:
     """Tạo ứng dụng và cửa sổ chính (không gọi exec)."""
     from ..context import AppContext
     from ..presentation.main_window import MainWindow

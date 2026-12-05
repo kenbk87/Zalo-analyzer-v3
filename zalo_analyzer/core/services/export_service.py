@@ -135,7 +135,7 @@ class ExportService:
     def _xlsx(df: pd.DataFrame, out: Path, info: dict, links: list[str | None] | None = None) -> None:
         headers = [str(df.index.name or "")] + [str(c) for c in df.columns]
         rows = ([index] + ["" if pd.isna(v) else v for v in values]
-                for index, values in zip(df.index, df.itertuples(index=False, name=None)))
+                for index, values in zip(df.index, df.itertuples(index=False, name=None), strict=False))
         status = COLUMN_LABELS["status"]
         attachment = COLUMN_LABELS["attachment"]
         write_xlsx(out, headers, rows, info=info,
@@ -153,6 +153,9 @@ class ExportService:
                 shutil.copytree(src.path, target, dirs_exist_ok=True)
                 origin = str(src.path)
             else:  # lấy trực tiếp từ file ảnh nén, lúc này mới giải nén phần đính kèm
+                if src.archive is None or not src.archive_prefix:
+                    # metadata hồ sơ hỏng: nói rõ tệp nào thay vì lỗi thuộc tính khó hiểu
+                    raise ValueError(f"Tệp đính kèm «{src.label}» thiếu thông tin ảnh nén")
                 self.reporter.log(f"Đang trích xuất {src.archive_prefix} từ {src.archive.name} -> {target}")
                 ArchiveReader(src.archive).extract_prefix(src.archive_prefix, target, self.reporter)
                 origin = f"{src.archive}!{src.archive_prefix}"

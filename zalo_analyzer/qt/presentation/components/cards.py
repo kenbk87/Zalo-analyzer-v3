@@ -5,16 +5,13 @@ Biểu đồ nằm riêng ở charts.py để file này chỉ còn các khối n
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Iterable, Sequence
+from collections.abc import Sequence
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QSizePolicy,
-                                QStackedLayout, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from ..theme.tokens import FONT_FAMILY, FONT_SIZE, color
-
+from ..theme.tokens import color
 
 
 # --------------------------------------------------------------------------- #
@@ -105,7 +102,7 @@ class Sparkline(QWidget):
         pen = QPen(QColor(color("accent")))
         pen.setWidth(2)
         p.setPen(pen)
-        for a, b in zip(points, points[1:]):
+        for a, b in zip(points, points[1:], strict=False):
             p.drawLine(a, b)
         p.end()
 

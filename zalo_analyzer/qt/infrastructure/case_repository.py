@@ -12,27 +12,40 @@ viết SQL trực tiếp — để giữ logic phân trang / lọc / sort ở co
 from __future__ import annotations
 
 import shutil
+from datetime import UTC, datetime, timedelta, timezone
 from functools import lru_cache
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from zalo_analyzer.config.constants import DEFAULT_TZ_HOURS
 from zalo_analyzer.core.evidence.extractor import EXTRACT_MARKER, default_work_root
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.store.case_store import (
-    CaseStore, Query, add_sample_images as _store_add_sample_images,
-    delete_sample_images as _store_delete_sample_images, make_preview_png,
+    CaseSchemaError,
+    CaseStore,
+    Query,
+    SchemaCheck,
+    make_preview_png,
+)
+from zalo_analyzer.core.store.case_store import (
+    add_sample_images as _store_add_sample_images,
+)
+from zalo_analyzer.core.store.case_store import (
+    delete_sample_images as _store_delete_sample_images,
 )
 from zalo_analyzer.core.timeutil import format_iso
 
 from ..domain.entities import (
-    CallRow, CaseSummary, ContactRow, DashboardStats, PageResult,
+    CallRow,
+    CaseSummary,
+    ContactRow,
+    DashboardStats,
+    PageResult,
 )
 
 
 def _now_iso() -> str:
     # Lưu UTC có múi giờ; giao diện chuyển sang múi giờ đang chọn khi hiển thị.
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 # Các trường người dùng sửa được của hồ sơ (lưu trong meta case DB).
 CASE_INFO_FIELDS = ("case_name", "case_number", "owner", "device",
@@ -41,7 +54,7 @@ PRIORITIES = ("normal", "high", "urgent")
 
 
 def _utc_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 @lru_cache(maxsize=64)
@@ -131,9 +144,15 @@ class CaseRepository:
                 store = CaseStore(db)
                 try:
                     meta = store.meta()
-                    out.append(self._to_summary(db, meta, tz_hours))
+                    out.append(self._to_summary(db, meta, tz_hours, store.schema))
                 finally:
                     store.close()
+            except CaseSchemaError as exc:
+                # Vẫn liệt kê để người dùng thấy hồ sơ và biết vì sao không mở được.
+                out.append(CaseSummary(case_path=db,
+                                       name=db.stem.replace("_", " "),
+                                       schema_state=exc.check.state,
+                                       schema_warning=exc.check.summary))
             except Exception:  # noqa: BLE001 - case hỏng không chặn case khác
                 continue
         return out
@@ -223,7 +242,7 @@ class CaseRepository:
         # CaseStore.page trả ((id, (id_text, <giá trị các cột visible>))): bỏ id_text
         out: list[tuple] = []
         for row_id, values in rows:
-            d = dict(zip(keys, values[1:]))
+            d = dict(zip(keys, values[1:], strict=False))
             out.append((
                 row_id,
                 d.get("time", ""),
@@ -498,19 +517,27 @@ class CaseRepository:
 
     def open_case(self, path: Path,
                   tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary | None:
+        """Mở hồ sơ; trả về None nếu tệp hỏng.
+
+        Ném CaseSchemaError khi tệp do bản mới hơn tạo ra: giao diện cần hiện
+        thông báo rõ ràng thay vì mở ra một hồ sơ đọc sai.
+        """
         try:
             store = CaseStore(path)
             try:
-                return self._to_summary(path, store.meta(), tz_hours)
+                return self._to_summary(path, store.meta(), tz_hours, store.schema)
             finally:
                 store.close()
+        except CaseSchemaError:
+            raise
         except Exception:  # noqa: BLE001
             return None
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
     def _to_summary(path: Path, meta: dict,
-                    tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary:
+                    tz_hours: float = DEFAULT_TZ_HOURS,
+                    schema: SchemaCheck | None = None) -> CaseSummary:
         accounts = meta.get("accounts") or []
         owners = ", ".join(a.get("name", "") for a in accounts if a.get("name"))
         name = (meta.get("case_name") or owners or path.stem.replace("_", " "))
@@ -556,6 +583,8 @@ class CaseRepository:
             priority=str(meta.get("priority") or "normal"),
             sample_images=images,
             thumbnail=thumbnail,
+            schema_state=schema.state if schema else "ok",
+            schema_warning=(schema.summary if schema and schema.needs_upgrade else ""),
         )
 
     def sample_preview(self, case: CaseSummary, max_width: int = 720,
@@ -654,7 +683,7 @@ class CaseRepository:
 def _file_time(path: Path) -> str:
     try:
         return datetime.fromtimestamp(
-            path.stat().st_mtime, tz=timezone.utc).isoformat(timespec="seconds")
+            path.stat().st_mtime, tz=UTC).isoformat(timespec="seconds")
     except OSError:
         return _now_iso()
 
@@ -673,7 +702,7 @@ def _day_of(value: str) -> str:
 
 def _last_n_days(n: int,
                  tz_hours: float = DEFAULT_TZ_HOURS) -> list[datetime]:
-    now = datetime.now(timezone.utc).astimezone(
+    now = datetime.now(UTC).astimezone(
         timezone(timedelta(hours=float(tz_hours))))
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     return [today - timedelta(days=n - 1 - i) for i in range(n)]

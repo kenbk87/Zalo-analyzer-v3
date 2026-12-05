@@ -6,9 +6,9 @@ from pathlib import Path
 import pandas as pd
 
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
-from zalo_analyzer.core.services.dataframe import build_dataframe
 from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.recovery.recover import RecoveryStats
+from zalo_analyzer.core.services.dataframe import build_dataframe
 from zalo_analyzer.core.store.case_store import CaseStore, Query, attachments_from_meta, update_meta, write_case
 
 TS = 1_700_000_000_000
@@ -126,7 +126,8 @@ class CaseStoreTests(unittest.TestCase):
         self.assertEqual((a, b), ("2023-11-14 22:13:20", "2023-11-15 05:13:20"))
 
     def test_search_is_case_insensitive_including_vietnamese(self):
-        count = lambda **kw: self.store.count(Query(**kw), 7)
+        def count(**kw):
+            return self.store.count(Query(**kw), 7)
         self.assertEqual(count(text="đỗ", column="content"), 30)      # 'ĐỖ' viết hoa trong dữ liệu
         self.assertEqual(count(text="nguyễn văn á", column="sender_name"), 20)
         self.assertEqual(count(text="XIN CHÀO"), 30)                   # mọi cột

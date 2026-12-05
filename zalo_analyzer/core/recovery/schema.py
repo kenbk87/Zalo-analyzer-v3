@@ -17,8 +17,7 @@ from pathlib import Path
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource
 from zalo_analyzer.core.recovery.journal import JournalError, JournalFile
 from zalo_analyzer.core.recovery.recover import RecoveryStats, recover_deleted
-from zalo_analyzer.core.recovery.sqlite_format import (TableSpec, carve_region, scan_freed_leaf_page,
-                                                        scan_leaf_page)
+from zalo_analyzer.core.recovery.sqlite_format import TableSpec, carve_region, scan_freed_leaf_page, scan_leaf_page
 from zalo_analyzer.core.recovery.wal import WalError, WalFile
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 
@@ -65,9 +64,9 @@ def _make_object(values: list, origin: str) -> SchemaObject | None:
     sql = _as_text(values[4]).strip()
     if not name or rootpage <= 0:
         return None
-    if kind == "table":
-        if name.lower().startswith("sqlite_") or not sql.upper().startswith("CREATE TABLE"):
-            return None
+    if kind == "table" and (name.lower().startswith("sqlite_")
+                            or not sql.upper().startswith("CREATE TABLE")):
+        return None
     return SchemaObject(kind, name, tbl_name, rootpage, sql, origin)
 
 
@@ -263,20 +262,19 @@ def discover_schema_objects(db_path: str | Path) -> list[SchemaObject]:
                     def journal_page(pgno: int) -> bytes | None:
                         return known.get(pgno) or db_page(pgno)
 
-                    for page in pages:
-                        if page.page_number == 1:
-                            note = "" if page.checksum_ok else ", checksum lỗi"
-                            if page.data and page.data[100] == 0x0D:
-                                add(read_schema_page(page.data, 100, usable, enc, journal_page,
+                    for jp in pages:
+                        note = "" if jp.checksum_ok else ", checksum lỗi"
+                        if jp.page_number == 1:
+                            if jp.data and jp.data[100] == 0x0D:
+                                add(read_schema_page(jp.data, 100, usable, enc, journal_page,
                                                      f"Journal trang 1{note}"))
-                            elif page.data:
-                                for leaf in _walk_schema_leaves(page.data, 100, journal_page):
+                            elif jp.data:
+                                for leaf in _walk_schema_leaves(jp.data, 100, journal_page):
                                     add(read_schema_page(leaf, 0, usable, enc, journal_page,
                                                          f"Journal trang 1{note}"))
-                        elif page.data and page.data[0] == 0x0D:
-                            note = "" if page.checksum_ok else ", checksum lỗi"
-                            add(read_schema_page(page.data, 0, usable, enc, journal_page,
-                                                 f"Journal trang {page.page_number}{note}"))
+                        elif jp.data and jp.data[0] == 0x0D:
+                            add(read_schema_page(jp.data, 0, usable, enc, journal_page,
+                                                 f"Journal trang {jp.page_number}{note}"))
             except (JournalError, OSError):
                 pass
 
@@ -493,7 +491,7 @@ def timestamp_column(info: list[tuple]) -> str | None:
                  "createdat", "created_at", "ts", "time"):
         if name in low:
             return cols[low.index(name)]
-    for name, low_name in zip(cols, low):
+    for name, low_name in zip(cols, low, strict=False):
         if "time" in low_name or low_name.endswith("date"):
             return name
     return None

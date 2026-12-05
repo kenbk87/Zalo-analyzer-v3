@@ -2,10 +2,18 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView,
-                               QHBoxLayout, QLabel, QPushButton, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ...components.inputs import SearchInput
 from ...components.table import sort_key
@@ -303,7 +311,7 @@ class DatasetTab(QWidget):
         if item is None:
             return
         row = item.row()
-        from PySide6.QtWidgets import QMenu, QApplication
+        from PySide6.QtWidgets import QApplication, QMenu
         menu = QMenu(self)
         act_detail = menu.addAction("Xem chi tiết")
         act_copy = menu.addAction("Sao chép dòng")

@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 
 from tests.test_core import SAMPLE, TS, make_db
-from zalo_analyzer.core.evidence.archive import ArchiveReader, safe_relative
+from zalo_analyzer.core.evidence.archive import safe_relative
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
 from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError

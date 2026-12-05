@@ -23,8 +23,7 @@ class CaseDetailPanelTest(unittest.TestCase):
 
     def _make_panel(self, *, height: int = 500, preview: bytes = b""):
         from zalo_analyzer.qt.domain.entities import CaseSummary
-        from zalo_analyzer.qt.presentation.components.case_detail import (
-            CaseDetailPanel, ElidedLabel)
+        from zalo_analyzer.qt.presentation.components.case_detail import CaseDetailPanel, ElidedLabel
 
         case = CaseSummary(
             case_path=Path(
@@ -80,6 +79,7 @@ class CaseDetailPanelTest(unittest.TestCase):
 
     def test_close_and_reopen_buttons_emit_their_signals(self) -> None:
         from dataclasses import replace
+
         from PySide6.QtCore import Qt
         from PySide6.QtTest import QSignalSpy, QTest
         panel, case, _elided_cls = self._make_panel()
