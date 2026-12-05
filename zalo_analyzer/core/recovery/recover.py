@@ -29,7 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from zalo_analyzer.core.recovery.journal import JournalError, JournalFile
-from zalo_analyzer.core.recovery.sqlite_format import LEAF_TABLE_PAGE, TableSpec, carve_region, scan_leaf_page
+from zalo_analyzer.core.recovery.sqlite_format import (LEAF_TABLE_PAGE, TableSpec, carve_region,
+                                                        scan_freed_leaf_page, scan_leaf_page)
 from zalo_analyzer.core.recovery.wal import WalError, WalFile
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 
@@ -47,6 +48,7 @@ class RecoveredRow:
     origin: str
     changed: tuple[str, ...] = ()       # (kind='modified') tên các cột khác với bản hiện hành
     live: tuple | None = None           # (kind='modified') toàn bộ cột hiện hành của cùng rowid
+    rowid_reused: bool = False          # rowid trùng nhưng gần như mọi cột khác: nhiều khả năng rowid đã bị tái sử dụng
 
 
 @dataclass
@@ -60,6 +62,8 @@ class RecoveryStats:
     freelist_trunks: int = 0
     deleted: int = 0
     modified: int = 0
+    rowid_reused: int = 0
+    dropped_tables: int = 0
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -199,8 +203,17 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
         if live is None:
             row.kind, row.changed, row.live = "deleted", (), None
             return
+        changed = tuple(c for k, c in enumerate(spec.columns) if k not in masked and row.values[k] != live[k])
+        comparable = max(0, spec.ncols - len(masked))
+        if comparable >= 3 and len(changed) >= comparable - 1:
+            # Gần như mọi cột đều khác trong khi rowid trùng: dấu hiệu rowid được cấp lại cho dòng khác,
+            # không phải một dòng bị sửa. Giữ nguyên bản cũ như bản ghi đã xóa để không báo sai "đã sửa".
+            row.kind, row.changed, row.live = "deleted", (), None
+            row.rowid_reused = True
+            row.origin += "; rowid có thể đã được tái sử dụng"
+            return
         row.kind, row.live = "modified", live
-        row.changed = tuple(c for k, c in enumerate(spec.columns) if k not in masked and row.values[k] != live[k])
+        row.changed = changed
 
     with open(db_path, "rb") as dbf:
         def db_page(pgno: int) -> bytes | None:
@@ -261,6 +274,7 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
     rows = list(found.values())
     stats.deleted = sum(r.kind == "deleted" for r in rows)
     stats.modified = len(rows) - stats.deleted
+    stats.rowid_reused = sum(r.rowid_reused for r in rows)
     if rows:
         reporter.log(f"{db_path.name}: phục hồi {stats.deleted} bản ghi đã xóa, {stats.modified} bản ghi cũ của dòng đã đổi")
     return rows, stats
@@ -325,6 +339,17 @@ def _scan_journal(journal: JournalFile, spec: TableSpec, usable: int, enc: int, 
 def _scan_freelist(header: bytes, spec: TableSpec, usable: int, enc: int, db_page, consider,
                    stats: RecoveryStats, is_new_page) -> None:
     """Đi theo chuỗi trang freelist; dò phần còn lại của trang thân (nội dung cũ chưa bị ghi đè hết)."""
+    def scan_free(page: bytes | None, origin: str) -> None:
+        if page is None or not is_new_page(page):
+            return
+        if page[0] == LEAF_TABLE_PAGE:
+            for values, rowid, region in scan_leaf_page(page, spec, usable, enc, db_page):
+                consider(values, rowid, f"{origin}, {_REGION_VN[region]}")
+        else:
+            # Trang đã bị trả về freelist: 8 byte đầu (header b-tree) có thể đã bị ghi đè.
+            for values, rowid, region in scan_freed_leaf_page(page, spec, usable, enc, db_page):
+                consider(values, rowid, f"{origin}, {_REGION_VN[region]}")
+
     trunk = struct.unpack(">I", header[32:36])[0]
     seen: set[int] = set()
     while trunk and trunk not in seen:
@@ -334,8 +359,18 @@ def _scan_freelist(header: bytes, spec: TableSpec, usable: int, enc: int, db_pag
             break
         leaves = min(int.from_bytes(page[4:8], "big"), (len(page) - 8) // 4)
         stats.freelist_trunks += 1
+        # Trang trunk có danh sách lá thì 4 byte đầu mỗi lá đã đè lên mảng con trỏ cell; chỉ dò phần đuôi.
+        if page[0] == LEAF_TABLE_PAGE or leaves == 0:
+            scan_free(page, f"DB gốc, trang {trunk} (trang freelist)")
         begin = 8 + 4 * leaves
-        if begin < len(page) and is_new_page(page):
+        if begin < len(page) and page[0] != LEAF_TABLE_PAGE:
             for values in carve_region(page, begin, len(page), "freeblock", spec, enc):
+                # Bản dò cuối trang trunk dễ ghép nhầm toàn số; chỉ nhận khi có ít nhất một chuỗi.
+                if not any(isinstance(v, str) and v.strip() for v in values):
+                    continue
                 consider(values, None, f"DB gốc, trang {trunk} (trang freelist), vùng còn lại")
+        for i in range(leaves):
+            leaf = int.from_bytes(page[8 + 4 * i:12 + 4 * i], "big")
+            if leaf and leaf not in seen:
+                scan_free(db_page(leaf), f"DB gốc, trang {leaf} (freelist)")
         trunk = int.from_bytes(page[0:4], "big")

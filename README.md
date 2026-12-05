@@ -8,37 +8,68 @@ Thiết kế bởi K3n.
 Windows:
 ```
 setup_env.bat      # tạo .venv và cài thư viện (chỉ cần chạy một lần)
-run.bat
+myenv\Scripts\python.exe main_qt.py
 ```
-Linux/macOS (cần gói hệ thống `python3-tk`):
+Linux/macOS:
 ```
 ./setup_env.sh
-./run.sh
+./myenv/bin/python main_qt.py
 ```
-Thủ công: `python -m venv .venv`, kích hoạt, rồi `pip install -r requirements.txt` và `python main.py`.
+Thủ công: `python -m venv myenv`, kích hoạt, rồi `pip install -r requirements.txt`.
 
-Điền `apiKey` Firebase vào `config/firebase_config.json` (các trường khác không bắt buộc).
+```
+python main_qt.py      # ẩn console nếu chạy trực tiếp, không có terminal phía sau
+pythonw main_qt.pyw    # bản không console, phù hợp để ghim/launcher
+```
+Khi chạy từ PowerShell/CMD, console thuộc terminal nên được giữ lại để xem log; dùng
+`pythonw main_qt.pyw` nếu muốn mở hoàn toàn không có cửa sổ console. Ứng dụng dùng icon
+khiên + vân tay + kính lúp cho mọi cửa sổ và taskbar.
+
+Điền `apiKey` Firebase vào `config/firebase_config.json`. Nếu chưa có file này, chép từ
+`config/firebase_config.example.json` (setup_env.bat / setup_env.sh làm tự động).
 Đăng nhập dùng REST của Firebase qua thư viện chuẩn, không còn phụ thuộc `pyrebase4`.
 Test: `python -m unittest discover -s tests -v`.
 Biến môi trường `ZALO_ANALYZER_SKIP_LOGIN=1` bỏ qua đăng nhập (chỉ dùng khi phát triển).
-Đóng gói: `pip install -r requirements-dev.txt`, rồi `pyinstaller --noconsole --name ZaloAnalyzer main.py`
-(copy kèm `themes/`, `config/`, `Report.docx`).
+Đóng gói: `pip install -r requirements-dev.txt`, rồi
+`pyinstaller --noconsole --name ZaloAnalyzer --icon "zalo_analyzer/qt/presentation/theme/assets/app_icon.ico" --add-data "zalo_analyzer/qt/presentation/theme/assets;zalo_analyzer/qt/presentation/theme/assets" main_qt.py`
+(Windows; copy kèm `config/` và `Report.docx`, giải nén hashcat vào `tools\` như dưới).
 
-## Theme (.tcl)
+### hashcat (bộ nhị phân phát hành, không phải nguồn Git)
 
-Theme Forest được tìm ở nhiều vị trí và **tự vá đường dẫn ảnh** khi file `.tcl` và thư mục ảnh (`forest-dark/`, `forest-light/`) ở hai nơi
-khác nhau (nguyên nhân thường gặp làm theme không nạp được). Nếu vẫn không nạp được, ứng dụng dùng giao diện **tích hợp** (không cần file nào) và
-báo lý do cụ thể ở **Trợ giúp > Chẩn đoán giao diện (theme)** và tab Nhật ký. Có thể chỉ định thư mục theme ở **Trợ giúp > Chọn thư mục theme**
-hoặc biến môi trường `ZALO_ANALYZER_THEME_DIR`. Chi tiết: `themes/README.txt`.
+`tools/hashcat/` **không nằm trong Git** (đã bị `.gitignore` bỏ qua): đó là bản phát hành
+Windows của hashcat, đóng gói thành `hashcat-8.1.0-win64.zip` gắn kèm mỗi bản phát hành.
+Khi triển khai, giải nén ZIP vào `tools\`; ứng dụng tự tìm thấy, không cần cấu hình:
+
+```powershell
+Expand-Archive hashcat-8.1.0-win64.zip -DestinationPath tools -Force
+```
+
+Tạo lại ZIP khi phát hành, mã SHA-256, thứ tự tìm kiếm và cách cập nhật: xem
+[`docs/hashcat.md`](docs/hashcat.md). Thiếu hashcat hoặc GPU thì hộp thoại dò mật khẩu tự
+quay lại CPU, kết quả như nhau nhưng chậm hơn.
+
+Thư mục dữ liệu chạy mặc định là `%LOCALAPPDATA%\ZaloAnalyzer` (đổi bằng
+`ZALO_ANALYZER_DATA`); nếu không ghi được, ứng dụng lùi về `~/.zalo_analyzer`, rồi thư mục
+tạm, cuối cùng mới đến `data/` trong repo (và chỉ khi chạy từ mã nguồn). Nhờ vậy chạy ứng
+dụng hoặc test không sinh ra các thư mục rỗng trong project.
+
+## Theme (QSS)
+
+Giao diện dùng bảng màu và stylesheet **tích hợp**, không cần file nào:
+
+* `qt/presentation/theme/tokens.py` — màu, khoảng cách, cỡ chữ, bo góc (sáng/tối).
+* `qt/presentation/theme/qss.py` — stylesheet sinh từ token; đổi màu chỉ sửa `tokens.py`.
+* `qt/presentation/theme/icons.py` — icon vẽ bằng QPainter + `assets/*.svg`; icon ứng dụng
+  (`app_icon.ico`, `app_icon.png`) dùng cho cửa sổ, taskbar và `--icon` khi đóng gói.
 
 ## Kiến trúc chống treo giao diện
 
-Thread không giải quyết được vấn đề vì phân tích là Python thuần (CPU-bound) nên các thread nền tranh GIL với luồng giao diện.
-Vì vậy:
+Phân tích là Python thuần (CPU-bound) nên không thể chạy trên luồng giao diện. Vì vậy:
 
-1. **Tác vụ nặng chạy trong tiến trình riêng** (`core/tasks.py`, `multiprocessing` kiểu `spawn`): phân tích, xuất, báo cáo.
-   Tiến trình nền chỉ gửi về log, tiến độ và kết quả tóm tắt. Có nút **Hủy tác vụ**; nhiều tác vụ khác loại chạy song song
-   (vd. xuất Excel trong lúc đang xem/tìm kiếm); lỗi trong tiến trình nền hiện thành hộp thoại, không làm treo ứng dụng.
+1. **Tác vụ nặng chạy trên luồng công nhân** (`qt/infrastructure/job_runner.py` gọi `core/jobs.py`): phân tích, xuất, trích tệp.
+   Luồng nền chỉ gửi về log, tiến độ và kết quả tóm tắt qua callback; UI nhận lại bằng Qt signal (`QueuedConnection`).
+   Có nút **Hủy tác vụ**; nhiều tác vụ khác loại chạy song song (vd. xuất Excel trong lúc đang xem/tìm kiếm);
+   lỗi trong luồng nền hiện thành hộp thoại, không làm treo ứng dụng.
 2. **Kết quả đi qua file case DB** (`*.zalocase.sqlite`, lưu cạnh thư mục làm việc), không đi qua pickle. Giao diện chỉ truy vấn
    từng trang bằng SQL trong **một luồng truy vấn riêng** (SQLite nhả GIL khi chạy): 1 triệu tin nhắn mở trang trong 4-120 ms.
 3. **Lọc, sắp xếp, đổi trang là bất đồng bộ**, yêu cầu cũ bị bỏ khi có yêu cầu mới ("mới nhất thắng"); tìm kiếm không phân biệt
@@ -46,14 +77,13 @@ Vì vậy:
 4. Log và tiến độ được **gom lại**, hàng đợi sự kiện chỉ được xử lý trong ngân sách ~12 ms mỗi chu kỳ 100 ms.
 5. Kết quả được lưu: **Tệp > Mở kết quả đã lưu** mở lại ngay mà không phân tích lại.
 
-Đóng gói .exe: `main.py` đã gọi `multiprocessing.freeze_support()` (bắt buộc với `spawn`).
+Đóng gói .exe: chỉ cần PyInstaller như lệnh ở trên — ứng dụng không dùng `multiprocessing` nên không cần
+`freeze_support()`.
 
 ## Giao diện
 
-* **Bo tròn, mềm mại**: nút, tab, ô nhập, combobox, thanh cuộn, ô chọn, nút radio và thẻ đều bo góc. Ảnh bo góc được **sinh ra khi chạy**
-  (`app/rounded.py`, `app/rounded_theme.py`) nên không cần file ảnh/.tcl nào; nếu có theme Forest nạp được thì Forest được ưu tiên.
-  Mỗi nhóm widget có cơ chế tự kiểm tra và hoàn tác: nếu một nhóm lỗi thì chỉ nhóm đó quay về kiểu phẳng, lý do hiện ở
-  **Trợ giúp > Chẩn đoán giao diện**. Nút có lề trong suốt nên không dính sát nhau.
+* **Bo tròn, mềm mại**: nút, tab, ô nhập, combobox, thanh cuộn, ô chọn, nút radio và thẻ đều bo góc theo `theme/tokens.py`
+  (QSS + icon vẽ bằng QPainter), nên không cần file theme ngoài.
 * **Màn hình chào** (thay cho nhãn đè lên bảng trước đây): chỉ hiện khi chưa có dữ liệu, có sẵn các nút Mở file ảnh / Chọn thư mục /
   Mở kết quả đã lưu, và tự biến mất khi có kết quả. Không còn thứ gì phủ lên bảng.
 * **Ảnh thu nhỏ trong bảng** (ô "Ảnh thu nhỏ"): cột ảnh ở đầu mỗi dòng, giữ tỉ lệ và xoay đúng theo EXIF; video/âm thanh/tài liệu/tệp khác/ảnh hỏng
@@ -61,6 +91,10 @@ Vì vậy:
   `~/.zalo_analyzer/thumbs` nên lần sau hiện ngay. Với ảnh nén, các tệp cần thiết của cả trang được trích xuất trong **một lượt duyệt**
   (ảnh `.tar.gz` vẫn phải đọc xuôi cả file nên trang đầu tiên có thể chậm). Cần thư viện **Pillow**; không có Pillow thì ô này ẩn.
 * Khung *Nguồn dữ liệu* **tự thu gọn** sau khi phân tích (bấm "▸ Nguồn dữ liệu" để mở lại) nhường chỗ cho bảng.
+* Tab **Bằng chứng** là **sổ đăng ký vật chứng gốc**, tách hẳn khỏi hồ sơ kết quả: **Đăng ký ảnh nén…** / **Đăng ký thư mục…** thêm nguồn và băm SHA-256 ở luồng nền;
+  chọn một dòng rồi bấm **Phân tích bằng chứng…** để chuyển đúng nguồn đó sang tab Phân tích (không phải chọn lại đường dẫn).
+  **Mở case DB…** chỉ dùng để mở lại hồ sơ đã phân tích trong tab Dữ liệu. Kết quả phân tích nằm ở **Hồ sơ vụ việc**, không tự trộn vào sổ vật chứng;
+  cột **Bước tiếp theo** cho biết mỗi dòng đang ở đâu trong luồng *đăng ký → băm → phân tích → hồ sơ → dữ liệu/báo cáo*.
 * **Thanh hội thoại** bên trái tab Tin nhắn: bấm để lọc theo hội thoại, có ô tìm nhanh theo tên/ID, đồng bộ hai chiều với bộ lọc của bảng.
 * Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; bảng chiếm trọn chiều cao tab (khung "Nội dung đầy đủ của dòng đang
   chọn" đã bỏ, toàn văn vẫn xem trong hộp thoại chi tiết);
@@ -83,6 +117,13 @@ Vì vậy:
   giá trị trông như số điện thoại trong bảng danh bạ (`contact/friend/buddy/profile/user/phone...`), số lồng trong JSON của cột
   metadata, tệp `.bin` danh bạ (kể cả tệp bọc `{"data": [...]}` và số nằm trong dict con), và **CSDL danh bạ phụ** như
   `zalo.db`, `contact.db`, `friend.db`. Khi bật phục hồi, số của liên hệ đã xóa được lấy thêm từ WAL / journal / vùng trống.
+* **Đóng / mở lại hồ sơ**: trong tab Hồ sơ, chọn hồ sơ rồi bấm **Đóng hồ sơ…**. Hộp thoại bắt buộc nhập **lý do đóng**, ghi lại người đóng và thời điểm đóng; có tùy chọn **khóa sửa thông tin** cho hồ sơ đã đóng. Đây chỉ là đổi trạng thái sang *Đã đóng* để đánh dấu vụ việc đã hoàn tất; case DB, dữ liệu đã phân tích, tệp bằng chứng gốc và báo cáo vẫn giữ nguyên, vẫn mở/xem/xuất được. Hồ sơ đã đóng hiện trong bộ lọc **Đã đóng**, được xếp sau hồ sơ đang mở và có nút **Mở lại hồ sơ** để trả về *Đang mở* (không phân tích lại). Việc đóng không xóa, không mã hóa và không khóa quyền truy cập dữ liệu.
+* **Sửa thông tin hồ sơ**: nút **Sửa thông tin…** cho phép đổi tên hồ sơ, số hồ sơ, chủ thiết bị, thiết bị, giám định viên, nhãn, mức ưu tiên và ghi chú. Chỉ phần mô tả trong case DB thay đổi; dữ liệu bằng chứng, kết quả phân tích và báo cáo không bị ảnh hưởng. Mỗi lần sửa được ghi vào audit log kèm giá trị **trước → sau**; hồ sơ đã đóng và bị khóa sửa phải mở lại trước khi đổi thông tin.
+* **Lịch sử và toàn vẹn hồ sơ**: nút **Lịch sử thay đổi…** hiển thị nhật ký audit (thời gian UTC, thao tác, chi tiết), lịch sử chuyển trạng thái và kết quả kiểm tra chuỗi hash; có thể sao chép JSON hoặc xuất nhật ký. Khi phân tích, công cụ ghi thêm `<tên case DB>.manifest.json` bên cạnh hồ sơ, lưu SHA-256 và kích thước ảnh gốc, số liệu phân tích và mốc thời gian. Lần mở sau, **Kiểm tra toàn vẹn** đối chiếu lại SHA-256 ảnh gốc và chuỗi audit; ảnh bị thay đổi, manifest bị sửa hoặc chuỗi audit bị đứt đều được báo rõ. Manifest chỉ là dấu kiểm tra, không thay thế việc bảo quản ảnh gốc.
+* **Xuất danh sách hồ sơ**: nút **Xuất danh sách…** trong tab Hồ sơ ghi các dòng đang hiển thị (đã áp dụng bộ lọc/tìm kiếm) ra CSV, gồm tên, nền tảng, số liệu, trạng thái, ưu tiên, nhãn và đường dẫn hồ sơ.
+* **Xuất gói hồ sơ**: nút **Xuất gói hồ sơ…** đóng gói case DB, các tệp `-wal`/`-shm`/`-journal`, manifest, `manifest.json`, `audit_log.json` và hướng dẫn vào một ZIP để lưu trữ/bàn giao. Gói không chứa ảnh gốc; SHA-256 của gói được hiển thị sau khi tạo để ghi vào biên bản.
+* **Báo cáo PDF tóm tắt**: trong tab Báo cáo, nút **Xuất PDF tóm tắt…** tạo PDF trực tiếp bằng Qt, không cần mẫu .docx và không cần thư viện PDF ngoài. PDF gồm metadata vụ việc, trạng thái/đóng hồ sơ, lịch sử trạng thái, phương pháp, giới hạn phục hồi và kết quả kiểm tra toàn vẹn; báo cáo đầy đủ theo mẫu của đơn vị vẫn xuất ở định dạng **.docx**.
+* **Xóa hồ sơ**: trong tab Hồ sơ, chọn hồ sơ rồi bấm **Xóa hồ sơ…**. Công cụ chỉ xóa case DB (kèm `-wal`/`-shm`/`-journal`) và thư mục giải nén do chính công cụ tạo (có dấu `.zalo_analyzer_extracted` trong vùng làm việc); ảnh bằng chứng gốc và dữ liệu ngoài vùng làm việc không bị xóa.
 * Tab **Tổng quan**: các **thẻ chỉ số**, thông tin phân tích, SHA-256, thống kê theo hội thoại (nhấp đúp để lọc).
 * **Thanh tiến độ bo tròn hiển thị số %** ngay trên thanh; tác vụ chưa báo tiến độ hiện thanh chạy "Đang xử lý…".
   Mỗi bước (trích xuất, đọc tin nhắn, sắp xếp, tạo chỉ mục) có một đoạn riêng trên thanh và **tên bước hiện sau tên tác vụ**
@@ -133,9 +174,15 @@ mọi trang lá của bảng tin nhắn (và cả bảng danh bạ) ở các nơ
 | Trang trong file DB gốc | Gồm cả trang freelist và các trang cũ chưa bị ghi đè |
 | Phần còn lại của trang freelist | Trang đã trả về danh sách trống nhưng nội dung cũ chưa bị ghi đè hết |
 | Vùng freeblock / vùng trống trong trang | Dò (carve) bản ghi; khôi phục được cả khi 4 byte đầu cell bị ghi đè |
+| Định nghĩa bảng trong `sqlite_master` cũ | Phát hiện bảng đã bị `DROP TABLE`; dựng lại danh sách cột từ câu `CREATE TABLE` cũ để phục hồi dữ liệu |
 
 Bảng **không có cột thời gian** (điển hình là danh bạ) vẫn phục hồi được: thay cho phép kiểm tra mốc thời gian,
 cột khóa `uid` phải giải mã ra số dương và số điện thoại phải đúng dạng số.
+
+Nếu bảng `ChatContent` đã bị `DROP TABLE`, công cụ vẫn đọc được định nghĩa cũ trong WAL/journal/freeblock, dựng lại
+các cột rồi phục hồi các dòng còn dấu. Kết quả hiện trong tab Tin nhắn với ghi chú **bảng đã bị xóa khỏi schema hiện hành**
+và nguồn phục hồi ghi rõ định nghĩa bảng được lấy từ đâu. Cơ chế tương tự áp dụng cho bảng danh bạ bị xóa:
+công cụ dựng lại schema cũ và bổ sung số điện thoại vào danh bạ phục hồi.
 
 Kết quả gắn nhãn rõ ràng trong cột **Trạng thái** và giải thích đầy đủ trong cột **Giải thích phục hồi**:
 
@@ -162,6 +209,10 @@ Giới hạn cần nêu trong báo cáo giám định:
 * Journal chỉ còn khi ảnh/ứng dụng giữ lại tệp `-journal`; nếu SQLite đã rollback xong hoặc journal đã bị xóa thì không còn dấu.
 * Bản ghi dò từ freeblock không có rowid; với bảng danh bạ, phần header bị ghi đè có thể làm mất cột uid nên chỉ nhận bản ghi
   còn nguyên header (tránh ghép lệch cột).
+* Nếu rowid đã được SQLite cấp lại cho một dòng khác, bản ghi cũ được xếp là **đã xóa** thay vì **đã sửa**, kèm ghi chú
+  "rowid có thể đã được tái sử dụng" trong cột Nguồn phục hồi.
+* Bảng đã bị `DROP TABLE` chỉ phục hồi được khi còn định nghĩa cũ hoặc trang cũ chưa bị ghi đè; nếu trang đã được
+  tái sử dụng hoàn toàn thì không còn dữ liệu để phục hồi.
 * Kết quả là *ứng viên phục hồi*; cần đối chiếu độc lập trước khi dùng làm chứng cứ.
 
 ## Cột BinNet
@@ -194,6 +245,44 @@ Với file ảnh `.zip` / `.tar` / `.tar.gz`, công cụ **quét danh sách mụ
 (DB Zalo, file `-wal`/`-shm`/`-journal` đi kèm, 2 file danh bạ `.bin`, `applicationState.db`...).
 Quy tắc nằm trong `core/evidence/selection.py`.
 
+Cùng một pipeline đó nhận thêm hai loại sao lưu thường gặp khi thu thập bằng thao tác chuẩn của máy:
+
+* **Android Backup (`.ab`)** do `adb backup` tạo ra: đọc tiêu đề, giải nén luồng tar/zlib,
+ chỉ lấy các mục `apps/com.zing.zalo/...` và đổi về cây `data/data/com.zing.zalo/databases|files|shared_prefs`,
+ `sdcard/Android/data/com.zing.zalo/files`, kèm `-wal`/`-shm`/`-journal`; sau đó chạy đúng parser và bộ phục hồi Android.
+* **Sao lưu iTunes / Finder (thư mục có `Manifest.db`, hoặc file `.zip` của cả thư mục đó)**: đọc bảng
+ `Files`, ghép `fileID = SHA-1(domain-relativePath)` với tệp vật lý, dựng lại `private/var/mobile/Library/FrontBoard/`
+ và hộp cát Zalo (`Documents/chat_dbs`, `chat.sqlite`, `chatgroup.sqlite`, `profile.sqlite`...) rồi chạy parser iOS.
+ Nhờ vậy tin nhắn, danh bạ, cuộc gọi và cả dữ liệu trong WAL/journal vẫn được phục hồi như ảnh Full File System.
+
+Ảnh Android Backup AES-256 và sao lưu iTunes **có mật khẩu** được phát hiện trước khi phân tích. Giao diện sẽ hỏi
+mật khẩu đã đặt khi tạo bản sao lưu, giải mã trong bộ nhớ rồi tiếp tục pipeline bình thường. Hộp thoại kiểm tra
+mật khẩu ở luồng nền nên giao diện không bị đóng băng, báo rõ **đúng** hoặc **sai** ngay sau khi nhập và chỉ đóng khi mật khẩu đúng.
+Mật khẩu sai báo "Mật khẩu không đúng" bằng tiếng Việt; mật khẩu không được ghi vào log, audit hay case DB. Cần cài
+`cryptography>=41` theo `requirements.txt`. Mã nguồn: `core/evidence/android_backup.py`,
+`core/evidence/itunes_backup.py`, `qt/presentation/pages/analyze.py`.
+
+Hộp thoại mật khẩu có thêm nút **Dò mật khẩu…** để thử tự động theo phạm vi có kiểm soát: mật khẩu phổ biến,
+biến thể hoa/thường và hậu tố, PIN 4–6 số, từ điển văn bản (mỗi dòng một mật khẩu), mẫu `?d?l?u...` hoặc bộ ký tự
+tùy chọn. Có thể dừng giữa chừng. Các nguồn được ghép theo thứ tự **Từ điển → Mẫu → Bộ ký tự → Phổ biến → PIN**;
+số lần thử tối đa là **giới hạn tổng cho cả danh sách**, không phải cho từng nguồn. Hộp thoại hiển thị ước tính
+phạm vi, cảnh báo khi giới hạn thấp hơn phạm vi và có nút **Theo phạm vi** để đặt giới hạn bằng ước tính.
+Dò toàn bộ không gian mật khẩu dài vẫn rất chậm tùy số vòng PBKDF2 của ảnh; công cụ chỉ hiện số lần thử/tốc độ,
+không ghi ứng viên hay mật khẩu tìm được ra log. Hộp thoại bố trí hai cột ngang — phạm vi/từ điển bên trái,
+độ dài/GPU bên phải — để các tùy chọn quan trọng nhìn thấy cùng lúc; ô tích chọn có nền xanh và dấu kiểm khi bật.
+
+Với danh sách ứng viên lớn, hộp thoại **tự tận dụng GPU qua hashcat**: Android Backup dùng mode `18900`,
+iTunes/Finder dùng mode `14800`. Bản phát hành **đã kèm hashcat 8.1.0 cho Windows** trong
+`tools/hashcat` (MIT, kèm `LICENSE.txt` và giấy phép thư viện), nên không cần tải hashcat hay chọn đường dẫn.
+Ứng dụng ưu tiên bản kèm sẵn; nếu muốn dùng bản khác, chọn `hashcat.exe` bằng nút **Đổi…**, đặt
+`HASHCAT_PATH`, hoặc thêm hashcat vào `PATH`. Nếu không có hashcat/GPU, hoặc danh sách dưới 10.000 ứng viên,
+công cụ tự dò bằng CPU như trước.
+Khi chạy GPU, bảng **Tăng tốc GPU** hiển thị thiết bị, mức sử dụng, nhiệt độ, quạt, VRAM, xung nhịp, công suất và
+tốc độ hash; các thông số này lấy từ hashcat và `nvidia-smi`. Số lần thử được cập nhật liên tục theo tiến độ
+hashcat (hoặc ước tính từ tốc độ khi hashcat chưa báo tiến độ); khi tìm thấy, số lần thử lấy theo đúng vị trí
+mật khẩu trong danh sách ứng viên. Ứng viên chỉ nằm trong thư mục tạm và bị xóa sau khi
+dò; kết quả hashcat được xác minh lại bằng bộ giải mã trước khi hiển thị.
+
 * Tệp đính kèm (ảnh, video...) **không** được giải nén lúc phân tích; chỉ ghi nhớ vị trí trong archive và
   trích xuất trực tiếp vào thư mục xuất khi bạn bấm "Xuất".
 * ZIP truy cập ngẫu nhiên nên rất nhanh. `.tar.gz` vẫn phải giải nén luồng một lần (do định dạng nén) nhưng không
@@ -208,28 +297,49 @@ Quy tắc nằm trong `core/evidence/selection.py`.
 
 ## Cấu trúc
 
+Một giao diện PySide6 duy nhất trên lớp lõi dùng chung:
+
 ```
-main.py                         điểm vào, MỘT cửa sổ Tk: Login -> MainView
+main_qt.py / main_qt.pyw        điểm vào PySide6 / bản không console
 zalo_analyzer/
-├─ app/                         chỉ giao diện
-│   ├─ login_view.py, main_view.py, widgets.py (bảng phân trang, hộp thoại chi tiết), theme.py,
-│   │   query_worker.py (luồng truy vấn riêng), settings.py, auth.py (Firebase REST)
-│   └─ controller.py            thread nền + queue; thread KHÔNG chạm widget
-├─ core/                        không import Tkinter, test được độc lập
-│   ├─ models.py                Account, Message, ParseResult, AttachmentSource
-│   ├─ reporter.py              kênh log/tiến độ trung lập với UI
-│   ├─ timeutil.py              UTC <-> múi giờ hiển thị
-│   ├─ db/sqlite_reader.py      SQLiteSource: đọc trên bản sao, truy vấn tham số hóa
-│   ├─ tasks.py, jobs.py        tác vụ nền chạy trong TIẾN TRÌNH riêng (phân tích / xuất / báo cáo)
-│   ├─ store/case_store.py      case DB (SQLite): kết quả phân tích, truy vấn từng trang bằng SQL
-│   ├─ evidence/                archive (đọc trực tiếp zip/tar), selection (quy tắc chọn file), fs_index,
-│   │                           extractor (giải nén toàn bộ, an toàn), integrity (SHA-256, audit log)
+├─ core/                        lõi nghiệp vụ, không import Qt
+│   ├─ db/sqlite_reader.py      đọc SQLite trên bản sao, truy vấn tham số hóa
+│   ├─ evidence/                archive, selection, fs_index, extractor, integrity,
+│   │                           Android Backup / iTunes Backup, password/gpu search
 │   ├─ parsers/                 binnet (TLV), bplist
-│   ├─ platforms/               base (ZaloParser), common, android, ios, detector
-│   └─ services/                analysis, dataframe, export, report
-├─ config/constants.py          tên bảng/file, đường dẫn tương đối, nhãn cột
-tests/                          dữ liệu SQLite giả lập cho từng biến thể schema
+│   ├─ platforms/               base, common, android, ios, detector
+│   ├─ recovery/                DB/WAL/journal, schema, coverage, labels
+│   ├─ services/                analysis, dataframe, export, report
+│   ├─ store/case_store.py      case DB (SQLite) và truy vấn từng trang
+│   └─ models.py, reporter.py, timeutil.py, tasks.py, jobs.py, thumbnails.py
+├─ qt/                          giao diện PySide6
+│   ├─ domain/                  entity + protocol, không phụ thuộc Qt
+│   ├─ application/             use case: analyze, export, report, dashboard...
+│   ├─ infrastructure/          adapter: repository, auth, settings, report, job runner
+│   ├─ presentation/            main window, pages, dialogs, components, theme
+│   ├─ bootstrap/app.py         tạo QApplication, icon, logging, theme
+│   └─ context.py               composition root, đường dẫn dữ liệu
+└─ config/constants.py          hằng số, đường dẫn, nhãn cột
+tests/                          unittest theo tính năng; dữ liệu giả lập tạo trong temp
+docs/                           hướng dẫn, tài liệu phục hồi và so sánh công cụ
+tools/hashcat/                  hashcat đóng kèm (không trong Git, phát hành dạng ZIP)
+config/firebase_config.example.json
+Report.docx                     mẫu báo cáo chính thức
 ```
+
+Quy ước phụ thuộc của giao diện mới:
+
+```
+presentation -> application -> domain
+infrastructure triển khai các protocol của domain
+core/ không import Qt
+```
+
+Thêm use case: khai báo protocol ở `qt/domain`, cài đặt ở `qt/application`, thêm adapter
+ở `qt/infrastructure` và nối trong `qt/context.py`. Trang giao diện chỉ gọi use case,
+không truy vấn DB trực tiếp. Dữ liệu chạy (case, cache, export) nằm ngoài repo tại
+`%LOCALAPPDATA%\ZaloAnalyzer` hoặc `ZALO_ANALYZER_DATA`; thư mục `data/` chỉ là
+phương án dự phòng và đã được bỏ qua bởi Git.
 
 Pipeline: **Detect -> Locate -> Parse -> Normalize -> Present/Export**.
 `DataFrame` chỉ xuất hiện ở `services/dataframe.py` (lớp trình bày).
@@ -252,8 +362,8 @@ Pipeline: **Detect -> Locate -> Parse -> Normalize -> Present/Export**.
 
 | Cũ | Mới |
 |---|---|
-| `main.py` (class `Window`, ~600 dòng) | `app/main_view.py` + `app/controller.py` + `core/platforms/*` + `core/services/*` |
-| `Login.py` | `app/login_view.py`, `app/auth.py` (cấu hình Firebase ra `config/firebase_config.json`) |
+| script gốc một tệp (class `Window`, ~600 dòng) | `qt/presentation/main_window.py` + `qt/application/*` + `core/platforms/*` |
+| `Login.py` | `qt/presentation/dialogs/login.py`, `qt/infrastructure/auth_service.py` (cấu hình Firebase ở `config/firebase_config.json`) |
 | `Connect_DB.py`, `SqliteDB.py` | `core/db/sqlite_reader.py` |
 | `Scan_DB_Files.py` | `core/evidence/fs_index.py` |
 | `BinNet_Analysis.py`, `Read_bin_file.py`, `bytedata.txt` | `core/parsers/binnet.py` (+ test trên chính mẫu của `bytedata.txt`) |
@@ -262,5 +372,5 @@ Pipeline: **Detect -> Locate -> Parse -> Normalize -> Present/Export**.
 | `Extract_From_ZaloDB.py` | `core/platforms/common.py` (dùng chung Android/iOS) |
 | `requirements.txt` | sửa: bỏ `zipfile`, bổ sung thư viện còn thiếu |
 
-Có thể bỏ: `Dockerfile` (không phù hợp ứng dụng Tkinter), `source/azure.tcl` + `source/theme/` (không được dùng), `.idea/`, `*.spec` cũ.
-Đặt `forest-light.tcl`, `forest-dark.tcl` cùng hai thư mục ảnh `forest-light/`, `forest-dark/` vào `themes/` (hoặc để ở thư mục gốc như cũ).
+Bản Tkinter trước đây (`main.py`, `zalo_analyzer/app/`, `themes/`, `run.bat`, `run.sh`, các test `test_ui_pure`/`test_theme`/`test_rounded`/
+`test_procmon`/`test_query_worker`) đã được bỏ; chức năng tương ứng nằm trong `zalo_analyzer/qt/`.

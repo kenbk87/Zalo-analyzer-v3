@@ -9,7 +9,11 @@ Các cột *_l là bản chữ thường của cột văn bản để tìm kiế
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import mimetypes
+import shutil
 import sqlite3
 import threading
 import time
@@ -21,6 +25,8 @@ import numpy as np
 import pandas as pd
 
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION, BINNET_DETAIL_LABEL, COLUMN_LABELS, OPTIONAL_COLUMNS
+from zalo_analyzer.core.evidence.archive import ArchiveReader
+from zalo_analyzer.core.evidence.manifest import CASE_SCHEMA_VERSION
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
 from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
@@ -29,8 +35,7 @@ from zalo_analyzer.core.services.calls import (
     call_type_label, format_duration, outcome_label, parse_call,
 )
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
-from zalo_analyzer.core.services.dataframe import format_times, time_label
-from zalo_analyzer.core.timeutil import format_ms
+from zalo_analyzer.core.timeutil import format_ms, format_times, time_label
 
 KEYS = list(COLUMN_LABELS)                       # thứ tự hiển thị
 TEXT_KEYS = [k for k in KEYS if k != "time"]
@@ -58,6 +63,16 @@ CREATE TABLE calls (msg_id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, peer
                     conversation_id TEXT, peer_name_l TEXT, call_type_l TEXT, outcome_l TEXT);
 CREATE INDEX idx_contact_name ON contacts(name);
 CREATE INDEX idx_calls_ts ON calls(ts);
+CREATE TABLE sample_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mime TEXT, size_bytes INTEGER,
+  sha256 TEXT, added_at TEXT, data BLOB NOT NULL, thumb BLOB);
+CREATE INDEX idx_sample_images_name ON sample_images(name);
+"""
+_SAMPLE_DDL = """
+CREATE TABLE IF NOT EXISTS sample_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mime TEXT, size_bytes INTEGER,
+  sha256 TEXT, added_at TEXT, data BLOB NOT NULL, thumb BLOB);
+CREATE INDEX IF NOT EXISTS idx_sample_images_name ON sample_images(name);
 """
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
 # Bảng tạm trên đĩa: nhận tin nhắn ngay khi phân tích, chưa cần tên hiển thị/đính kèm (chỉ biết sau khi xong).
@@ -269,7 +284,8 @@ class CaseWriter:
         reporter.emit(95)
 
         meta = {
-            "schema": 1, "tool": f"{APP_NAME} {APP_VERSION}",
+            "schema": 1, "store_schema": CASE_SCHEMA_VERSION,
+            "tool": f"{APP_NAME} {APP_VERSION}",
             "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "platform": result.platform, "source_dir": str(result.source_dir),
             "accounts": [{"id": a.id, "name": a.name} for a in result.accounts],
@@ -280,6 +296,7 @@ class CaseWriter:
             "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
             "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
             "recovered_attr": by_status.get(STATUS_ATTR, 0),
+        "recovery": result.recovery,
             "attachment_total": att_total, "attachment_found": att_found,
             "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
             "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,
@@ -313,6 +330,106 @@ def update_meta(path: str | Path, values: dict) -> None:
     con.close()
 
 
+def _ensure_sample_table(con: sqlite3.Connection) -> None:
+    """Tạo bảng ảnh mẫu và bổ sung cột thumb cho case DB cũ."""
+    con.executescript(_SAMPLE_DDL)
+    columns = {row[1].lower()
+               for row in con.execute("PRAGMA table_info(sample_images)")}
+    if "thumb" not in columns:
+        con.execute("ALTER TABLE sample_images ADD COLUMN thumb BLOB")
+
+
+def _make_thumb_png(data: bytes, size: int = 36) -> bytes:
+    """Ảnh đại diện nhỏ, nhúng cùng case DB; lỗi ảnh thì trả về rỗng."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(data)) as im:
+            im.draft("RGB", (size * 4, size * 4))
+            im = ImageOps.exif_transpose(im).convert("RGBA")
+            im.thumbnail((size, size))
+            canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            canvas.paste(im, ((size - im.width) // 2, (size - im.height) // 2), im)
+        out = io.BytesIO()
+        canvas.save(out, "PNG")
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 - ảnh hỏng vẫn cho lưu, chỉ thiếu ảnh đại diện
+        return b""
+
+
+def make_preview_png(data: bytes, max_width: int = 720,
+                     max_height: int = 520) -> bytes:
+    """PNG xem lớn cho panel chi tiết; giữ tỉ lệ, đủ nét ở kích thước hiển thị."""
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(data)) as im:
+            im.draft("RGB", (max_width * 2, max_height * 2))
+            im = ImageOps.exif_transpose(im).convert("RGBA")
+            im.thumbnail((max_width, max_height))
+        out = io.BytesIO()
+        im.save(out, "PNG")
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 - ảnh hỏng chỉ làm trống vùng xem lớn
+        return b""
+
+
+def add_sample_images(path: str | Path, files, added_at: str = "") -> list[dict]:
+    """Sao chép ảnh mẫu vào case DB (BLOB) và trả về metadata của từng ảnh.
+
+    Hồ sơ là một tệp duy nhất nên ảnh mẫu đi kèm khi sao chép/xuất gói và bị
+    xóa cùng hồ sơ; không phụ thuộc đường dẫn ngoài. Lỗi đọc tệp được báo
+    nguyên nhân để giao diện hiển thị, không làm hỏng case DB.
+    """
+    case_path = Path(path)
+    if not case_path.is_file():
+        raise FileNotFoundError("Không tìm thấy hồ sơ: " + str(case_path))
+    stamp = added_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    payload: list[tuple] = []
+    for file in files:
+        source = Path(file)
+        if not source.is_file():
+            raise FileNotFoundError("Không tìm thấy ảnh mẫu: " + str(source))
+        data = source.read_bytes()
+        if not data:
+            raise ValueError("Ảnh mẫu rỗng: " + source.name)
+        mime = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        payload.append((source.name, mime, len(data),
+                        hashlib.sha256(data).hexdigest(), stamp, data,
+                        _make_thumb_png(data)))
+    if not payload:
+        return []
+    con = sqlite3.connect(str(case_path))
+    try:
+        _ensure_sample_table(con)
+        entries = []
+        for name, mime, size, digest, when, data, thumb in payload:
+            cur = con.execute(
+                "INSERT INTO sample_images (name, mime, size_bytes, sha256, added_at, data, thumb)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (name, mime, size, digest, when, data, thumb))
+            entries.append({"id": int(cur.lastrowid), "name": name, "mime": mime,
+                            "size_bytes": size, "sha256": digest, "added_at": when})
+        con.commit()
+        return entries
+    finally:
+        con.close()
+
+
+def delete_sample_images(path: str | Path, image_ids) -> int:
+    """Xóa các ảnh mẫu khỏi case DB; trả về số dòng đã xóa."""
+    ids = [int(i) for i in image_ids]
+    if not ids:
+        return 0
+    con = sqlite3.connect(str(Path(path)))
+    try:
+        _ensure_sample_table(con)
+        before = con.total_changes
+        con.executemany("DELETE FROM sample_images WHERE id = ?", [(i,) for i in ids])
+        con.commit()
+        return con.total_changes - before
+    finally:
+        con.close()
+
+
 def attachments_from_meta(meta: dict) -> list[AttachmentSource]:
     return [AttachmentSource(a["label"], Path(a["path"]) if a.get("path") else None,
                              Path(a["archive"]) if a.get("archive") else None, a.get("archive_prefix"))
@@ -340,7 +457,84 @@ class CaseStore:
             except sqlite3.Error as exc:
                 raise ValueError(f"Không phải file kết quả của {APP_NAME}: {exc}") from exc
             self._meta = {k: json.loads(v) for k, v in rows}
+            if "sample_images" not in self._meta:
+                images = self.sample_images()
+                if images:
+                    self._meta["sample_images"] = images
         return self._meta
+
+    def sample_images(self) -> list[dict]:
+        """Metadata ảnh mẫu (không nạp BLOB) để hiển thị và sao lưu."""
+        try:
+            rows = self.con.execute(
+                "SELECT id, name, mime, size_bytes, sha256, added_at"
+                " FROM sample_images ORDER BY id").fetchall()
+        except sqlite3.Error:
+            return []
+        return [{"id": int(r[0]), "name": r[1] or "", "mime": r[2] or "",
+                 "size_bytes": int(r[3] or 0), "sha256": r[4] or "",
+                 "added_at": r[5] or ""} for r in rows]
+
+    def sample_image_bytes(self, image_id: int) -> bytes | None:
+        """Dữ liệu gốc của một ảnh mẫu, dùng khi cần xem/xuất ảnh."""
+        try:
+            row = self.con.execute(
+                "SELECT data FROM sample_images WHERE id = ?",
+                (int(image_id),)).fetchone()
+        except sqlite3.Error:
+            return None
+        return bytes(row[0]) if row and row[0] is not None else None
+
+    def sample_image_thumbnail(self, image_id: int) -> bytes | None:
+        """PNG đại diện nhỏ của ảnh mẫu (tự tạo cho case DB cũ chưa có thumb)."""
+        try:
+            row = self.con.execute(
+                "SELECT thumb, data FROM sample_images WHERE id = ?",
+                (int(image_id),)).fetchone()
+        except sqlite3.Error:
+            try:
+                row = self.con.execute(
+                    "SELECT NULL, data FROM sample_images WHERE id = ?",
+                    (int(image_id),)).fetchone()
+            except sqlite3.Error:
+                return None
+        if not row:
+            return None
+        thumb, data = row
+        if thumb:
+            return bytes(thumb)
+        if data:
+            return _make_thumb_png(bytes(data)) or None
+        return None
+
+    def first_sample_image_bytes(self) -> bytes | None:
+        """Dữ liệu gốc của ảnh mẫu đầu tiên; dùng để dựng ảnh xem lớn."""
+        try:
+            row = self.con.execute(
+                "SELECT data FROM sample_images ORDER BY id LIMIT 1").fetchone()
+        except sqlite3.Error:
+            return None
+        return bytes(row[0]) if row and row[0] is not None else None
+
+    def first_sample_thumbnail(self) -> bytes | None:
+        """Ảnh đại diện của mẫu đầu tiên; dùng cho cột Ảnh trong bảng hồ sơ."""
+        try:
+            row = self.con.execute(
+                "SELECT thumb, data FROM sample_images ORDER BY id LIMIT 1").fetchone()
+        except sqlite3.Error:
+            try:
+                row = self.con.execute(
+                    "SELECT NULL, data FROM sample_images ORDER BY id LIMIT 1").fetchone()
+            except sqlite3.Error:
+                return None
+        if not row:
+            return None
+        thumb, data = row
+        if thumb:
+            return bytes(thumb)
+        if data:
+            return _make_thumb_png(bytes(data)) or None
+        return None
 
     def visible_keys(self) -> list[str]:
         vis = self.meta().get("visible", KEYS)
@@ -725,6 +919,45 @@ class CaseStore:
             return None
         idx, rel = r[0].split("\t", 1)
         return int(idx), rel
+
+    def extract_attachment(self, row_id: int, dest_dir: str | Path) -> Path | None:
+        """Trích đúng một tệp đính kèm ra `dest_dir` để xem bằng ứng dụng ngoài.
+
+        Tệp được đặt tên theo id bản ghi nên không dùng tên gốc làm đường dẫn, tránh ghi đè
+        hoặc thoát khỏi thư mục đích; trả None khi tin không có tệp hoặc tệp không có trong ảnh.
+        """
+        ref = self.attachment_ref(row_id)
+        if ref is None:
+            return None
+        idx, rel = ref
+        sources = attachments_from_meta(self.meta())
+        if not (0 <= idx < len(sources)):
+            return None
+        src = sources[idx]
+        suffix = Path(rel).suffix.lower()[:16]
+        dest = Path(dest_dir) / f"{int(row_id)}_{idx}{suffix}"
+        if dest.is_file() and dest.stat().st_size:
+            return dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if src.path is not None:
+                base = src.path.resolve()
+                candidate = (src.path / rel).resolve()
+                candidate.relative_to(base)          # chặn đường dẫn thoát khỏi thư mục nguồn
+                if not candidate.is_file():
+                    return None
+                shutil.copyfile(candidate, dest)
+            elif src.archive is not None:
+                member = rel
+                if src.archive_prefix:
+                    member = src.archive_prefix.rstrip("/") + "/" + rel
+                if not ArchiveReader(src.archive).extract_member(member, dest):
+                    return None
+            else:
+                return None
+        except (OSError, ValueError):
+            return None
+        return dest if dest.is_file() else None
 
     def attachment_refs(self, ids: list[int]) -> dict[int, tuple[int, str]]:
         """{id: (chỉ số nguồn, đường dẫn tương đối)} cho các tin có tệp đính kèm trong ảnh (dùng tạo ảnh thu nhỏ)."""

@@ -64,7 +64,8 @@ class ParseResult:
     # được nhắc tới, nhờ đó có thể quét nhiều thư mục media mà không xuất thừa cả thư mục không liên quan.
     referenced_names: set[str] = field(default_factory=set)
     group_ids: set[int] = field(default_factory=set)      # ID nhóm: có tên trong danh bạ nhưng không phải liên hệ
-    message_count: int = 0                                # đếm ngay khi phát ra (có sink thì result.messages rỗng)
+    message_count: int = 0  # đếm ngay khi phát ra (có sink thì result.messages rỗng)
+    recovery: dict = field(default_factory=dict)  # bản kê phục hồi (RecoveryCoverage.to_meta)
     phones: dict[int, str] = field(default_factory=dict)   # uid -> số điện thoại lấy từ danh bạ máy
 
     def name_of(self, uid: int | None) -> str:

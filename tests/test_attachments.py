@@ -116,6 +116,10 @@ class EndToEndTests(unittest.TestCase):
             links = [l for l in store.attachment_links() if l]
             self.assertEqual(links, ["Attachments/Pictures/Zalo/IMG1.jpg"])
             self.assertNotIn("BinNet - tham số", store.visible_keys())
+            out = store.extract_attachment(int(ids["ảnh"]), self.root / "open" / case.stem)
+            self.assertIsNotNone(out)
+            self.assertEqual(out.read_bytes(), b"jpg-main")
+            self.assertIsNone(store.extract_attachment(int(ids["file mất"]), self.root / "open"))
         finally:
             store.close()
         return df

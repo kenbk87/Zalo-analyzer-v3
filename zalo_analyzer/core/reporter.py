@@ -1,4 +1,4 @@
-"""Kênh báo tiến độ/log trung lập với giao diện (core không import Tkinter)."""
+"""Kênh báo tiến độ/log trung lập với giao diện (core không import Qt)."""
 from __future__ import annotations
 
 from contextlib import contextmanager

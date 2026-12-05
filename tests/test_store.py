@@ -7,6 +7,8 @@ import pandas as pd
 
 from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.services.dataframe import build_dataframe
+from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
+from zalo_analyzer.core.recovery.recover import RecoveryStats
 from zalo_analyzer.core.store.case_store import CaseStore, Query, attachments_from_meta, update_meta, write_case
 
 TS = 1_700_000_000_000
@@ -51,6 +53,24 @@ class CaseStoreTests(unittest.TestCase):
         self.assertEqual(sum(r[2] for r in m["summary"]), 60)
         att = attachments_from_meta(m)[0]
         self.assertEqual((att.archive, att.archive_prefix), (Path("/i.zip"), "a/b"))
+
+    def test_recovery_manifest_is_persisted(self):
+        cov = RecoveryCoverage()
+        cov.scanned('a.db')
+        cov.add(RecoveryStats(db_pages_scanned=12, wal_frames=3, deleted=2, modified=1), 'a.db')
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'r.sqlite'
+            result = sample_result(5)
+            result.recovery = cov.to_meta()
+            write_case(path, result)
+            store = CaseStore(path)
+            try:
+                back = RecoveryCoverage.from_meta(store.meta().get('recovery'))
+            finally:
+                store.close()
+        self.assertEqual((back.databases, back.db_pages_scanned, back.wal_frames, back.recovered),
+                         (1, 12, 3, 3))
+        self.assertIn('2 bản ghi đã xóa', back.summary_line())
 
     def test_contacts_are_persisted(self):
         rows = self.store.contacts(7)

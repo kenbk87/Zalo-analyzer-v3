@@ -246,6 +246,39 @@ def try_headless(buf: bytes, q: int, limit: int, spec: TableSpec, enc: int):
     return got
 
 
+def _cell_values(cell: Cell, spec: TableSpec) -> list:
+    """INTEGER PRIMARY KEY được lưu là NULL trong record; thay bằng rowid để kiểm tra hợp lệ."""
+    values = list(cell.values)
+    if (spec.rowid_alias is not None and spec.rowid_alias < len(values)
+            and values[spec.rowid_alias] is None):
+        values[spec.rowid_alias] = cell.rowid
+    return values
+
+
+def scan_freed_leaf_page(page: bytes, spec: TableSpec, usable: int, enc: int,
+                        overflow: Callable[[int], bytes | None]) -> Iterator[tuple[list, int | None, str]]:
+    """Dò trang lá bảng đã bị trả về freelist và 8 byte đầu bị ghi đè.
+
+    Khi DROP TABLE, SQLite ghi đè 8 byte đầu của trang (con trỏ trunk/kế tiếp) nhưng mảng con trỏ cell
+    ở offset 8 thường còn nguyên. Không có số cell nên đọc lần lượt từng con trỏ 2 byte cho tới khi gặp
+    giá trị không thể là offset hợp lệ.
+    """
+    if len(page) < 16 or page[0] == LEAF_TABLE_PAGE:
+        return
+    for i in range(8, len(page) - 1, 2):
+        off = _u16(page, i)
+        if off < 12 or off >= len(page) - 3:
+            break
+        try:
+            cell = parse_leaf_cell(page, off, usable, enc, overflow)
+        except (IndexError, ValueError, struct.error):
+            continue
+        if cell:
+            values = _cell_values(cell, spec)
+            if spec.plausible(values):
+                yield values, cell.rowid, "cell"
+
+
 def carve_region(buf: bytes, a: int, b: int, kind: str, spec: TableSpec, enc: int) -> Iterator[list]:
     """Dò bản ghi trong [a, b). Bỏ qua các đoạn byte 0 (vùng đã bị secure_delete ghi đè) để chạy nhanh."""
     p = a
@@ -274,29 +307,35 @@ def _u16(page: bytes, off: int) -> int:
 
 def scan_leaf_page(page: bytes, spec: TableSpec, usable: int, enc: int,
                    overflow: Callable[[int], bytes | None],
-                   carve_freeblocks: bool = True) -> Iterator[tuple[list, int | None, str]]:
-    """Sinh (values, rowid|None, vùng) với vùng: 'cell' | 'freeblock' | 'unallocated'."""
-    if page[0] != LEAF_TABLE_PAGE:
+                   carve_freeblocks: bool = True, header_offset: int = 0) -> Iterator[tuple[list, int | None, str]]:
+    """Sinh (values, rowid|None, vùng) với vùng: 'cell' | 'freeblock' | 'unallocated'.
+
+    header_offset=100 dùng cho trang 1 (phần đầu là header của database, không phải b-tree).
+    Mọi offset cell/freeblock vẫn tính từ đầu trang theo định dạng SQLite.
+    """
+    if header_offset + 8 > len(page) or page[header_offset] != LEAF_TABLE_PAGE:
         return
-    ncells, content = _u16(page, 3), _u16(page, 5) or 65536
-    ptr_end = 8 + 2 * ncells
+    ncells, content = _u16(page, header_offset + 3), _u16(page, header_offset + 5) or 65536
+    ptr_end = header_offset + 8 + 2 * ncells
     if ptr_end > len(page):
         return
     for i in range(ncells):
-        off = _u16(page, 8 + 2 * i)
+        off = _u16(page, header_offset + 8 + 2 * i)
         if off < ptr_end or off >= len(page) - 3:
             continue
         try:
             cell = parse_leaf_cell(page, off, usable, enc, overflow)
         except (IndexError, ValueError, struct.error):
             continue
-        if cell and spec.plausible(cell.values):
-            yield cell.values, cell.rowid, "cell"
+        if cell:
+            values = _cell_values(cell, spec)
+            if spec.plausible(values):
+                yield values, cell.rowid, "cell"
 
     regions = []
     if min(content, len(page)) > ptr_end:
         regions.append((ptr_end, min(content, len(page)), "unallocated"))
-    fb, seen = _u16(page, 1), set()
+    fb, seen = _u16(page, header_offset + 1), set()
     while fb and fb not in seen and fb + 4 <= len(page):
         seen.add(fb)
         size = _u16(page, fb + 2)
