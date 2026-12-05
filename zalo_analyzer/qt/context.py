@@ -10,11 +10,15 @@
 - Case DB: <data>/cases/*.zalocase.sqlite
 
 Nếu thư mục mặc định không ghi được (máy bị chặn quyền, profile mạng...),
-tự động lùi về ~/.zalo_analyzer rồi <repo>/data để ứng dụng vẫn chạy.
+tự động lùi về ~/.zalo_analyzer rồi thư mục tạm của hệ thống để ứng dụng vẫn
+chạy. Repo không phải nơi lưu dữ liệu: chỉ tạo thư mục khi mã nguồn dùng được
+và dữ liệu người dùng không ghi được (chạy từ USB, đóng gói portable).
 """
 from __future__ import annotations
 
 import os
+import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +45,15 @@ def _default_data_dir() -> Path:
     if local:
         return Path(local) / "ZaloAnalyzer"
     return Path.home() / ".zalo_analyzer"
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    """True nếu `path` nằm trong `root` (so sánh trên đường dẫn tuyệt đối, chưa cần tồn tại)."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def _ensure_writable(folder: Path) -> bool:
@@ -81,8 +94,7 @@ class AppContext:
                  settings: SettingsStore | None = None) -> None:
         self.paths = paths or self._build_paths()
         if not _ensure_writable(self.paths.data_dir):
-            for candidate in (Path.home() / ".zalo_analyzer",
-                              Path(PROJECT_ROOT) / "data"):
+            for candidate in self._fallback_dirs():
                 if _ensure_writable(candidate):
                     self.paths = _paths_for(candidate)
                     break
@@ -123,6 +135,28 @@ class AppContext:
     @staticmethod
     def _build_paths() -> AppPaths:
         return _paths_for(_default_data_dir())
+
+    @staticmethod
+    def _fallback_dirs() -> list[Path]:
+        """Nơi lưu dự phòng, theo thứ tự ưu tiên.
+
+        Repo đứng cuối và bị bỏ qua khi đóng gói: người dùng cài ứng dụng vào
+        Program Files sẽ không có quyền ghi ở đó, còn bản chạy mã nguồn vẫn
+        dùng được như phương án cuối.
+        """
+        dirs = [Path.home() / ".zalo_analyzer"]
+        try:
+            # Thư mục tạm có thể bị dọn khi khởi động lại máy: chỉ là nơi cuối.
+            temp_dir = Path(tempfile.gettempdir()) / "ZaloAnalyzer"
+            # Vài môi trường (bản portable, TEMP trỏ vào ổ chứa project) trả về
+            # chính thư mục project: bỏ qua để không sinh thư mục trong project.
+            if not _is_inside(temp_dir, PROJECT_ROOT):
+                dirs.append(temp_dir)
+        except OSError:
+            pass
+        if not getattr(sys, "frozen", False):
+            dirs.append(Path(PROJECT_ROOT) / "data")
+        return dirs
 
     def save_theme(self) -> None:
         self.settings.set("theme", self.theme)

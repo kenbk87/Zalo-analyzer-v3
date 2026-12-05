@@ -1,6 +1,7 @@
-"""Chuyển dữ liệu chuẩn hóa sang DataFrame để hiển thị/xuất (chỉ ở lớp trình bày).
+"""Chuyển ParseResult sang DataFrame đầy đủ (mốc so sánh cho case DB khi kiểm thử).
 
-Thời gian được định dạng theo kiểu vector hóa của pandas (nhanh gấp nhiều lần vòng lặp từng dòng).
+Đường xuất thật đi qua `core/store/case_store.py` (truy vấn từng trang); module này chỉ còn
+được test dùng để đối chiếu kết quả case DB với một lần dựng DataFrame độc lập.
 """
 from __future__ import annotations
 
@@ -10,23 +11,9 @@ import pandas as pd
 from zalo_analyzer.config.constants import COLUMN_LABELS, DEFAULT_TZ_HOURS, OPTIONAL_COLUMNS
 from zalo_analyzer.core.models import ParseResult
 from zalo_analyzer.core.services.attachments import direction_of, resolve_attachment
-from zalo_analyzer.core.timeutil import format_tz
+from zalo_analyzer.core.timeutil import format_times, format_tz, time_label
 
-
-def time_label(tz_hours: float) -> str:
-    return f"{COLUMN_LABELS['time']} ({format_tz(tz_hours)})"
-
-
-def format_times(ts_ms: np.ndarray, tz_hours: float) -> np.ndarray:
-    """Mili-giây UTC (NaN = không có) -> chuỗi 'YYYY-MM-DD HH:MM:SS' theo múi giờ. Vector hóa bằng numpy
-    (nhanh hơn Series.dt.strftime của pandas khoảng 20 lần)."""
-    if len(ts_ms) == 0:
-        return np.array([], dtype=object)
-    valid = ~np.isnan(ts_ms)
-    shifted = np.where(valid, ts_ms + tz_hours * 3_600_000, 0).astype("int64")
-    text = np.datetime_as_string(shifted.astype("datetime64[ms]"), unit="s")
-    text = np.char.replace(text, "T", " ")
-    return np.where(valid, text, "").astype(object)
+__all__ = ["build_dataframe", "format_times", "time_label"]
 
 
 def _ids(values: list) -> list[str]:

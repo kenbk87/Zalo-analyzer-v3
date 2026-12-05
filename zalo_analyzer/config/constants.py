@@ -16,7 +16,6 @@ else:
 
 FIREBASE_CONFIG_FILE = PROJECT_ROOT / "config" / "firebase_config.json"
 REPORT_TEMPLATE = PROJECT_ROOT / "Report.docx"
-THEME_DIRS = (PROJECT_ROOT / "themes", PROJECT_ROOT)
 
 # --------------------------------------------------------------------------- #
 # Đường dẫn nhận diện (so khớp trên đường dẫn đã chuẩn hóa: '/', chữ thường)
@@ -66,7 +65,6 @@ SNAPSHOT_DATABASES = True
 # --------------------------------------------------------------------------- #
 DEFAULT_TZ_HOURS = 7.0  # Việt Nam. Có thể đổi trên giao diện; dữ liệu gốc luôn lưu UTC.
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-TABLE_FONT_SIZE = 9
 
 # Thứ tự cột = thứ tự hiển thị: các cột cần đọc nhất (thời gian, người gửi/nhận, nội dung) nằm bên trái
 COLUMN_LABELS = {

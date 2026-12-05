@@ -6,6 +6,8 @@ hover, focus).
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from .tokens import (BORDER_RADIUS, COLOR, FONT_FAMILY, FONT_SIZE, MONO_FAMILY,
                      PADDING, SPACING, Theme)
 
@@ -25,6 +27,9 @@ def _tpl(theme: str) -> dict:
         PSS=PADDING["sm"],
         RSM=BORDER_RADIUS["sm"], RMD=BORDER_RADIUS["md"],
         RLG=BORDER_RADIUS["lg"], RXL=BORDER_RADIUS["xl"], RPILL=BORDER_RADIUS["pill"],
+        CHECK_ICON=(Path(__file__).parent / "assets" / "check.svg").as_posix(),
+        ARROW_UP=(Path(__file__).parent / "assets" / "arrow_up.svg").as_posix(),
+        ARROW_DOWN=(Path(__file__).parent / "assets" / "arrow_down.svg").as_posix(),
     )
 
 
@@ -260,6 +265,17 @@ QPushButton#SmallButton {{
     min-height: 20px;
     font-size: {SM}px;
 }}
+QPushButton#LengthPreset {{
+    padding: 2px 10px;
+    min-height: 20px;
+    font-size: {SM}px;
+}}
+QPushButton#LengthPreset:checked {{
+    background: {accent_soft};
+    border: 1px solid {accent};
+    color: {accent};
+    font-weight: 600;
+}}
 
 /* -------- button -------- */
 QPushButton {{
@@ -346,6 +362,41 @@ QLineEdit:disabled, QComboBox:disabled {{
     background: {bg_disabled};
     color: {text_muted};
 }}
+QSpinBox, QDoubleSpinBox {{
+    padding-right: 26px;
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 18px;
+    border: none;
+    border-left: 1px solid {border};
+    border-top-right-radius: {RMD}px;
+    background: {bg_elevated};
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 18px;
+    border: none;
+    border-left: 1px solid {border};
+    border-bottom-right-radius: {RMD}px;
+    background: {bg_elevated};
+}}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+    background: {accent_soft};
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url("{ARROW_UP}");
+    width: 8px;
+    height: 8px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url("{ARROW_DOWN}");
+    width: 8px;
+    height: 8px;
+}}
 QComboBox::drop-down {{
     border: none;
     width: 18px;
@@ -364,17 +415,27 @@ QCheckBox, QRadioButton {{
     spacing: {PSS}px;
 }}
 QCheckBox::indicator, QRadioButton::indicator {{
-    width: 16px; height: 16px;
-    border: 1px solid {border_strong};
+    width: 18px; height: 18px;
+    border: 2px solid {border_strong};
     border-radius: {RSM}px;
     background: {bg_input};
 }}
 QCheckBox::indicator:hover, QRadioButton::indicator:hover {{
-    border: 1px solid {accent};
+    border: 2px solid {accent};
+    background: {accent_soft};
 }}
-QCheckBox::indicator:checked, QRadioButton::indicator:checked {{
+QCheckBox::indicator:checked {{
     background: {accent};
-    border: 1px solid {accent};
+    border: 2px solid {accent};
+    image: url("{CHECK_ICON}");
+}}
+QCheckBox::indicator:checked:hover {{
+    background: {accent_hover};
+    border: 2px solid {accent_hover};
+}}
+QRadioButton::indicator:checked {{
+    background: {accent};
+    border: 2px solid {accent};
 }}
 
 /* -------- table -------- */

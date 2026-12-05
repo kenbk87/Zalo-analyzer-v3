@@ -81,6 +81,31 @@ class RecoveryTests(unittest.TestCase):
         self.assertGreater(stats.wal_frames, 0)
         self.assertEqual(stats.wal_stale, 0)
 
+    def test_rowid_reuse_is_not_reported_as_modified(self):
+        db = self.root / "reuse.db"
+        c = sqlite3.connect(db)
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA wal_autocheckpoint=0")
+        c.execute(DDL)
+        for i in range(1, 31):
+            c.execute("INSERT INTO ChatContent VALUES (?,?,?,?,?)",
+                      (1, TS + i * 1000, f"Tin nhắn số {i}", "", None))
+        c.commit()
+        c.execute("DELETE FROM ChatContent WHERE rowid = 20")
+        c.execute("INSERT INTO ChatContent(rowid, SenderId, TimeStamp, MsgContent, LocalPath, BinNet) "
+                  "VALUES (20, 9, ?, 'Dòng mới hoàn toàn', '/new/path', NULL)", (TS + 900_000,))
+        c.commit()
+        snap = self._snapshot_with_wal(db, "reuse_snap")
+        c.close()
+
+        _live, rows, stats = run(snap)
+        old = [r for r in rows if r.rowid == 20]
+        self.assertEqual(len(old), 1)
+        self.assertEqual(old[0].kind, "deleted")
+        self.assertTrue(old[0].rowid_reused)
+        self.assertIn("tái sử dụng", old[0].origin)
+        self.assertEqual(stats.rowid_reused, 1)
+
     def test_stale_wal_frames_after_checkpoint(self):
         b = self.root / "b.db"
         c = sqlite3.connect(b)

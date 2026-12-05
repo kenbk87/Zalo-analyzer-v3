@@ -490,6 +490,127 @@ def extract_zalo_from_archive(reader, work: str | Path, temp_dir: str | Path,
         shutil.rmtree(enc_dir, ignore_errors=True)
 
 
+class PasswordChecker:
+    """Kiểm tra mật khẩu ảnh iTunes/Finder mà không tạo thư mục giải mã cho từng lần thử.
+
+    Với file .zip, Manifest.db và Manifest.plist được giải nén một lần vào thư mục tạm.
+    Mỗi lần thử chỉ chạy PBKDF2 + mở keybag + giải mã Manifest.db trong bộ nhớ.
+    """
+
+    def __init__(self, source: str | Path) -> None:
+        self._tmp = None
+        root = Path(source)
+        try:
+            if not root.is_dir():
+                from zalo_analyzer.core.evidence.archive import ArchiveReader
+                self._tmp = tempfile.TemporaryDirectory(prefix="zalo_pw_probe_")
+                self._extract_archive(ArchiveReader(root), Path(self._tmp.name))
+                root = Path(self._tmp.name)
+            if not is_backup_dir(root):
+                raise BackupError("Không thấy " + BACKUP_MANIFEST_DB
+                                  + " trong thư mục sao lưu: " + str(root))
+            self.info = read_info(root)
+            manifest = root / BACKUP_MANIFEST_DB
+            self.encrypted = manifest_encrypted(manifest) or bool(self.info.get("IsEncrypted"))
+            self._keybag = None
+            self._manifest = b""
+            self._protection_class = 0
+            if not self.encrypted:
+                return
+            raw_keybag = self.info.get("BackupKeyBag")
+            if not isinstance(raw_keybag, bytes) or not raw_keybag:
+                raise BackupLockedError("Ảnh sao lưu không có BackupKeyBag để kiểm tra mật khẩu")
+            key_blob = self.info.get("ManifestKey")
+            if not isinstance(key_blob, bytes) or len(key_blob) <= 4:
+                raise BackupLockedError("Ảnh sao lưu thiếu ManifestKey để giải mã Manifest.db")
+            self._keybag = _KeyBag(raw_keybag)
+            self._protection_class = struct.unpack("<i", key_blob[:4])[0]
+            self._wrapped_key = key_blob[4:]
+            self._manifest = manifest.read_bytes()
+        except Exception:
+            self.close()
+            raise
+
+    @staticmethod
+    def _extract_archive(reader, tmp: Path) -> None:
+        names = reader.member_names()
+        lower = {n.lower(): n for n in names}
+        manifest = next((n for n in names
+                         if (n.replace(chr(92), "/").lower() == BACKUP_MANIFEST_DB.lower()
+                             or n.replace(chr(92), "/").lower().endswith(
+                                 "/" + BACKUP_MANIFEST_DB.lower()))), None)
+        if manifest is None:
+            raise BackupError("File zip không chứa ảnh sao lưu iTunes ("
+                              + BACKUP_MANIFEST_DB + ")")
+        norm = manifest.replace(chr(92), "/")
+        prefix = norm.rsplit("/", 1)[0] + "/" if "/" in norm else ""
+        if not reader.extract_member(manifest, tmp / BACKUP_MANIFEST_DB):
+            raise BackupError("Không giải nén được " + BACKUP_MANIFEST_DB + " từ file zip")
+        plist = lower.get((prefix + BACKUP_MANIFEST_PLIST).lower())
+        if plist:
+            reader.extract_member(plist, tmp / BACKUP_MANIFEST_PLIST)
+
+    def check(self, password: str) -> bool:
+        if not self.encrypted:
+            return True
+        if not password or self._keybag is None:
+            return False
+        try:
+            # Keybag giữ khóa đã mở từ lần thử trước; xóa trước khi thử mật khẩu mới.
+            for cls in self._keybag.classes:
+                cls.pop(b"KEY", None)
+            if not self._keybag.unlock(password):
+                return False
+            key = self._keybag.unwrap(self._protection_class, self._wrapped_key)
+            plain = _remove_padding(_aes_decrypt(self._manifest, key))
+            return plain.startswith(b"SQLite format 3\x00")
+        except Exception:  # noqa: BLE001 - sai mật khẩu hoặc keybag hỏng
+            return False
+
+    def hashcat_hash(self) -> tuple[int, str] | None:
+        """Chuỗi hash mode 14800 để hashcat thử keybag trên GPU; None nếu thiếu dữ liệu."""
+        if not self.encrypted or self._keybag is None:
+            return None
+        version = str(self.info.get("Version", "10"))
+        if not version.startswith("10"):
+            return None
+        attrs = self._keybag.attrs
+        try:
+            iterations = int(attrs.get(b"ITER", 0))
+            dpic = int(attrs.get(b"DPIC", 0))
+        except (TypeError, ValueError):
+            return None
+        salt = attrs.get(b"SALT", b"")
+        dp_salt = attrs.get(b"DPSL", b"")
+        if not (0 < iterations and 0 < dpic):
+            return None
+        if not isinstance(salt, bytes) or len(salt) != 20:
+            return None
+        if not isinstance(dp_salt, bytes) or len(dp_salt) != 20:
+            return None
+        wrapped = b""
+        for cls in self._keybag.classes:
+            try:
+                wraps = int(cls.get(b"WRAP", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if wraps & _WRAP_PASSPHRASE:
+                candidate = cls.get(b"WPKY", b"")
+                if isinstance(candidate, bytes) and len(candidate) == 40:
+                    wrapped = candidate
+                    break
+        if not wrapped:
+            return None
+        line = "$itunes_backup$*10*%s*%d*%s*%d*%s" % (
+            wrapped.hex(), iterations, salt.hex(), dpic, dp_salt.hex())
+        return 14800, line
+
+    def close(self) -> None:
+        if self._tmp is not None:
+            self._tmp.cleanup()
+            self._tmp = None
+
+
 def verify_password(source: str | Path, password: str) -> bool:
     """Kiểm tra nhanh mật khẩu ảnh sao lưu iTunes/Finder đã giải nén.
 

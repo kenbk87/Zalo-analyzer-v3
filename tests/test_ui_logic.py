@@ -1,30 +1,14 @@
-import json
-import os
 import random
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 
-import pandas as pd
-
 from tests.test_core import SAMPLE
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.parsers.binnet import (
     binnet_to_dict, binnet_views, describe_binnet, dump_binnet, parse_binnet, render_binnet,
 )
-from zalo_analyzer.core.services.summary import conversation_summary
-
-
-def sample_df(n=25):
-    df = pd.DataFrame({
-        "ID hội thoại": [str(i % 3) for i in range(n)],
-        "Tên hội thoại": [f"C{i % 3}" for i in range(n)],
-        "Thời gian (UTC)": [f"2024-01-{1 + i % 9:02d} 10:00:00" for i in range(n)],
-        "Nội dung": [f"Xin chào số {i}" if i % 2 else f"tạm biệt {i}" for i in range(n)],
-    })
-    df.index = pd.RangeIndex(1, n + 1, name="STT")
-    return df
 
 
 class BinNetFilterTests(unittest.TestCase):
@@ -116,26 +100,7 @@ class BinNetFilterTests(unittest.TestCase):
         self.assertIn("Hex:", dump)
 
 
-class SummarySettingsIndexTests(unittest.TestCase):
-    def test_summary(self):
-        s = conversation_summary(sample_df())
-        self.assertEqual(int(s["Số tin nhắn"].sum()), 25)
-        self.assertEqual(list(s.columns)[0], "ID hội thoại")
-
-    def test_settings_roundtrip(self):
-        from zalo_analyzer.app import settings
-        with tempfile.TemporaryDirectory() as d:
-            os.environ["ZALO_ANALYZER_SETTINGS"] = str(Path(d) / "s.json")
-            self.assertEqual(settings.load_settings()["tz"], "UTC+7")
-            data = settings.load_settings()
-            data.update(dark=False, tz="UTC+9", unknown="x")
-            settings.save_settings(data)
-            back = settings.load_settings()
-            self.assertEqual((back["dark"], back["tz"]), (False, "UTC+9"))
-            self.assertNotIn("unknown", json.loads(Path(os.environ["ZALO_ANALYZER_SETTINGS"]).read_text()))
-            Path(os.environ["ZALO_ANALYZER_SETTINGS"]).write_text("{hỏng", encoding="utf-8")
-            self.assertTrue(settings.load_settings()["dark"])   # file hỏng -> dùng mặc định
-
+class IndexTests(unittest.TestCase):
     def test_fs_index(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

@@ -56,6 +56,25 @@ class QtShellTest(unittest.TestCase):
         self.assertNotIn("extract", [i.key for i in NAV_ITEMS],
                          "menu Trích xuất tệp đã được bỏ")
 
+    @unittest.skipUnless(os.name == "nt", "chỉ kiểm tra API Windows")
+    def test_launcher_resolves_process_name(self) -> None:
+        from main_qt import _process_name
+
+        self.assertTrue(_process_name(os.getpid()).startswith("python"))
+
+    def test_app_icon_is_available_on_main_and_dialog_windows(self) -> None:
+        from PySide6.QtWidgets import QDialog
+
+        from zalo_analyzer.qt.presentation.theme.icons import app_icon
+
+        self.assertFalse(app_icon().isNull())
+        self.assertFalse(self.window.windowIcon().isNull())
+        dialog = QDialog(self.window)
+        try:
+            self.assertFalse(dialog.windowIcon().isNull())
+        finally:
+            dialog.close()
+
     def test_theme_roundtrip(self) -> None:
         for _ in range(2):
             self.window._toggle_theme()

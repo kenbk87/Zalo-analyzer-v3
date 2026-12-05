@@ -14,7 +14,7 @@ from zalo_analyzer.core.services.report_service import ReportService
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = ROOT / "ZaloAnalyzer_Report.docx"
+TEMPLATE = ROOT / "Report.docx"
 CONTEXT = {
     "phien_ban_tool": "Zalo Analyzer 3.0",
     "thoi_diem_phan_tich": "2026-01-01 00:00:00 UTC",
@@ -52,7 +52,7 @@ class ReportExportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         if not TEMPLATE.is_file():
-            raise unittest.SkipTest("thiếu mẫu ZaloAnalyzer_Report.docx")
+            raise unittest.SkipTest("thiếu mẫu Report.docx")
 
     def test_docxtpl_renders_template(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -272,6 +272,50 @@ def map_member(name: str) -> str | None:
     return "data/data/" + pkg + "/" + "/".join(tail)
 
 
+class PasswordChecker:
+    """Kiểm tra nhanh mật khẩu của một ảnh .ab, giữ header đã đọc để dò nhiều lần."""
+
+    def __init__(self, source: str | Path) -> None:
+        p = Path(source)
+        if not is_android_backup(p):
+            raise AndroidBackupError("Không phải file Android Backup (.ab)")
+        try:
+            with open(p, "rb") as fh:
+                self.header = read_header(fh)
+        except OSError as exc:
+            raise AndroidBackupError(f"Không đọc được file Android Backup: {exc}") from exc
+
+    def check(self, password: str) -> bool:
+        if self.header.encryption.lower() == "none":
+            return True
+        if not password:
+            return False
+        try:
+            _master_key(self.header, password)
+        except AndroidBackupLockedError:
+            return False
+        return True
+
+    def hashcat_hash(self) -> tuple[int, str] | None:
+        """Chuỗi hash mode 18900 để hashcat thử trên GPU; None nếu không phù hợp."""
+        h = self.header
+        if h.encryption.lower() == "none":
+            return None
+        if (len(h.user_salt), len(h.checksum_salt), len(h.user_iv),
+                len(h.master_blob)) != (64, 64, 16, 96):
+            return None
+        if not 0 < h.rounds <= 999_999:  # token "iter" của hashcat tối đa 6 chữ số
+            return None
+        line = "$ab$%d*%d*%d*%s*%s*%s*%s" % (
+            h.version, 1 if h.compressed else 0, h.rounds,
+            h.user_salt.hex(), h.checksum_salt.hex(), h.user_iv.hex(),
+            h.master_blob.hex())
+        return 18900, line
+
+    def close(self) -> None:
+        """Đối xứng với PasswordChecker của iTunes; không có tài nguyên tạm cần dọn."""
+
+
 def verify_password(source: str | Path, password: str) -> bool:
     """Kiểm tra nhanh mật khẩu của ảnh Android Backup mà không trích xuất dữ liệu.
 

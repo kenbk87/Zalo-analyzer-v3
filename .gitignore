@@ -4,10 +4,22 @@ __pycache__/
 venv/
 build/
 dist/
-config/firebase_config.json
 Test_output.docx
-ZaloAnalyzer_Report.docx
 tmp_*/
+*.egg-info/
+.coverage
+htmlcov/
+# hashcat là bộ nhị phân phát hành (ZIP kèm release), không đưa vào Git
+/tools/hashcat/
 .venv/
 myenv/
-config/
+# Cấu hình cục bộ: giữ lại file mẫu để setup_env.* chép sang.
+config/*
+!config/firebase_config.example.json
+
+# Dữ liệu chạy và thư mục tạm của pip (không phải mã nguồn)
+/data/
+pip-*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

@@ -14,8 +14,7 @@ import pandas as pd
 import zalo_analyzer.core.evidence.extractor as extractor
 from zalo_analyzer.core.evidence.extractor import (
     EXTRACT_MARKER, WorkdirError, extract_archive, make_workdir, prepare_workdir)
-from zalo_analyzer.core.evidence.integrity import AuditLog, sha256_file
-from zalo_analyzer.core.models import AttachmentSource
+from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.services.export_service import ExportService
 
 
@@ -72,30 +71,6 @@ class ServiceTests(unittest.TestCase):
             work = prepare_workdir(blocked, archive)
         self.assertEqual(work, fallback / "img_zalo_files")
         self.assertTrue((work / EXTRACT_MARKER).is_file())
-
-    def test_export_all_formats(self):
-        df = pd.DataFrame({"Nội dung": ["0912345678", "xin chào\x01"], "Tên người gửi": ["A", "B"]},
-                          index=pd.RangeIndex(1, 3, name="STT"))
-        audit = AuditLog()
-        svc = ExportService(audit)
-        for fmt in ("xlsx", "html", "csv"):
-            p = svc.export_messages(df, self.root / "exp", fmt, {"Công cụ": "test"})
-            self.assertTrue(p.exists() and p.stat().st_size > 0)
-        back = pd.read_excel(self.root / "exp" / "Zalo messages.xlsx", sheet_name="Messages", dtype=str)
-        self.assertEqual(back["Nội dung"][0], "0912345678")      # giữ số 0 đầu
-        self.assertEqual(back["Nội dung"][1], "xin chào")        # ký tự điều khiển bị loại
-        csv_text = (self.root / 'exp' / 'Zalo messages.csv').read_text('utf-8-sig')
-        self.assertIn('=""0912345678""', csv_text)
-        self.assertEqual(len([e for e in audit.entries if e["action"] == "export"]), 3)
-
-    def test_copy_attachments_and_hash(self):
-        src = self.root / "media"
-        (src / "sub").mkdir(parents=True)
-        (src / "sub" / "a.jpg").write_bytes(b"123")
-        svc = ExportService(AuditLog())
-        n = svc.copy_attachments([AttachmentSource("Pictures/Zalo", src)], self.root / "exp")
-        self.assertEqual(n, 1)
-        self.assertEqual(len(sha256_file(src / "sub" / "a.jpg")), 64)
 
 
 class XlsxExportTests(unittest.TestCase):

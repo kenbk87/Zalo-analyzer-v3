@@ -6,12 +6,24 @@ Khi cần icon phức tạp (logo Zalo), dùng QPixmap.load() từ file PNG.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPen, QPixmap
 
 from .tokens import COLOR, FONT_FAMILY, FONT_SIZE
+
+
+def app_icon() -> QIcon:
+    """Icon giám định số: khiên + vân tay + kính lúp, dùng cho mọi cửa sổ."""
+    icon = QIcon()
+    assets = Path(__file__).resolve().parent / "assets"
+    for name in ("app_icon.ico", "app_icon_256.png", "app_icon.png"):
+        path = assets / name
+        if path.is_file():
+            icon.addFile(str(path))
+    return icon
 
 
 def _glyph_pixmap(glyph: str, color: str, size: int = 18,

@@ -1,6 +1,6 @@
 """Đăng nhập Firebase (REST Identity Toolkit) và lưu phiên giữa các lần chạy.
 
-Chỉ dùng thư viện chuẩn (urllib) — giống bản Tkinter trước đây, nên không phát
+Chỉ dùng thư viện chuẩn (urllib) — không cần SDK Firebase, nên không phát
 sinh phụ thuộc mới. Tách làm hai phần:
 
 - FirebaseGateway: gọi thẳng API của Google, không biết gì về UI/ổ đĩa.

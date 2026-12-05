@@ -19,6 +19,7 @@ from .dialogs import LoginDialog, NewCaseDialog
 from .navigation import NAV_ITEMS, PAGE_META, page_meta
 from .pages import (AnalyzePage, CasesPage, DashboardPage, EvidencePage,
                     ExplorerPage, RecoveryPage, ReportsPage, SettingsPage)
+from .theme.icons import app_icon
 from .theme.qss import build_qss
 from .theme.tokens import Theme, set_theme
 
@@ -35,6 +36,7 @@ class MainWindow(QMainWindow):
         set_theme(ctx.theme)
 
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION} — {APP_AUTHOR}")
+        self.setWindowIcon(app_icon())
         self.resize(1440, 900)
         self.setMinimumSize(1080, 700)
 

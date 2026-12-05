@@ -227,7 +227,9 @@ class AnalyzePage(QWidget):
         dialog = PasswordDialog(
             str(source), str(kind),
             lambda pw: self._ctx.use_analyze.verify_password(source, kind, pw),
-            self)
+            self,
+            finder=lambda options, progress, stop, gpu: self._ctx.use_analyze.find_password(
+                source, kind, options, progress, stop, gpu))
         if dialog.exec() != QDialog.Accepted:
             self._busy = False
             self.btn_analyze.setEnabled(True)

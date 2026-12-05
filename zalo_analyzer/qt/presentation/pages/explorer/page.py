@@ -263,7 +263,14 @@ class ExplorerPage(QWidget):
             ("Người nhận", receiver), ("Hội thoại", conv),
             ("Đính kèm", attachment), ("Vị trí phục hồi", origin), ("Ghi chú", note),
         ]
-        RecordDetailDialog("Chi tiết tin nhắn", fields, content, self).exec()
+        on_open = None
+        if attachment and self._case is not None:
+            case_path = Path(self._case)
+            rid = int(_rid)
+            on_open = lambda: self._ctx.case_repo.extract_attachment(  # noqa: E731
+                case_path, rid, self._ctx.paths.cache_dir / "attachments" / case_path.stem)
+        RecordDetailDialog("Chi tiết tin nhắn", fields, content, self,
+                           on_open_attachment=on_open).exec()
 
     def _show_contact(self, row: int) -> None:
         rows = self.tab_contacts.rows

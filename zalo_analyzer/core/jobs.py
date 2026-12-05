@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import re
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -16,8 +15,6 @@ from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.reporter import Reporter
 from zalo_analyzer.core.services.analysis_service import AnalysisService
 from zalo_analyzer.core.services.export_service import ExportService
-from zalo_analyzer.core.services.report_service import ReportService
-from zalo_analyzer.core.thumbnails import make_thumbnail, source_identity, thumb_key, thumb_path
 from zalo_analyzer.core.store.case_store import (
     CaseStore, CaseWriter, Query, add_sample_images, attachments_from_meta,
     update_meta,
@@ -253,62 +250,3 @@ def extract_file_job(rp: Reporter, p: dict) -> dict:
     return {"file": str(p["dest"])}
 
 
-def thumbs_job(rp: Reporter, p: dict) -> dict:
-    """p: items [(id, chỉ_số_nguồn, đường_dẫn_tương_đối)], sources (meta['attachments']), cache_dir, size.
-
-    Tạo PNG thu nhỏ vào cache_dir/<khóa>.png. Ảnh nén: các tệp cần thiết được trích xuất trong MỘT lượt duyệt."""
-    import shutil
-    import tempfile
-    size, cache = int(p["size"]), Path(p["cache_dir"])
-    sources: list[dict] = p["sources"]
-    todo: dict[int, list[tuple[str, Path]]] = {}          # chỉ số nguồn -> [(đường dẫn tương đối, tệp thumb)]
-    for _id, idx, rel in p["items"]:
-        dest = thumb_path(cache, thumb_key(source_identity(sources[idx]), rel, size))
-        if not dest.is_file():
-            todo.setdefault(idx, []).append((rel, dest))
-    made = 0
-    for idx, entries in todo.items():
-        src = sources[idx]
-        if src.get("path"):
-            for rel, dest in entries:
-                f = Path(src["path"]) / rel
-                if f.is_file():
-                    make_thumbnail(f, dest, size)
-                    made += 1
-            continue
-        tmp = Path(tempfile.mkdtemp(prefix="zalo_thumbs_"))
-        try:
-            wanted = {f"{src['archive_prefix']}/{rel}": tmp / f"{n}{Path(rel).suffix}" for n, (rel, _d) in enumerate(entries)}
-            ArchiveReader(src["archive"]).extract_members(wanted)
-            for n, (rel, dest) in enumerate(entries):
-                f = tmp / f"{n}{Path(rel).suffix}"
-                if f.is_file():
-                    # giữ đúng đuôi tệp gốc để nhận diện loại; tên tạm không ảnh hưởng ảnh thu nhỏ
-                    make_thumbnail(f, dest, size)
-                    made += 1
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-    return {"made": made}
-
-
-def report_job(rp: Reporter, p: dict) -> dict:
-    """p: case_path, template, output, tz."""
-    store = CaseStore(p["case_path"])
-    try:
-        meta = store.meta()
-    finally:
-        store.close()
-    svc = ReportService(p["template"])
-    svc.create(svc.build_context_from_meta(meta, p["tz"]), p["output"])
-    return {"output": p["output"]}
-
-
-# ---- công việc tự kiểm tra (dùng trong test và để chẩn đoán) ----
-def selftest_job(rp: Reporter, p: dict) -> dict:
-    for i in range(int(p.get("steps", 5))):
-        time.sleep(float(p.get("delay", 0.05)))
-        rp.log(f"bước {i + 1}")
-        rp.progress((i + 1) / int(p.get("steps", 5)) * 100)
-    if p.get("fail"):
-        raise RuntimeError("lỗi giả lập")
-    return {"ok": True, "echo": p.get("echo")}

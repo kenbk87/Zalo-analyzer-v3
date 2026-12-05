@@ -4,6 +4,10 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
+
+from zalo_analyzer.config.constants import COLUMN_LABELS, TIME_FORMAT
+
 UTC = timezone.utc
 _TZ_RE = re.compile(r"^\s*UTC\s*(?:([+-])\s*(\d{1,2})(?::(\d{2}))?)?\s*$", re.I)
 
@@ -37,11 +41,31 @@ def to_tz(dt: datetime, hours: float) -> datetime:
 TZ_CHOICES = [format_tz(h) for h in (0, 1, 2, 3, 4, 5, 5.5, 6, 7, 8, 9, 10, 11, 12, -5, -6, -7, -8)]
 
 
-def format_ms(ts_ms: int | float | None, hours: float, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
+def format_ms(ts_ms: int | float | None, hours: float, fmt: str = TIME_FORMAT) -> str:
     """Mili-giây UTC -> chuỗi theo múi giờ (dùng cho lượng nhỏ giá trị; số lượng lớn dùng numpy)."""
     if ts_ms is None:
         return ""
     return datetime.fromtimestamp(ts_ms / 1000, tz=timezone(timedelta(hours=hours))).strftime(fmt)
+
+
+def time_label(tz_hours: float) -> str:
+    """Nhãn cột thời gian kèm múi giờ đang xem, ví dụ 'Thời gian (UTC+7)'."""
+    return f"{COLUMN_LABELS['time']} ({format_tz(tz_hours)})"
+
+
+def format_times(ts_ms, tz_hours: float):
+    """Mảng mili-giây UTC (NaN = không có) -> mảng chuỗi 'YYYY-MM-DD HH:MM:SS' theo múi giờ.
+
+    Vector hóa bằng numpy (nhanh hơn Series.dt.strftime khoảng 20 lần) để dùng được cho cả trang dữ liệu.
+    """
+    array = np.asarray(ts_ms, dtype="float64")
+    if len(array) == 0:
+        return np.array([], dtype=object)
+    valid = ~np.isnan(array)
+    shifted = np.where(valid, array + tz_hours * 3_600_000, 0).astype("int64")
+    text = np.datetime_as_string(shifted.astype("datetime64[ms]"), unit="s")
+    text = np.char.replace(text, "T", " ")
+    return np.where(valid, text, "").astype(object)
 
 
 def format_iso(value: object, hours: float,

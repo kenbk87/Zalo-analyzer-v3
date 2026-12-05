@@ -569,6 +569,18 @@ class CaseRepository:
         return _cached_first_preview(
             str(case.case_path), identity, int(max_width), int(max_height))
 
+    def extract_attachment(self, case: Path, row_id: int,
+                           dest_dir: Path) -> Path | None:
+        """Trích một tệp đính kèm ra thư mục tạm để mở bằng trình xem của hệ điều hành."""
+        try:
+            store = CaseStore(Path(case))
+            try:
+                return store.extract_attachment(int(row_id), Path(dest_dir))
+            finally:
+                store.close()
+        except (OSError, ValueError):
+            return None
+
     def delete_case(self, path: Path) -> dict:
         """Xóa hồ sơ cùng dữ liệu do công cụ tạo ra cho hồ sơ đó.
 

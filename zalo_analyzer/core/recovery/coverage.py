@@ -20,6 +20,8 @@ RECOVERY_CAPABILITIES = (
     "Đọc mọi khung WAL: khung đã commit, khung chưa commit và khung của thế hệ trước còn sót lại.",
     "Đọc file journal rollback: bản cũ của trang trước khi bị sửa hoặc xóa.",
     "Đối chiếu toàn bộ cột nên phát hiện cả thay đổi trạng thái gửi/xem/thu hồi/thuộc tính.",
+    "Phân biệt dòng bị sửa với trường hợp rowid được cấp lại cho dòng khác (tránh báo sai \"đã sửa\").",
+    "Phát hiện bảng đã bị DROP qua sqlite_master cũ trong WAL, journal, freelist và vùng trống.",
 )
 
 RECOVERY_LIMITATIONS = (
@@ -27,6 +29,7 @@ RECOVERY_LIMITATIONS = (
     "WAL/journal phải còn đi kèm đúng DB; thiếu tệp phụ thì chỉ còn dữ liệu trong trang DB.",
     "Bản ghi dò từ vùng trống có thể thiếu cột (None) do phần đầu trang đã bị ghi đè.",
     "DB có nhiều bản sao khác nội dung trong cùng thư mục có thể cho bản ghi trùng.",
+    "Bảng đã bị DROP chỉ phục hồi được khi còn định nghĩa cũ; trang đã bị tái sử dụng thì không còn dữ liệu.",
 )
 
 
@@ -55,6 +58,7 @@ class RecoveryCoverage:
     freelist_trunks: int = 0
     deleted: int = 0
     modified: int = 0
+    dropped_tables: int = 0
     skipped: int = 0
     notes: list[str] = field(default_factory=list)
     notes_dropped: int = 0
@@ -87,6 +91,7 @@ class RecoveryCoverage:
             self.freelist_trunks += stats.freelist_trunks
             self.deleted += stats.deleted
             self.modified += stats.modified
+            self.dropped_tables += stats.dropped_tables
             for note in stats.notes:
                 self._note(f"{source}: {note}" if source else note)
 
@@ -115,6 +120,7 @@ class RecoveryCoverage:
             "freelist_trunks": self.freelist_trunks,
             "deleted": self.deleted,
             "modified": self.modified,
+            "dropped_tables": self.dropped_tables,
             "recovered_total": self.recovered,
             "skipped": self.skipped,
             "notes": list(self.notes),
@@ -142,6 +148,7 @@ class RecoveryCoverage:
             freelist_trunks=_int(data.get("freelist_trunks")),
             deleted=_int(data.get("deleted")),
             modified=_int(data.get("modified")),
+            dropped_tables=_int(data.get("dropped_tables")),
             skipped=_int(data.get("skipped")),
             notes=notes,
             notes_dropped=_int(data.get("notes_dropped")),
@@ -158,6 +165,8 @@ class RecoveryCoverage:
                  f"{_fmt(self.journal_pages)} trang journal ({_fmt(self.journal_valid)} hợp lệ)",
                  f"{_fmt(self.freelist_trunks)} trang freelist",
                  f"{_fmt(self.deleted)} bản ghi đã xóa, {_fmt(self.modified)} bản ghi đã sửa"]
+        if self.dropped_tables:
+            parts.append(f"{_fmt(self.dropped_tables)} bảng đã bị xóa")
         return " · ".join(parts)
 
     def notes_line(self) -> str:
@@ -171,6 +180,8 @@ class RecoveryCoverage:
     def info_pairs(self) -> dict[str, str]:
         """Các dòng thêm vào sheet Thông tin của Excel và metadata báo cáo."""
         pairs = {"Bản kê phục hồi": self.summary_line()}
+        if self.dropped_tables:
+            pairs["Bảng đã bị xóa"] = _fmt(self.dropped_tables)
         if self.skipped:
             pairs["DB bỏ qua khi phục hồi"] = _fmt(self.skipped)
         if self.notes:

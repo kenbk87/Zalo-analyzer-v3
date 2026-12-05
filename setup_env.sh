@@ -6,5 +6,4 @@ python3 -m venv .venv
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 [ -f config/firebase_config.json ] || cp config/firebase_config.example.json config/firebase_config.json
-echo "Xong. Điền apiKey vào config/firebase_config.json rồi chạy ./run.sh"
-echo "Lưu ý Linux: cần gói hệ thống python3-tk (sudo apt install python3-tk)."
+echo "Xong. Điền apiKey vào config/firebase_config.json rồi chạy: .venv/bin/python main_qt.py"

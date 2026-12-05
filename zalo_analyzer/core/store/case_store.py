@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import mimetypes
+import shutil
 import sqlite3
 import threading
 import time
@@ -24,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION, BINNET_DETAIL_LABEL, COLUMN_LABELS, OPTIONAL_COLUMNS
+from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.manifest import CASE_SCHEMA_VERSION
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
@@ -33,8 +35,7 @@ from zalo_analyzer.core.services.calls import (
     call_type_label, format_duration, outcome_label, parse_call,
 )
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
-from zalo_analyzer.core.services.dataframe import format_times, time_label
-from zalo_analyzer.core.timeutil import format_ms
+from zalo_analyzer.core.timeutil import format_ms, format_times, time_label
 
 KEYS = list(COLUMN_LABELS)                       # thứ tự hiển thị
 TEXT_KEYS = [k for k in KEYS if k != "time"]
@@ -918,6 +919,45 @@ class CaseStore:
             return None
         idx, rel = r[0].split("\t", 1)
         return int(idx), rel
+
+    def extract_attachment(self, row_id: int, dest_dir: str | Path) -> Path | None:
+        """Trích đúng một tệp đính kèm ra `dest_dir` để xem bằng ứng dụng ngoài.
+
+        Tệp được đặt tên theo id bản ghi nên không dùng tên gốc làm đường dẫn, tránh ghi đè
+        hoặc thoát khỏi thư mục đích; trả None khi tin không có tệp hoặc tệp không có trong ảnh.
+        """
+        ref = self.attachment_ref(row_id)
+        if ref is None:
+            return None
+        idx, rel = ref
+        sources = attachments_from_meta(self.meta())
+        if not (0 <= idx < len(sources)):
+            return None
+        src = sources[idx]
+        suffix = Path(rel).suffix.lower()[:16]
+        dest = Path(dest_dir) / f"{int(row_id)}_{idx}{suffix}"
+        if dest.is_file() and dest.stat().st_size:
+            return dest
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if src.path is not None:
+                base = src.path.resolve()
+                candidate = (src.path / rel).resolve()
+                candidate.relative_to(base)          # chặn đường dẫn thoát khỏi thư mục nguồn
+                if not candidate.is_file():
+                    return None
+                shutil.copyfile(candidate, dest)
+            elif src.archive is not None:
+                member = rel
+                if src.archive_prefix:
+                    member = src.archive_prefix.rstrip("/") + "/" + rel
+                if not ArchiveReader(src.archive).extract_member(member, dest):
+                    return None
+            else:
+                return None
+        except (OSError, ValueError):
+            return None
+        return dest if dest.is_file() else None
 
     def attachment_refs(self, ids: list[int]) -> dict[int, tuple[int, str]]:
         """{id: (chỉ số nguồn, đường dẫn tương đối)} cho các tin có tệp đính kèm trong ảnh (dùng tạo ảnh thu nhỏ)."""

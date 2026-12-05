@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QWidget)
 
 from ..theme.tokens import COLOR, FONT_SIZE
+from .password_recovery import PasswordRecoveryDialog
 
 __all__ = ["PasswordDialog"]
 
@@ -29,9 +30,10 @@ class PasswordDialog(QDialog):
     """Nhập mật khẩu, kiểm tra ngay và chỉ đóng khi mật khẩu đúng."""
 
     def __init__(self, source: str, kind: str, checker: Callable[[str], bool],
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, finder: Callable | None = None) -> None:
         super().__init__(parent)
         self._checker = checker
+        self._finder = finder
         self._kind = kind or "sao lưu"
         self._thread: Thread | None = None
         self._pending = ""
@@ -75,6 +77,11 @@ class PasswordDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
+        self.btn_search = QPushButton("Dò mật khẩu…")
+        self.btn_search.setToolTip("Thử mật khẩu phổ biến, từ điển, PIN hoặc mẫu ứng viên")
+        self.btn_search.clicked.connect(self._open_search)
+        self.btn_search.setVisible(finder is not None)
+        buttons.addWidget(self.btn_search)
         self.btn_cancel = QPushButton("Hủy")
         self.btn_cancel.clicked.connect(self.reject)
         buttons.addWidget(self.btn_cancel)
@@ -94,6 +101,15 @@ class PasswordDialog(QDialog):
         return self._thread is not None
 
     # ---------------------------------------------------------- internals
+    def _open_search(self) -> None:
+        if self.busy or self._finder is None:
+            return
+        dialog = PasswordRecoveryDialog(self._finder, self)
+        if dialog.exec() == QDialog.Accepted and dialog.password:
+            self.edit.setText(dialog.password)
+            self.edit.setFocus()
+            self._note("Đã nạp mật khẩu tìm được. Bấm Kiểm tra và tiếp tục.")
+
     def _submit(self) -> None:
         if self.busy:
             return

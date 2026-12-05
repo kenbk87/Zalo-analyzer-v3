@@ -1,16 +1,16 @@
-"""JobRunner: chạy tác vụ nặng (analyze / export / report) trên QThread.
+"""JobRunner: chạy tác vụ nặng (analyze / export / extract) trên luồng công nhân.
 
-Tận dụng lại các hàm trong zalo_analyzer.core.jobs (analyze_job, export_job,
-report_job) — engine cũ đã được thiết kế độc lập với UI (nhận Reporter,
-trả về dict nhỏ) nên rất dễ đưa vào luồng Qt.
+Gọi thẳng các hàm của zalo_analyzer.core.jobs (analyze_job, export_job,
+extract_file_job). Chúng độc lập với giao diện (nhận Reporter, trả về dict nhỏ),
+nên không cần pickle kết quả lớn: dữ liệu đi qua case DB.
 
-Vì sao dùng QThread mà không dùng multiprocessing:
-- core/jobs.py chạy được cả trong thread lẫn process (đã được test với spawn);
-- QThread tích hợp Qt signal/slot sẵn, không phải marshal dict qua pickle;
-- phần "nặng" (đọc SQLite, parse BinNet) là I/O và Python có GIL; vẫn ổn.
+Vì sao dùng luồng (threading.Thread) mà không dùng multiprocessing:
+- không phải marshal dữ liệu qua pickle, không cần freeze_support khi đóng gói;
+- phần "nặng" là đọc SQLite và parse BinNet — SQLite nhả GIL nên luồng công
+  nhân vẫn chạy song song được với luồng giao diện.
 
-Hai luồng giao tiếp qua callback listener(event, payload). UI nhận sự kiện
-trên luồng chính thông qua Qt.QueuedConnection để an toàn.
+Hai luồng giao tiếp qua callback listener(event, payload). UI nhận sự kiện trên
+luồng chính qua Qt signal (QueuedConnection) để an toàn.
 """
 from __future__ import annotations
 
