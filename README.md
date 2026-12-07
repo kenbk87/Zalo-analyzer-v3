@@ -95,6 +95,7 @@ Phân tích là Python thuần (CPU-bound) nên không thể chạy trên luồn
   chọn một dòng rồi bấm **Phân tích bằng chứng…** để chuyển đúng nguồn đó sang tab Phân tích (không phải chọn lại đường dẫn).
   **Mở case DB…** chỉ dùng để mở lại hồ sơ đã phân tích trong tab Dữ liệu. Kết quả phân tích nằm ở **Hồ sơ vụ việc**, không tự trộn vào sổ vật chứng;
   cột **Bước tiếp theo** cho biết mỗi dòng đang ở đâu trong luồng *đăng ký → băm → phân tích → hồ sơ → dữ liệu/báo cáo*.
+* Menu **Zalo Desktop** (thanh bên, nhóm *Thu thập*) là luồng riêng cho Zalo PC: trỏ tới ảnh ổ cứng và ảnh RAM, dò khóa UIN từ ảnh rồi phân tích — xem mục [Zalo Desktop (PC)](#zalo-desktop-pc).
 * **Thanh hội thoại** bên trái tab Tin nhắn: bấm để lọc theo hội thoại, có ô tìm nhanh theo tên/ID, đồng bộ hai chiều với bộ lọc của bảng.
 * Tab **Tin nhắn**: cột *Nội dung* rộng và tự giãn theo cửa sổ; bảng chiếm trọn chiều cao tab (khung "Nội dung đầy đủ của dòng đang
   chọn" đã bỏ, toàn văn vẫn xem trong hộp thoại chi tiết);
@@ -132,6 +133,9 @@ Phân tích là Python thuần (CPU-bound) nên không thể chạy trên luồn
 * Bảng **tiến trình nền**: tiến trình con đang chạy, thời gian, **% CPU của cả máy** (cùng cách tính với Task Manager:
   1 lõi chạy hết mức trên máy 8 lõi ≈ 12 %, nên không bao giờ vượt 100 %), RAM và **số luồng** đang chạy của tiến trình đó.
 * Menu, phím tắt (Ctrl+O mở ảnh, Ctrl+E xuất, Ctrl+F tìm kiếm), theme sáng/tối, nhớ cài đặt tại `~/.zalo_analyzer/settings.json`.
+* **Cửa sổ nhỏ**: mỗi trang nằm trong một vùng cuộn và luôn được cấp ít nhất kích thước tối thiểu của nó, nên thu nhỏ
+  cửa sổ thì trang cuộn chứ các nút/ô nhập không còn chồng lên nhau; tiêu đề phụ trên header tự cắt bằng "…" (rê chuột
+  xem đầy đủ), còn hai tùy chọn của trang Phân tích xếp dọc để vừa cửa sổ rộng 1080 px.
 
 ## Cột "File đính kèm"
 
@@ -195,20 +199,39 @@ Kết quả gắn nhãn rõ ràng trong cột **Trạng thái** và giải thíc
 |---|---|---|
 | **Đã bị xóa** | rowid không còn trong CSDL hiện tại | "Tin nhắn này không còn trong cơ sở dữ liệu hiện tại (rowid N)." |
 | **Đã bị sửa/thu hồi** | rowid còn nhưng **nội dung khác**; dòng phục hồi là nội dung TRƯỚC khi đổi | "Đây là nội dung TRƯỚC khi bị sửa hoặc thu hồi. Hiện tại trong cơ sở dữ liệu, tin này là: «…»" |
-| **Đã xem** | bản cũ của tin; chỉ khác cột liên quan đến xem/đọc (tên cột như `IsRead`, `Seen...`) | "«IsRead»: 0 → 1 (trước → hiện tại)" |
-| **Đã gửi** | bản cũ của tin; chỉ khác cột liên quan đến trạng thái gửi (`Status`, `Sent`, `Delivery`...) | "«Status»: 1 → 2 (trước → hiện tại)" |
-| **Đổi thuộc tính** | bản cũ của tin; chỉ khác cột khác | nêu rõ cột nào khác và giá trị trước → hiện tại |
+| **Đổi thuộc tính** | rowid còn, nội dung y nguyên, chỉ cột khác nội dung thay đổi | "«IsRead»: 0 → 1 (trước → hiện tại)" - nêu đúng cột và giá trị |
 
-**So sánh trên TẤT CẢ các cột của bảng** (không chỉ vài cột hiển thị), nên phát hiện cả thay đổi chỉ ở cột trạng thái.
-Nhãn "Đã gửi"/"Đã xem" được suy ra từ **TÊN CỘT** vì không có tài liệu chính thức về schema Zalo; giá trị trước → sau luôn được ghi trong cột
-giải thích. Khi đã biết ý nghĩa của giá trị (vd. `Status`: 1=đã gửi, 2=đã nhận, 3=đã xem), khai báo trong `VALUE_LABELS`
-(`core/recovery/labels.py`); khi đó nhãn lấy đúng theo giá trị của bản ghi cũ và phần giải thích nêu giá trị hiện tại.
+Ba nhãn này là **từ vựng đóng**, khai báo tại một chỗ trong `core/recovery/labels.py` (`STATUSES`): bộ lọc, thẻ thống kê,
+màu bảng và các khoá `recovered_*` trong case DB đều sinh ra từ đó, nên thêm/bớt trạng thái không phải sửa giao diện.
 
-Cột **Nguồn phục hồi** cho biết vị trí tìm thấy (WAL khung #, trang DB...). Ô lọc theo trạng thái dùng đúng
-nhãn đang lưu trong CSDL (**Đã bị xóa**, **Đã bị sửa/thu hồi**, **Đã gửi**, **Đã xem**, **Đổi thuộc tính**,
-**Chỉ bản phục hồi**); "đã sửa" và "đã thu hồi" gộp chung vì dữ liệu chỉ phân biệt được nội dung đã đổi.
-Dòng "đã xóa/sửa" tô đỏ, dòng "đã gửi / đã xem / đổi thuộc tính" tô vàng nhạt; file Excel xuất ra cũng tô nền.
+**Chỉ kết luận từ sự kiện quan sát được.** "Đã bị xóa" chỉ dùng khi rowid vắng mặt trong bảng hiện hành; không suy đoán
+"đã gửi"/"đã xem"/"đã xóa" từ tên cột hoặc giá trị cột (`Status`, `IsRead`, `cmd`...). Khi chỉ cột khác nội dung thay đổi,
+nhãn là **Đổi thuộc tính**: phần giải thích nêu đúng cột và giá trị trước → hiện tại, kèm câu nhắc rằng ý nghĩa giá trị
+chưa được kiểm chứng. Bảng `VALUE_LABELS` (nếu khai báo) chỉ diễn giải giá trị trong phần ghi chú, **không đổi nhãn**,
+để bộ lọc và số liệu thống kê luôn khớp với nhãn hiển thị.
+
+Cột **Nguồn phục hồi** cho biết vị trí tìm thấy (WAL khung #, trang DB...). Ô lọc dùng đúng nhãn đang lưu
+trong CSDL (**Đã bị xóa**, **Đã bị sửa/thu hồi**, **Đổi thuộc tính**, **Chỉ bản phục hồi**); "đã sửa" và
+"đã thu hồi" gộp chung vì dữ liệu chỉ phân biệt được nội dung đã đổi. Hai mục **Đã gửi** và **Đã nhận**
+lọc theo chiều tin nhắn (cột Hướng: tin do chủ thiết bị gửi đi hay nhận về), không phải trạng thái phục hồi.
+Dòng "đã xóa/sửa" tô đỏ, dòng "đổi thuộc tính" tô vàng nhạt; file Excel xuất ra cũng tô nền.
+Hồ sơ do bản cũ tạo (schema ≤ 3) còn nhãn "Đã gửi"/"Đã xem" được quy về **Đổi thuộc tính** khi đọc và khi mở để ghi;
+bộ lọc "Đổi thuộc tính" vẫn tìm được các dòng mang nhãn cũ đó.
 Checksum WAL được kiểm tra đúng thuật toán của SQLite.
+
+### Riêng Zalo Desktop / Zalo PC
+
+Zalo PC xóa nội dung rất kỹ: đo trên DB thật cho thấy vùng trang đã giải phóng (freeblock), vùng trống trong trang,
+freelist và khung WAL cũ đều đã bị ghi đè bằng 0 (`secure_delete` của SQLCipher), nên quét các nguồn đó **không tìm
+thêm được bản ghi nào** — đây là lý do bản kê ghi 0 bản ghi đã xóa dù đã quét hàng nghìn DB.
+
+Khi có người thu hồi tin, Zalo PC xóa hẳn dòng tin gốc và chỉ để lại một dòng thông báo riêng
+`[Tin nhắn đã được thu hồi]` (cùng thời điểm, cùng người gửi) — thông báo này được đọc như tin nhắn bình thường
+để đối chiếu, còn nội dung tin gốc không còn trong CSDL.
+
+Lưu ý khi kết luận: cột `status` (1/2/3/4), `src` (7/10/13) và `cmd` (511/521/12500…) **không** dùng để nhận biết
+tin đã xóa — tin có `status = 3, src = 13, cmd = 12500` vẫn hiển thị bình thường trong ứng dụng. Không gắn nhãn
+"Đã bị xóa" dựa trên các cột này.
 
 Giới hạn cần nêu trong báo cáo giám định:
 * Nếu `secure_delete` bật (thường gặp), nội dung dòng xóa bị ghi đè bằng 0 nên chỉ còn phục hồi được từ các *phiên bản trang cũ*
@@ -223,6 +246,11 @@ Giới hạn cần nêu trong báo cáo giám định:
   tái sử dụng hoàn toàn thì không còn dữ liệu để phục hồi.
 * Kết quả là *ứng viên phục hồi*; cần đối chiếu độc lập trước khi dùng làm chứng cứ.
 
+Cách thu giữ đúng (chụp RAM, `pagefile.sys`, `hiberfil.sys`, thứ tự thao tác khi Zalo đang mở) và đánh giá khả năng
+lấy được khóa UIN trong từng tình huống: [`docs/quy-trinh-thu-giay-zalo-pc.md`](docs/quy-trinh-thu-giay-zalo-pc.md).
+
+Kho LevelDB của Zalo trên điện thoại (Lưu trữ web của WebView và KV riêng của ứng dụng: trạng thái đã xem, hàng đợi
+gửi lại, token, bản ghi đã bị xoá) cùng giới hạn của nó: [`docs/leveldb-zalo-di-dong.md`](docs/leveldb-zalo-di-dong.md).
 ## Cột BinNet
 
 Mỗi trường được phân loại (văn bản / số nguyên / nhị phân) và tách thành ba lớp để cột chính **chỉ có dữ liệu chính**:
@@ -262,6 +290,11 @@ Cùng một pipeline đó nhận thêm hai loại sao lưu thường gặp khi t
  `Files`, ghép `fileID = SHA-1(domain-relativePath)` với tệp vật lý, dựng lại `private/var/mobile/Library/FrontBoard/`
  và hộp cát Zalo (`Documents/chat_dbs`, `chat.sqlite`, `chatgroup.sqlite`, `profile.sqlite`...) rồi chạy parser iOS.
  Nhờ vậy tin nhắn, danh bạ, cuộc gọi và cả dữ liệu trong WAL/journal vẫn được phục hồi như ảnh Full File System.
+
+**Ảnh điện thoại rất lớn (hàng chục GB):** bước trích xuất dò luôn `Manifest.db` ngay trong lượt quét nên
+không phải liệt kê toàn bộ ảnh trước; băm SHA-256 chạy sau khi trích xuất (song song với bước sắp xếp) và báo
+tiến độ từng 5 %, nhờ vậy ảnh 73,5 GB vẫn hiện tiến độ ngay thay vì đứng ở 0 % trong im lặng. Chi tiết và
+số đo: [`docs/anh-dien-thoai-lon.md`](docs/anh-dien-thoai-lon.md).
 
 Ảnh Android Backup AES-256 và sao lưu iTunes **có mật khẩu** được phát hiện trước khi phân tích. Giao diện sẽ hỏi
 mật khẩu đã đặt khi tạo bản sao lưu, giải mã trong bộ nhớ rồi tiếp tục pipeline bình thường. Hộp thoại kiểm tra
@@ -311,6 +344,108 @@ trước khi hiển thị.
   DB hội thoại không cho tin nhắn nào để tránh nhân đôi) và cùng với `-wal`/`-shm` đi kèm. iOS: `Documents/chat_dbs/<uid>/`
   và `chat.sqlite` / `chatgroup.sqlite` với cùng nguyên tắc dự phòng.
 
+## Zalo Desktop (PC)
+
+Menu **Zalo Desktop** bám đúng luồng giám định: thu giữ ổ cứng (hoặc cả máy) đã cài Zalo Desktop, tạo **ảnh ổ cứng**
+và **ảnh RAM**, rồi đưa cả hai vào công cụ. Người dùng chỉ trỏ tới ảnh — công cụ tự dò, không bắt chọn từng tệp.
+
+1. **Ảnh ổ cứng** — nhận một trong bốn dạng:
+   * **ảnh NTFS thô** (`.dd`, `.img`, `.raw`, `.001`…): đọc trực tiếp boot sector và bảng MFT để dựng cây thư mục,
+     giải runlist kể cả tệp bị phân mảnh — không cần gắn ổ, không cần quyền quản trị và **không ghi gì vào ảnh**;
+     bản ghi đã xóa không còn cờ in-use nên bị bỏ qua;
+   * **ảnh E01/Ex01 (EWF)**: đọc trực tiếp phân đoạn EWF (kể cả ảnh chia nhỏ `.E01`, `.E02`… `.E99`, `.EAA`, `.EAB`…
+     và EWF nén) — mỗi khối được giải nén tại chỗ rồi đọc ngẫu nhiên như ảnh thô, không cần `ewfexport` sang raw và
+     không ghi vào ảnh; bảng chunk kiểu EnCase/FTK (mục cuối là vị trí *đầu* chunk cuối) và tên tệp dài (không dùng
+     tên 8.3 như `_PRODU~1`) đều được xử lý nên ảnh FTK hơn 200 phân đoạn vẫn dựng đủ cây thư mục;
+   * **thư mục đã trích xuất** (ví dụ `%APPDATA%\ZaloData` đã chép ra cho sạch hash);
+   * **ảnh nén ZIP/TAR** chứa thư mục trên (giải nén tạm rồi xóa).
+   Công cụ tự tìm `Database/_production/<UID>/Core/Message/*.db` và báo ngay số tài khoản, số DB hội thoại.
+   Hộp thoại **Chọn ảnh…** để sẵn nhóm lọc gồm ảnh EnCase `.E01/.Ex01/.L01`, ảnh thô `.dd/.img/.raw` và ảnh nén,
+   nên chọn thẳng được ảnh E01 (chọn phân đoạn đầu `.E01` — công cụ tự ghép `.E02`, `.E03`… kế bên).
+   Ảnh càng lớn mở càng lâu (ảnh ~464 GB cần khoảng 20–30 giây để đọc hết bảng MFT); phần còn thiếu phân đoạn,
+   nếu có, được báo ngay trên dòng trạng thái thay vì im lặng đọc sai dữ liệu.
+   Việc mở ảnh có thanh tiến độ riêng ngay dưới dòng trạng thái của mục này; thanh của mục **Phân tích** chỉ chạy
+   khi bấm **Bắt đầu phân tích**, nên mỗi lúc chỉ một thanh chuyển động và không lẫn giữa dò ảnh với phân tích.
+2. **Khóa UIN** — hai nút dò tự động, cộng ô nhập tay:
+   * **Dò khóa từ ảnh ổ cứng**: quét nhật ký `ZaloData/logs`, LevelDB (Local Storage, Session Storage, IndexedDB),
+     tệp cấu hình và `pagefile.sys`/`hiberfil.sys`/`swapfile.sys` có trong ảnh; gom mọi chuỗi 32 hex ở cả dạng
+     ASCII và UTF-16LE rồi thử lần lượt trên trang đầu DB thật trong ảnh;
+   * **Dò khóa từ ảnh RAM**: quét toàn bộ ảnh RAM (ASCII + UTF-16LE — dạng chuỗi trong bộ nhớ Windows) và xác minh
+     bằng DB lấy từ ảnh ổ cứng đang chọn.
+   Chuỗi nằm cạnh `uin`/`dkey`/`cipher` được thử trước; mỗi ứng viên chỉ được coi là đúng khi giải mã được trang đầu
+   DB (HMAC + header `SQLite format 3`) — không đoán và không suy ra từ UID. Đã có UIN thì chỉ cần dán vào ô khóa:
+   đúng 32 ký tự hex là nút **Bắt đầu phân tích** bật ngay, không phải bấm **Kiểm tra khóa** trước (nút đó chỉ để
+   chắc chắn trước khi chạy, hoặc khi khóa do người khác cung cấp); khóa sai sẽ được báo ngay ở dòng trạng thái và
+   trong nhật ký. **Dừng dò** ngắt giữa chừng. Không có DB mẫu (chỉ có ảnh RAM) thì công cụ báo số ứng viên và
+   **không** tự điền khóa chưa xác minh.
+   Thanh tiến độ ngay dưới hai nút chạy suốt hai bước và luôn có chữ đi kèm: lúc **quét** hiện số GB đã đọc, số ứng
+   viên đã gom và tên tệp đang đọc; lúc **thử khóa** hiện `đã thử/tổng` kèm ước lượng thời gian còn lại. Việc thử
+   diễn ra ngay trong lúc quét (từng lô 32 ứng viên, song song trên số nhân CPU), không có trần 2.000 như trước:
+   khóa đúng thường hiện ra sau vài giây và **tìm thấy là dừng quét ngay**, không đọc tiếp phần dữ liệu còn lại;
+   không tìm thấy thì quét hết ảnh rồi thử nốt phần còn lại. Quét dùng `bytes.translate` + `find` thay cho ba lượt
+   regex nên nhanh hơn khoảng 10–20 lần (ảnh thật ~135 MB/giây, 6,3 GB `hiberfil.sys` hết ~47 giây). Tệp
+   `hiberfil.sys`/`pagefile.sys` trong ảnh vẫn có thể chiếm vài
+   phút đầu — đó là lúc đọc dữ liệu thật, không phải treo: vẫn dừng được bằng nút **Dừng dò**.
+3. **Phân tích** — chép các DB hội thoại từ ảnh ra thư mục làm việc **kèm `-wal`/`-shm`/`-journal`** và cả
+   `Core/Index.db` (danh bạ, nhóm), giải mã
+   cả DB lẫn WAL và journal bằng chính UIN, phát lại WAL theo đúng thứ tự commit như SQLite rồi giải nội dung tin
+   nhắn: bỏ lớp escape JSON của cột `message` (`"\u0018A]Q…"`) rồi XOR bằng UIN, sau đó bóc lớp JSON của kết quả.
+   Phần XOR làm theo từng **đơn vị mã UTF-16** đúng như Zalo (JavaScript) ghi, nên emoji (cặp surrogate)
+   được trả lại nguyên vẹn thay vì thành ký tự lạ trong vùng private use. Tin rất ngắn (vài chữ, toàn emoji)
+   có bản mã cũng toàn ký tự in được nên được nhận diện bằng việc bản giải là JSON hợp lệ (chuỗi/đối tượng).
+   Từ `Index.db` lấy **tên liên hệ, số điện thoại** (bảng `friend`/`friends_info`, số dạng `84…` đổi thành `+84…`)
+   và **tên nhóm** (`userId` bỏ tiền tố `g`, kèm tên thành viên nếu `memberIds` có `dName`), nhờ vậy cột
+   Người gửi/Người nhận và tab Liên hệ có tên thật kèm số điện thoại; ai chưa có trong danh bạ thì lấy tên Zalo
+   lưu ngay trên tin (`dName`) và chỉ khi vẫn không có mới hiện UIN. Trong nhóm, cột Người nhận là chính nhóm.
+   Tin không phải văn bản được đọc thành câu chữ thay vì để JSON: **cuộc gọi** (`recommened.calltime`/
+   `misscall`/`groupcall` → "Cuộc gọi thoại · 0:48", đồng thời đổ vào bảng Cuộc gọi với hướng, loại, thời lượng,
+   kết quả), **nhãn dán**, **hình ảnh**, **tệp đính kèm** (tên tệp, loại, dung lượng), **liên kết**, **danh thiếp**
+   (kèm số điện thoại) và **vị trí**; JSON gốc vẫn giữ nguyên ở cột `metadata` để đối chiếu. Giờ gửi lấy từ
+   `sendDttm`/`localDttm`, người gửi/người
+   nhận từ `fromUid`/`toUid` (`fromUid = 0` là tin của chính chủ máy), chuẩn hóa về mô hình tin nhắn chung và chạy
+   nguyên quy trình tạo hồ sơ, tra cứu và xuất báo cáo. Tin
+   nhắn chỉ còn trong WAL/journal (chưa kịp checkpoint) hoặc bản ghi đã xóa/đã sửa được phục hồi và gắn nhãn trong
+   cột **Trạng thái** (audit ghi thêm mục `desktop_image` với số DB, tài khoản và thư mục đích).
+4. **Tái dựng tiến trình từ ảnh RAM** — nút **Tái dựng tiến trình…** dò pool tag `Proc` trong ảnh RAM rồi tự học vị
+   trí các trường `_EPROCESS` (`ImageFileName`, `UniqueProcessId`, `InheritedFromUniqueProcessId`, `CreateTime`)
+   từ chính dữ liệu — không hard-code một bản Windows nào. Chuỗi `Proc` nằm trong mã/dữ liệu (không phải pool
+   header) bị loại theo căn địa chỉ 4 byte và phiếu bầu trên mẫu trải đều toàn ảnh, nên ảnh có hàng nghìn chuỗi
+   trùng vẫn học đúng bố cục. Bảng kết quả có PID, PID cha, tên tiến trình, giờ khởi tạo
+   (theo múi giờ trong Cài đặt), địa chỉ đối tượng trong ảnh và nút **Sao chép bảng** để đưa vào biên bản. Thanh
+   tiến độ hiển thị số GB đã quét trong lúc dò; nút **Xem bảng tiến trình…** mở lại bảng kết quả gần nhất (kể cả
+   sau khi đã đóng cửa sổ), đổi ảnh RAM thì kết quả cũ được xoá để tránh nhầm nguồn.
+   Bảng tiến trình không chỉ là danh sách tiến trình: nó trả lời câu hỏi **ảnh RAM giúp gì cho việc trích xuất và
+   phục hồi dữ liệu Zalo trên ổ cứng**. Khung **Liên hệ dữ liệu Zalo trên ổ cứng** ở đầu bảng đối chiếu hai nguồn —
+   tiến trình Zalo còn sống trong RAM (Zalo.exe, ZaloHelper.exe… kèm PID cha và giờ khởi tạo phiên), số tài khoản Zalo
+   (UID) dò thấy trên ổ cứng và UIN đã xác thực — rồi nêu kết luận: RAM xác nhận Zalo đang chạy lúc chụp nên khóa UIN
+   dò được trong RAM chính là khóa mở DB đã trích xuất từ ổ cứng; ngược lại nếu RAM không còn tiến trình Zalo thì khóa
+   phải tìm từ nguồn khác. Cột **Liên hệ Zalo** đánh dấu từng dòng (Zalo — tiến trình chính/phụ), ô **Chỉ hiện N tiến
+   trình Zalo** lọc bảng còn đúng phần liên quan, và nút **Dò khóa UIN từ ảnh RAM** chạy ngay lần dò dùng chính DB trên
+   ổ cứng để xác minh khóa rồi đóng bảng.
+
+Chi tiết kỹ thuật: DB hội thoại dùng SQLCipher 4 mặc định (trang 4096 byte, PBKDF2-HMAC-SHA512 256.000 vòng,
+vùng dự trữ 80 byte cho IV + HMAC); khóa chính là PBKDF2(UIN, salt), khóa HMAC là PBKDF2(khóa chính, salt XOR 0x3A).
+UID chỉ là ID hiển thị, **không thể suy ra UIN** — UIN 128 bit ngẫu nhiên do máy chủ cấp. Nếu có máy đang đăng nhập,
+chạy Zalo với `--remote-debugging-port=9229`, mở `chrome://inspect` và đọc `UIN` trong `stateNode`/`memoizedProps.user`;
+nếu không, dùng **Dò khóa từ ảnh ổ cứng** / **Dò khóa từ ảnh RAM** trên chính hai ảnh bằng chứng.
+
+* **Bảo mật**: UIN mở được toàn bộ tài khoản. Công cụ chỉ giữ khóa trong bộ nhớ của trang, không ghi vào log,
+  audit hay case DB (bài test `tests/test_desktop_key.py` và `tests/test_qt_desktop_page.py` kiểm tra điều này).
+  Hãy coi UIN là vật chứng: ghi biên bản khi nhập, không chụp màn hình ô khóa (ô này ẩn ký tự, có nút **Hiện**).
+* **Giới hạn**: phục hồi tin nhắn đã xóa phụ thuộc phần dữ liệu còn lại trong WAL/journal và vùng giải phóng của
+  trang DB — vùng nào đã bị ghi đè thì không cứu được (bảng phục hồi có cột Nguồn để biết bản ghi đến từ đâu);
+  bảng tiến trình RAM chỉ thấy những `_EPROCESS` còn dấu vết trong pool (kể cả đối tượng đã giải phóng hoặc PID đã
+  được cấp lại, khi đó công cụ giữ bản ghi đầy đủ nhất và báo số bản trùng đã bỏ), ảnh RAM đã bị nén hoặc không phải
+  Windows thì không dựng lại được. Bộ dò nhận cả header pool x64 (tag `Proc` cách `_EPROCESS` 12 byte) lẫn biến thể 8/4
+  byte và chọn bố cục khớp dữ liệu nhất; nếu trường `ImageFileName` đã bị ghi đè, bảng vẫn liệt kê PID, PID cha, thời
+  điểm (cột tên để trống) kèm ghi chú thay vì bỏ toàn bộ kết quả. Khi ảnh RAM không còn tiến trình Zalo nào, phần
+  liên hệ dữ liệu Zalo nói rõ khóa UIN của tài khoản trên ổ cứng nên tìm từ pagefile.sys/hiberfil.sys hoặc ảnh RAM
+  chụp lúc Zalo đang chạy, thay vì kỳ vọng vào danh sách tiến trình. Tên cột theo từng phiên bản Zalo nên parser chọn cột
+  theo quy tắc mờ (cột chứa `message/msg/content`, `ts/time`, `fromUid/toUid`, `direction`); schema lạ thì báo rõ
+  thay vì bịa dữ liệu.
+* Hội thoại nhóm lấy ID từ tên DB (`g<ID>.db`); tin có cột chiều (`direction`/`isSent`) được gán người gửi/nhận
+  theo chiều, các bản khác dùng cặp `fromUid`/`toUid`.
+
 ## Cấu trúc
 
 Một giao diện PySide6 duy nhất trên lớp lõi dùng chung:
@@ -321,9 +456,12 @@ zalo_analyzer/
 ├─ core/                        lõi nghiệp vụ, không import Qt
 │   ├─ db/sqlite_reader.py      đọc SQLite trên bản sao, truy vấn tham số hóa
 │   ├─ evidence/                archive, selection, fs_index, extractor, integrity,
-│   │                           Android Backup / iTunes Backup, password/gpu search
+│   │                           Android Backup / iTunes Backup, password/gpu search,
+│   │                           sqlcipher, desktop_key, ntfs (ảnh NTFS thô), disk_source
+│   │                           (nguồn bằng chứng Zalo Desktop: ảnh ổ cứng/thư mục/ảnh nén)
 │   ├─ parsers/                 binnet (TLV), bplist
-│   ├─ platforms/               base, common, android, ios, detector
+│   ├─ platforms/               base, values, tables, contacts, common (đọc song song),
+│   │                           android, ios, desktop, detector
 │   ├─ recovery/                DB/WAL/journal, schema, coverage, labels
 │   ├─ services/                analysis, dataframe, export, report
 │   ├─ store/case_store.py      case DB (SQLite) và truy vấn từng trang
@@ -332,7 +470,8 @@ zalo_analyzer/
 │   ├─ domain/                  entity + protocol, không phụ thuộc Qt
 │   ├─ application/             use case: analyze, export, report, dashboard...
 │   ├─ infrastructure/          adapter: repository, auth, settings, report, job runner
-│   ├─ presentation/            main window, pages, dialogs, components, theme
+│   ├─ presentation/            main window, pages (kể cả pages/desktop.py), dialogs,
+│   │                           components, theme
 │   ├─ bootstrap/app.py         tạo QApplication, icon, logging, theme
 │   └─ context.py               composition root, đường dẫn dữ liệu
 └─ config/constants.py          hằng số, đường dẫn, nhãn cột
@@ -351,6 +490,14 @@ presentation -> application -> domain
 infrastructure triển khai các protocol của domain
 core/ không import Qt
 ```
+
+Chia module trong `core/platforms/`: `values.py` (đổi kiểu giá trị thô), `tables.py` (đọc bảng tin nhắn,
+dựng `Message`, nối phần phục hồi), `contacts.py` (dò và phục hồi danh bạ), `common.py` (đọc song song nhiều
+DB hội thoại). Parser nền tảng chỉ khai báo tên cột và gọi các hàm này, không tự dựng `Message`.
+
+Trạng thái phục hồi (`Đã bị xóa`, `Đã bị sửa/thu hồi`, `Đổi thuộc tính`) khai báo duy nhất ở
+`core/recovery/labels.py`; bộ lọc, thẻ thống kê, màu bảng và khoá meta `recovered_*` đều sinh từ `STATUSES`,
+nên thêm trạng thái mới không phải sửa giao diện và không lệch số liệu.
 
 Thêm use case: khai báo protocol ở `qt/domain`, cài đặt ở `qt/application`, thêm adapter
 ở `qt/infrastructure` và nối trong `qt/context.py`. Trang giao diện chỉ gọi use case,
@@ -454,9 +601,3 @@ hàm đó và một test trong `tests/test_case_schema.py`.
 | `Scan_DB_Files.py` | `core/evidence/fs_index.py` |
 | `BinNet_Analysis.py`, `Read_bin_file.py`, `bytedata.txt` | `core/parsers/binnet.py` (+ test trên chính mẫu của `bytedata.txt`) |
 | `BPlist.py`, `Path_Zalo_iOS.py` | `core/parsers/bplist.py`, `core/platforms/ios.py` |
-| `Extract_Zalo_iOS.py`, `Get_Data_iOS.py` | `core/platforms/ios.py` |
-| `Extract_From_ZaloDB.py` | `core/platforms/common.py` (dùng chung Android/iOS) |
-| `requirements.txt` | sửa: bỏ `zipfile`, bổ sung thư viện còn thiếu |
-
-Bản Tkinter trước đây (`main.py`, `zalo_analyzer/app/`, `themes/`, `run.bat`, `run.sh`, các test `test_ui_pure`/`test_theme`/`test_rounded`/
-`test_procmon`/`test_query_worker`) đã được bỏ; chức năng tương ứng nằm trong `zalo_analyzer/qt/`.

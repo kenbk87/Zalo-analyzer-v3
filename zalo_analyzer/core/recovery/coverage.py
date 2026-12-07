@@ -95,6 +95,10 @@ class RecoveryCoverage:
             for note in stats.notes:
                 self._note(f"{source}: {note}" if source else note)
 
+    def note(self, text: str) -> None:
+        """Thêm ghi chú hiển thị trong bản kê phục hồi (vd. đặc điểm xóa dữ liệu của nền tảng)."""
+        self._note(text)
+
     def _note(self, text: str) -> None:
         if not text or text in self.notes:
             return

@@ -8,15 +8,14 @@ from collections import Counter
 from pathlib import Path
 
 from zalo_analyzer.core.db.sqlite_reader import SQLiteSource
-from zalo_analyzer.core.platforms.common import recover_contacts
+from zalo_analyzer.core.platforms.contacts import recover_contacts
 from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
 from zalo_analyzer.core.recovery.journal import MAGIC, page_checksum
 from zalo_analyzer.core.recovery.labels import (
+    LABELS,
     STATUS_ATTR,
     STATUS_DELETED,
     STATUS_EDITED,
-    STATUS_SEEN,
-    STATUS_SENT,
     VALUE_LABELS,
     column_kind,
     describe,
@@ -199,6 +198,29 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn("Journal", rows[0].origin)
         self.assertEqual((stats.journal_pages, stats.journal_valid), (1, 1))
 
+    def test_unfinished_journal_header_is_still_read(self):
+        # Giao dịch bị ngắt giữa chừng: SQLite chưa kịp ghi magic + nRec vào header, các bản ghi vẫn còn.
+        db = self.root / "warm.db"
+        make_db(db, 30, long_text=False).close()
+        c = sqlite3.connect(db)
+        c.execute("PRAGMA journal_mode=DELETE")
+        c.execute("PRAGMA secure_delete=OFF")
+        c.execute("BEGIN")
+        c.execute("DELETE FROM ChatContent WHERE rowid=10")
+        journal = Path(str(db) + "-journal")
+        kept = self.root / "kept.journal"
+        shutil.copyfile(journal, kept)
+        self.assertEqual(kept.read_bytes()[:8], bytes(8))      # header chưa hoàn tất
+        c.commit()
+        c.close()
+        shutil.copyfile(kept, journal)
+
+        _live, rows, stats = run(db)
+        self.assertEqual([num(r) for r in rows], [10])
+        self.assertIn("Journal", rows[0].origin)
+        self.assertEqual((stats.journal_pages, stats.journal_valid), (1, 1))
+        self.assertTrue(any("chưa hoàn tất" in note for note in stats.notes))
+
     def test_freelist_trunk_pages_are_carved(self):
         path = self.root / "freelist.db"
         c = sqlite3.connect(path)
@@ -352,7 +374,8 @@ class RecoveryClassificationTests(unittest.TestCase):
 
 
 class DeliveryStateTests(unittest.TestCase):
-    """Bảng có cột trạng thái gửi/xem: thay đổi CHỈ ở các cột đó phải được phát hiện và gắn nhãn đúng."""
+    """Bảng có cột trạng thái gửi/xem: chỉ cột đó đổi thì vẫn phát hiện, nhưng KHÔNG được kết luận
+    tin "đã gửi"/"đã xem" chỉ vì tên cột (tên cột chỉ là gợi ý, phải nêu rõ trong ghi chú)."""
 
     DDL = ("CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB,"
            " Status INTEGER, IsRead INTEGER)")
@@ -394,28 +417,34 @@ class DeliveryStateTests(unittest.TestCase):
                            ("already", "other")):
             self.assertEqual(column_kind(name), kind, name)
 
-    def test_seen_sent_and_other_attribute_changes(self):
+    def test_status_columns_stay_neutral(self):
         with tempfile.TemporaryDirectory() as d:
             got = self._recover(self._make(Path(d)))
+        # Cả ba đều là "bản ghi cũ": nội dung y nguyên, chỉ cột khác nội dung đổi.
         self.assertEqual({k: v[1][0] for k, v in got.items()},
-                         {10: STATUS_SEEN, 20: STATUS_SENT, 30: STATUS_ATTR})
+                         {10: STATUS_ATTR, 20: STATUS_ATTR, 30: STATUS_ATTR})
         note10 = got[10][1][1]
         self.assertIn("«IsRead»: 0 → 1", note10)                      # nêu rõ cột và giá trị trước → hiện tại
         self.assertIn("rowid 10", note10)
+        self.assertIn("chưa được kiểm chứng", note10)                  # không khẳng định tin đã được xem
         self.assertIn("«Status»: 1 → 2", got[20][1][1])
+        self.assertIn("chưa được kiểm chứng", got[20][1][1])
         self.assertEqual(got[10][0].changed, ("IsRead",))
+        # Không nhãn nào nằm ngoài từ vựng chung (bộ lọc/thẻ thống kê dựa vào đúng từ vựng này).
+        self.assertTrue({v[1][0] for v in got.values()} <= set(LABELS))
 
-    def test_value_labels_give_exact_wording(self):
+    def test_value_labels_only_explain_note(self):
         with tempfile.TemporaryDirectory() as d:
             db = self._make(Path(d))
-            VALUE_LABELS["status"] = {1: "Đã gửi", 2: "Đã nhận", 3: "Đã xem"}
+            VALUE_LABELS["status"] = {1: "đã gửi", 2: "đã nhận", 3: "đã xem"}
             try:
                 got = self._recover(db)
             finally:
                 VALUE_LABELS.clear()
         status, note = got[20][1]
-        self.assertEqual(status, "Đã gửi")                            # giá trị CŨ của bản ghi (Status = 1)
-        self.assertIn("hiện tại là «Đã nhận»", note)
+        # Nhãn vẫn nằm trong từ vựng chung; bảng giá trị chỉ diễn giải trong ghi chú.
+        self.assertEqual(status, STATUS_ATTR)
+        self.assertIn("«Status»: 1 = đã gửi → 2 = đã nhận", note)
 
     def test_unchanged_rows_are_not_reported(self):
         with tempfile.TemporaryDirectory() as d:

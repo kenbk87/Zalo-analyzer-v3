@@ -41,30 +41,68 @@ def rows_in_pages(store: CaseStore, tz: float, size: int = 5000):
         offset += len(page)
 
 
+def _join_hash(hasher: threading.Thread, box: dict, reporter: Reporter) -> None:
+    """Chờ luồng băm xong; trong lúc chờ, đẩy phần trăm băm sang thanh tiến độ của luồng chính.
+
+    Thanh tiến độ chỉ được cập nhật từ luồng chính (Reporter không có khóa), nên luồng băm ghi phần trăm
+    vào `box` và nơi đây đọc lại — nhờ vậy thanh không nhảy lên 100 % khi ảnh vẫn đang được băm.
+    """
+    with reporter.stage("Tính SHA-256 ảnh gốc", 88, 100):
+        while hasher.is_alive():
+            reporter.emit(float(box.get("pct", 0.0)))
+            hasher.join(0.5)
+    reporter.emit(100.0)
+
+
 def _case_path(source: Path, case_dir: Path, case_name: str = "") -> Path:
     label = (case_name or "").strip() or source.stem or source.name or "case"
     stem = re.sub(r"[^\w.-]+", "_", label).strip("._") or "case"
     return case_dir / f"{stem}_{datetime.now():%Y%m%d_%H%M%S}.zalocase.sqlite"
 
 
-def _hash_async(path: Path):
+def _hash_async(path: Path, reporter: Reporter | None = None):
+    """Băm SHA-256 trên luồng phụ, báo tiến độ để ảnh hàng chục GB không bị "đứng" ở 0 %.
+
+    hashlib nhả GIL nên việc băm chạy song song được với bước sắp xếp. Chỉ gọi reporter.status/log
+    (hai hàm này đẩy sự kiện sang luồng giao diện), không dùng reporter.emit của luồng chính.
+    """
     box: dict = {}
+    last = [-1]
+    milestone = [0]
 
     def run() -> None:
         try:
-            box["sha"] = sha256_file(path)
+            def progress(pct: float) -> None:
+                box["pct"] = float(pct)      # luồng chính đọc để đẩy thanh tiến độ
+                step = int(pct // 5) * 5
+                if step == last[0] or reporter is None:
+                    return
+                last[0] = step
+                reporter.status(f"Đang tính SHA-256 ảnh: {step} % (song song với bước sắp xếp và tạo chỉ mục)")
+                while milestone[0] + 25 <= step:   # mốc lớn: ghi cả vào nhật ký để còn dấu vết
+                    milestone[0] += 25
+                    reporter.log(f"Đã băm {milestone[0]} % ảnh gốc")
+
+            box["sha"] = sha256_file(path, progress)
+            box["pct"] = 100.0
+            if reporter is not None:
+                reporter.status("Đã tính xong SHA-256 ảnh, chờ kết quả phân tích")
         except Exception as exc:  # noqa: BLE001
             box["err"] = exc
 
-    t = threading.Thread(target=run, daemon=True)  # hashlib nhả GIL nên song song với phân tích
+    t = threading.Thread(target=run, daemon=True, name="evidence-hash")
     t.start()
     return t, box
 
 
 def analyze_job(rp: Reporter, p: dict) -> dict:
-    """p: source, work_dir, case_dir, full_extract, recover, thông tin hồ sơ."""
+    """p: source, work_dir, case_dir, full_extract, recover, thông tin hồ sơ.
+
+    desktop_uin (nếu có) là khóa UIN của Zalo Desktop: chỉ truyền thẳng cho parser, không ghi log/lưu lại.
+    """
     source, recover = Path(p["source"]), bool(p.get("recover"))
     backup_password = str(p.get("backup_password") or "")
+    desktop_uin = str(p.get("desktop_uin") or "")
     case_name = str(p.get("case_name") or "").strip()
     tags = p.get("tags") or []
     if isinstance(tags, str):
@@ -86,20 +124,27 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
     extracted: str | None = None
     case = _case_path(source, Path(p["case_dir"]), case_info["case_name"])
     writer = CaseWriter(case, rp)      # ghi từng hội thoại ngay khi đọc xong, không gom hết vào RAM
-    if source.is_file():
-        rp.log("Đang tính SHA-256 file ảnh (chạy song song)...")
-        hasher, box = _hash_async(source)
     try:
         svc = AnalysisService(rp, audit)
         result, folder = svc.run_source(source, p["work_dir"], recover,
                                         bool(p.get("full_extract")), sink=writer.add,
-    backup_password=backup_password)
-        if svc.last_source_kind in ("archive", "android_backup", "itunes_backup"):
+                                        backup_password=backup_password, secret=desktop_uin)
+        if svc.last_source_kind in ("archive", "android_backup", "itunes_backup", "desktop_image"):
             extracted = str(folder)
+        # Băm sau khi trích xuất: ảnh 70 GB phải duyệt hàng trăm nghìn mục bằng đọc ngẫu nhiên, nếu chạy
+        # song song với luồng băm đọc tuần tự cả ảnh thì hai luồng giành đĩa và bước quét chậm gấp hàng
+        # chục lần (quan sát thực tế: liệt kê ảnh 73,5 GB mất ~11 phút khi băm chạy cùng, 15 giây khi đĩa
+        # rảnh). Băm chạy trong lúc sắp xếp tin nhắn và tạo chỉ mục nên vẫn không lãng phí thời gian.
+        if source.is_file():
+            size_gb = source.stat().st_size / 1024 ** 3
+            rp.log(f"Đang tính SHA-256 file ảnh ({size_gb:,.1f} GB, chạy song song với bước sắp xếp)...")
+            hasher, box = _hash_async(source, rp)
         rp.log("Đang sắp xếp tin nhắn theo thời gian và tạo chỉ mục tra cứu...")
-        with rp.stage("Sắp xếp tin nhắn và tạo chỉ mục tra cứu", 72, 100):
+        with rp.stage("Sắp xếp tin nhắn và tạo chỉ mục tra cứu", 72, 88):
             meta = writer.finish(
                 result, {"evidence_source": str(source), **case_info})
+        if hasher is not None:
+            _join_hash(hasher, box or {}, rp)
     finally:
         if hasher:
             hasher.join()

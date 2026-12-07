@@ -96,6 +96,20 @@ class QtShellTest(unittest.TestCase):
         self.window._open_case(str(case))
         self.assertEqual(self.window.page_data.current_case(), case.resolve())
 
+    def test_small_window_scrolls_instead_of_squeezing_widgets(self) -> None:
+        """Cửa sổ nhỏ: trang cuộn và giữ kích thước tối thiểu, không ép widget chồng lên nhau."""
+        from PySide6.QtWidgets import QScrollArea
+
+        self.window.resize(1080, 700)
+        self.app.processEvents()
+        for key, area in self.window._pages.items():
+            self.assertIsInstance(area, QScrollArea, key)
+            page = area.widget()
+            self.assertGreaterEqual(page.height(), page.minimumSizeHint().height(), key)
+            self.assertGreaterEqual(page.width(), page.minimumSizeHint().width(), key)
+        header = self.window.header
+        self.assertLessEqual(header.minimumSizeHint().width(), header.width())
+
     def test_all_pages_navigable(self) -> None:
         from zalo_analyzer.qt.presentation.main_window import NAV_ITEMS
 
@@ -281,6 +295,77 @@ class DatasetTabTest(unittest.TestCase):
         for r in range(self.tab.table.rowCount()):
             self.assertEqual(self.tab.table.item(r, 6).text(),
                              self.cells(self.tab.rows[r])[6])
+
+@unittest.skipUnless(QApplication is not None, "chưa cài PySide6")
+class WebStoragePageTest(unittest.TestCase):
+    """Trang Lưu trữ web đọc được bảng `web_storage` của case DB."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        from zalo_analyzer.qt.context import AppContext, _paths_for
+        from zalo_analyzer.qt.infrastructure.settings_store import InMemorySettingsStore
+        from zalo_analyzer.qt.presentation.main_window import MainWindow
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.ctx = AppContext(_paths_for(self.root), settings=InMemorySettingsStore())
+        self.window = MainWindow(self.ctx)
+        self.app.processEvents()
+
+    def tearDown(self) -> None:
+        self.window.close()
+        self.window.deleteLater()
+        self.app.processEvents()
+        self._tmp.cleanup()
+
+    def _case(self) -> Path:
+        from zalo_analyzer.core.models import Account, Message, ParseResult
+        from zalo_analyzer.core.store.case_store import write_case
+
+        msg = Message(sender_id=1, conversation_id=100, receiver_id=2, timestamp_ms=1_700_000_000_000,
+                      content="tin mẫu")
+        result = ParseResult("ios", Path("/img"), [Account(1, "Chủ máy")], {1: "Chủ máy"}, [msg], 1)
+        result.web_storage = [
+            {"kind": "local_storage", "origin": "https://zalo.me", "key": "access_token",
+             "value": "tok-abc123xyz", "category": "token", "seq": 9, "deleted": False,
+             "source": "/x/Local Storage/leveldb/000003.log"},
+            {"kind": "app_kv", "origin": "", "key": "LastMsg_100_0", "value": "", "category": "empty",
+             "seq": 5, "deleted": True, "source": "/x/Documents/KVChat/ChatSeen/000003.log"},
+        ]
+        result.web_storage_summary = {
+            "counts": {"total": 2, "token": 1, "json": 0, "text": 0, "url": 0, "empty": 1, "binary": 0,
+                       "deleted": 1},
+            "kinds": {"local_storage": 1, "app_kv": 1}, "dirs": ["/x/Local Storage/leveldb"], "notes": [],
+        }
+        path = self.root / "web.zalocase.sqlite"
+        write_case(path, result)
+        return path
+
+    def test_page_lists_records_and_filters(self) -> None:
+        page = self.window.page_web_storage
+        page.set_case(self._case())
+        self.assertEqual(page.table.model.rowCount(), 2)
+        self.assertIn("2 / 2 bản ghi", page._count_lbl.text())
+        self.assertIn("LevelDB", page.notes.toPlainText())
+        page.flag_combo.setCurrentIndex(2)          # chỉ bản ghi đã bị xoá
+        self.assertEqual(page.table.model.rowCount(), 1)
+        page.flag_combo.setCurrentIndex(1)          # chỉ token
+        self.assertEqual(page.table.model.rowCount(), 1)
+        page.flag_combo.setCurrentIndex(0)
+        page.kind_combo.setCurrentIndex(4)          # KV ứng dụng
+        self.assertEqual(page.table.model.rowCount(), 1)
+        page.kind_combo.setCurrentIndex(0)
+        page.apply_search("access_token")
+        self.assertEqual(page.table.model.rowCount(), 1)
+
+    def test_page_without_case_shows_hint(self) -> None:
+        page = self.window.page_web_storage
+        self.assertTrue(page.banner.isVisibleTo(page))
+        self.assertIn("Chưa chọn case", page.notes.toPlainText())
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

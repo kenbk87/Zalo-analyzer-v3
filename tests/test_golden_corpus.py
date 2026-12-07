@@ -33,8 +33,8 @@ DATASETS = ("android", "ios")
 META_FIELDS = (
     "store_schema", "platform", "message_count", "conversation_count", "contacts_count",
     "contacts_total", "call_total", "call_outgoing", "call_missed", "recovered_total",
-    "recovered_deleted", "recovered_edited", "recovered_sent", "recovered_seen",
-    "recovered_attr", "attachment_total", "attachment_found",
+    "recovered_deleted", "recovered_edited", "recovered_changed",
+    "attachment_total", "attachment_found", "web_storage_total",
 )
 REBUILD = ("Nếu thay đổi là cố ý: python tests/corpus/make_corpus.py && "
            "python -m tests.test_golden_corpus --write")

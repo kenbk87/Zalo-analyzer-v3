@@ -143,8 +143,8 @@ class MessageRow:
     row_id: int
     time: str = ""
     direction: str = ""      # 'Gửi' | 'Nhận'
-    status: str = ""         # nhãn trong core.recovery.labels: 'Đã gửi', 'Đã xem',
-                             # 'Đã bị sửa/thu hồi', 'Đã bị xóa', 'Đổi thuộc tính'
+    status: str = ""         # nhãn trong core.recovery.labels (STATUSES): 'Đã bị xóa',
+                             # 'Đã bị sửa/thu hồi', 'Đổi thuộc tính'; nhãn cũ đã được quy đổi khi đọc
     sender_name: str = ""
     receiver_name: str = ""
     content: str = ""
@@ -200,6 +200,7 @@ class AnalyzeRequest:
     recover: bool = True
     full_extract: bool = False # với archive: giải nén đầy đủ
     backup_password: str = "" # mật khẩu giải mã ảnh sao lưu; không ghi log/audit
+    desktop_uin: str = ""     # khóa UIN của Zalo Desktop; không ghi log/audit, không lưu vào case DB
     # Thông tin hồ sơ do người dùng nhập ở biểu mẫu "Tạo hồ sơ".
     case_name: str = ""
     case_number: str = ""
@@ -242,4 +243,5 @@ class ReportRequest:
 PLATFORM_LABELS = {
     "android": "Android",
     "ios": "iOS",
+    "desktop": "Zalo Desktop",
 }

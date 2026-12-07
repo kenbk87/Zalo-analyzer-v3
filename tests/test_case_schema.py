@@ -127,6 +127,27 @@ class CaseSchemaTests(unittest.TestCase):
         self.assertTrue(summary.schema_warning)
         self.assertIn("Tương thích tệp", dict(summary.info_rows))
 
+    def test_writing_images_migrates_legacy_status_labels(self):
+        # Hồ sơ schema 3 có thể còn nhãn suy đoán "Đã gửi"/"Đã xem": khi mở để ghi phải quy về nhãn mới.
+        con = sqlite3.connect(str(self.path))
+        con.execute("UPDATE messages SET status = ? WHERE id = 1", ("Đã gửi",))
+        con.execute("UPDATE messages SET status = ? WHERE id = 2", ("Đã xem",))
+        con.commit()
+        con.close()
+        set_store_schema(self.path, 3)
+        image = self.root / "mau.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+        add_sample_images(self.path, [image], added_at="2024-01-01T00:00:00+00:00")
+        store = CaseStore(self.path)
+        try:
+            statuses = [r[0] for r in store.con.execute("SELECT status FROM messages ORDER BY id")]
+            self.assertEqual(statuses, ["Đổi thuộc tính", "Đổi thuộc tính", "", "", ""])
+            meta = store.meta()
+            self.assertEqual(meta["recovered_changed"], 2)
+            self.assertNotIn("recovered_sent", meta)
+        finally:
+            store.close()
+
     def test_writing_images_upgrades_older_case(self):
         set_store_schema(self.path, CASE_SCHEMA_VERSION - 1)
         image = self.root / "mau.png"
@@ -137,6 +158,25 @@ class CaseSchemaTests(unittest.TestCase):
             self.assertEqual(store.schema.state, "ok")
             self.assertEqual(store.meta()["store_schema"], CASE_SCHEMA_VERSION)
             self.assertEqual(len(store.meta()["sample_images"]), 1)
+        finally:
+            store.close()
+
+    def test_writing_images_adds_web_storage_table(self):
+        # Hồ sơ schema 4 chưa có bảng kho LevelDB: mở để ghi phải tạo bảng, không đụng dữ liệu cũ.
+        con = sqlite3.connect(str(self.path))
+        con.execute("DROP TABLE IF EXISTS web_storage")
+        con.commit()
+        con.close()
+        set_store_schema(self.path, 4)
+        image = self.root / "mau.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+        add_sample_images(self.path, [image], added_at="2024-01-01T00:00:00+00:00")
+        store = CaseStore(self.path)
+        try:
+            tables = {row[0] for row in store.con.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'")}
+            self.assertIn("web_storage", tables)
+            self.assertEqual(store.meta()["store_schema"], CASE_SCHEMA_VERSION)
         finally:
             store.close()
 

@@ -52,6 +52,9 @@ CASE_INFO_FIELDS = ("case_name", "case_number", "owner", "device",
                     "officer", "note", "tags", "priority")
 PRIORITIES = ("normal", "high", "urgent")
 
+#: Khoá đếm trạng thái của từ vựng hiện hành <- các khoá cũ cùng nghĩa (hồ sơ schema <= 3).
+_LEGACY_COUNTERS = {"recovered_changed": ("recovered_sent", "recovered_seen", "recovered_attr")}
+
 
 def _utc_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
@@ -92,6 +95,8 @@ def _platform_label(value: str) -> str:
         return "iOS"
     if "android" in v:
         return "Android"
+    if "desktop" in v:
+        return "Zalo Desktop"
     return value or ""
 
 
@@ -229,10 +234,11 @@ class CaseRepository:
 
     def messages_page(self, case: Path, offset: int, limit: int,
                       text: str = "", status: str | None = None,
-                      tz_hours: float = DEFAULT_TZ_HOURS) -> PageResult:
+                      tz_hours: float = DEFAULT_TZ_HOURS,
+                      direction: str | None = None) -> PageResult:
         store = CaseStore(case)
         try:
-            q = Query(text=text, status=status,
+            q = Query(text=text, status=status, direction=direction,
                       sort_key="time", ascending=True)
             rows = store.page(q, offset, limit, tz_hours)
             total = store.count(q, tz_hours)
@@ -285,6 +291,36 @@ class CaseRepository:
                                  m.last_ts, m.source) for m in items],
                           total=total, offset=offset)
 
+    def web_storage_page(self, case: Path, offset: int, limit: int, text: str = "",
+                         kind: str = "", flag: str = "") -> PageResult:
+        """Đọc bảng kho LevelDB của hồ sơ; hồ sơ cũ chưa có bảng thì trả về rỗng."""
+        store = CaseStore(case)
+        try:
+            where: list[str] = []
+            args: list = []
+            needle = (text or "").strip().lower()
+            if needle:
+                where.append("(lower(key) LIKE ? OR lower(value) LIKE ? OR lower(origin) LIKE ?)")
+                args += [f"%{needle}%"] * 3
+            if kind:
+                where.append("kind = ?")
+                args.append(kind)
+            if flag == "token":
+                where.append("category = 'token'")
+            elif flag == "deleted":
+                where.append("deleted = 1")
+            clause = (" WHERE " + " AND ".join(where)) if where else ""
+            total = int(store.con.execute(
+                "SELECT COUNT(*) FROM web_storage" + clause, args).fetchone()[0])
+            rows = store.con.execute(
+                "SELECT kind, origin, key, value, category, seq, deleted, source FROM web_storage"
+                + clause + " ORDER BY (category <> 'token'), kind, id LIMIT ? OFFSET ?",
+                [*args, limit, offset]).fetchall()
+        except Exception:  # noqa: BLE001 - hồ sơ schema cũ chưa có bảng web_storage
+            store.close()
+            return PageResult(rows=[], total=0, offset=offset)
+        store.close()
+        return PageResult(rows=[tuple(row) for row in rows], total=total, offset=offset)
     @staticmethod
     def _count_contacts(store: CaseStore, text: str) -> int:
         """Đếm liên hệ khớp bộ lọc — CaseStore chỉ có contact_count() tổng."""
@@ -511,9 +547,14 @@ class CaseRepository:
     def meta(self, case: Path) -> dict:
         store = CaseStore(case)
         try:
-            return store.meta()
+            meta = store.meta()
         finally:
             store.close()
+        # Hồ sơ cũ (schema <= 3) đếm trạng thái theo bộ nhãn cũ; gộp vào khoá "Đổi thuộc tính" mới.
+        for key, legacy in _LEGACY_COUNTERS.items():
+            if key not in meta:
+                meta[key] = sum(_int(meta.get(k)) for k in legacy)
+        return meta
 
     def open_case(self, path: Path,
                   tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary | None:

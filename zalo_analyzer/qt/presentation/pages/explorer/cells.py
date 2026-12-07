@@ -9,8 +9,9 @@ def fmt_int(n: int) -> str:
 
 def message_cells(row: tuple) -> list[str]:
     (rid, time, direction, status, sender, receiver, content,
-     attachment, note, conv, _sid, _origin) = row
-    return [str(rid), time, direction, status or "—", sender, receiver,
+     attachment, note, conv, sid, _origin) = row
+    # Danh bạ chưa có tên thì hiện UIN của người gửi thay vì ô trống.
+    return [str(rid), time, direction, status or "—", sender or sid, receiver,
             content.replace("\n", " "), attachment, conv]
 
 

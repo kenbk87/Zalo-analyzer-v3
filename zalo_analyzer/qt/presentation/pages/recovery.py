@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from zalo_analyzer.core.recovery.coverage import RecoveryCoverage
-from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED
+from zalo_analyzer.core.recovery.labels import STATUSES
 
 from ..components.cards import InfoBanner, Panel, StatCard
 from ..components.table import SimpleTable
@@ -43,13 +43,11 @@ def _fmt_int(n) -> str:
         return str(n)
 
 
-# Nhãn hiển thị có thể khác, nhưng giá trị lọc phải đúng chuỗi CaseStore lưu.
+# Nhãn hiển thị trùng đúng chuỗi CaseStore lưu; danh sách sinh từ từ vựng trạng thái chung.
 STATUS_FILTERS = [
     ("Chỉ bản ghi phục hồi", "*"),
     ("Tất cả bản ghi trong case", None),
-    ("Chỉ bản ghi đã xóa", STATUS_DELETED),
-    ("Bản ghi đã sửa/thu hồi", STATUS_EDITED),
-    ("Đổi thuộc tính", STATUS_ATTR),
+    *[(s.label, s.label) for s in STATUSES],
 ]
 
 HEADERS = ["Thời gian", "Chiều", "Trạng thái", "Người gửi", "Người nhận",
@@ -100,11 +98,12 @@ class RecoveryPage(QWidget):
         cards = QHBoxLayout()
         cards.setSpacing(12)
         self.card_total = StatCard("Tổng phục hồi", "0")
-        self.card_deleted = StatCard("Đã xóa", "0")
-        self.card_sent = StatCard("Gửi lại / khôi phục", "0")
-        self.card_attr = StatCard("Đổi thuộc tính", "0")
-        for card in (self.card_total, self.card_deleted,
-                     self.card_sent, self.card_attr):
+        cards.addWidget(self.card_total)
+        # Mỗi trạng thái trong từ vựng chung có một thẻ, thêm trạng thái mới là tự có thẻ.
+        self.cards = {}
+        for status in STATUSES:
+            card = StatCard(status.card, "0")
+            self.cards[status.key] = card
             cards.addWidget(card)
         layout.addLayout(cards)
 
@@ -211,8 +210,7 @@ class RecoveryPage(QWidget):
         QTimer.singleShot(1200, lambda: self.btn_copy_cov.setText("Sao chép bản kê"))
 
     def _clear_view(self, message: str) -> None:
-        for card in (self.card_total, self.card_deleted,
-                     self.card_sent, self.card_attr):
+        for card in (self.card_total, *self.cards.values()):
             card.set_value("0")
         self._rows = []
         self.table.set_rows([])
@@ -238,9 +236,8 @@ class RecoveryPage(QWidget):
             return
         self.banner.setVisible(False)
         self.card_total.set_value(_fmt_int(meta.get("recovered_total", 0)))
-        self.card_deleted.set_value(_fmt_int(meta.get("recovered_deleted", 0)))
-        self.card_sent.set_value(_fmt_int(meta.get("recovered_sent", 0)))
-        self.card_attr.set_value(_fmt_int(meta.get("recovered_attr", 0)))
+        for status in STATUSES:
+            self.cards[status.key].set_value(_fmt_int(meta.get(f"recovered_{status.key}", 0)))
         raw_cov = meta.get("recovery")
         if raw_cov:
             self.coverage_view.setPlainText(

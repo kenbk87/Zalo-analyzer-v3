@@ -263,6 +263,7 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
         if journal_path.is_file() and journal_path.stat().st_size > 28:
             try:
                 journal = JournalFile(journal_path, fallback_page_size=page_size)
+                stats.notes.extend(journal.notes)
                 if journal.page_size != page_size:
                     stats.notes.append("Bỏ qua journal: page size khác với database")
                 else:

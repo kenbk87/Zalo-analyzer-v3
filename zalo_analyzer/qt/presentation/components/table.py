@@ -21,13 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from zalo_analyzer.core.recovery.labels import (
-    STATUS_ATTR,
-    STATUS_DELETED,
-    STATUS_EDITED,
-    STATUS_SEEN,
-    STATUS_SENT,
-)
+from zalo_analyzer.core.recovery.labels import CHANGED, DELETED, EDITED, normalize
 
 from ..theme.tokens import color
 
@@ -109,14 +103,12 @@ class _TupleModel(QAbstractTableModel):
                 status = ""
             if status:
                 mapping = {
-                    STATUS_SENT: "success",
-                    STATUS_SEEN: "info",
-                    STATUS_DELETED: "danger",
-                    STATUS_EDITED: "danger",
-                    STATUS_ATTR: "warning",
+                    DELETED.label: "danger",
+                    EDITED.label: "danger",
+                    CHANGED.label: "warning",
                     "Phục hồi": "warning",
                 }
-                key = mapping.get(status)
+                key = mapping.get(normalize(status))
                 if key:
                     return QColor(color(key))
         return None

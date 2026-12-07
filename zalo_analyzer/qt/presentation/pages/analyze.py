@@ -100,14 +100,13 @@ class AnalyzePage(QWidget):
         src_panel.body_layout.addLayout(src_row)
 
         # tùy chọn
-        opt_row = QHBoxLayout()
-        self.cb_full = QCheckBox("Giải nén đầy đủ ảnh nén (áp dụng cho .zip/.tar; ảnh sao lưu luôn chỉ lấy dữ liệu Zalo)")
+        # Hai tùy chọn xếp dọc: cửa sổ hẹp vẫn đọc được, không phải cuộn ngang.
+        self.cb_full = QCheckBox("Giải nén đầy đủ ảnh nén (.zip/.tar)")
+        self.cb_full.setToolTip("Ảnh sao lưu luôn chỉ lấy dữ liệu Zalo; tùy chọn này chỉ áp dụng cho .zip/.tar")
         self.cb_recover = QCheckBox("Phục hồi bản ghi đã xóa (khuyến nghị)")
         self.cb_recover.setChecked(True)
-        opt_row.addWidget(self.cb_recover)
-        opt_row.addWidget(self.cb_full)
-        opt_row.addStretch(1)
-        src_panel.body_layout.addLayout(opt_row)
+        src_panel.body_layout.addWidget(self.cb_recover)
+        src_panel.body_layout.addWidget(self.cb_full)
 
         layout.addWidget(src_panel)
 
@@ -115,6 +114,7 @@ class AnalyzePage(QWidget):
         prog_panel = Panel("Tiến độ")
         self.status_lbl = QLabel("Chưa chạy")
         self.status_lbl.setObjectName("AppBreadcrumb")
+        self.status_lbl.setWordWrap(True)          # đường dẫn hồ sơ dài: xuống dòng, không kéo rộng trang
         self.elapsed_lbl = QLabel("")
         prog_top = QHBoxLayout()
         prog_top.addWidget(self.status_lbl, 1)
@@ -317,7 +317,10 @@ class AnalyzePage(QWidget):
             result = payload or {}
             self._case_path = result.get("case_path")
             self.elapsed_lbl.setText(f"Hoàn tất sau {_hhmmss(time.monotonic() - self._started_at)}")
-            self.status_lbl.setText(f"Hoàn tất: {self._case_path}")
+            done_name = Path(self._case_path).name if self._case_path else "—"
+            self.status_lbl.setText(f"Hoàn tất: {done_name}")
+            if self._case_path:
+                self.status_lbl.setToolTip(str(self._case_path))
             if self._buffer_log:
                 self.log_view.appendPlainText("\n".join(self._buffer_log))
                 self._buffer_log.clear()
