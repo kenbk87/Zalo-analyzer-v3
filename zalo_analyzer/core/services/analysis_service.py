@@ -1,6 +1,7 @@
 """Pipeline: Detect -> Locate -> Parse (Normalize). Không phụ thuộc giao diện."""
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 from zalo_analyzer.core.evidence.android_backup import (
@@ -10,6 +11,7 @@ from zalo_analyzer.core.evidence.android_backup import (
     is_android_backup,
 )
 from zalo_analyzer.core.evidence.archive import ArchiveReader
+from zalo_analyzer.core.evidence.disk_source import is_disk_image, open_evidence
 from zalo_analyzer.core.evidence.extractor import extract_archive, prepare_workdir
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.evidence.integrity import AuditLog
@@ -21,6 +23,9 @@ from zalo_analyzer.core.evidence.itunes_backup import (
     is_backup_dir,
 )
 from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
+from zalo_analyzer.core.evidence.web_storage import (
+    collect as collect_web_storage,
+)
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.platforms.base import ParserError
 from zalo_analyzer.core.platforms.detector import PlatformInfo, detect_platform
@@ -38,6 +43,19 @@ class PlatformNotFoundError(ParserError):
     pass
 
 
+def _has_manifest_db(reader: ArchiveReader) -> bool:
+    """Ảnh nén có Manifest.db của sao lưu iTunes?
+
+    Chỉ dùng cho nhánh "giải nén toàn bộ"; đường phân tích thường dò Manifest.db ngay trong lượt quét
+    để không phải liệt kê cả ảnh trước (ảnh điện thoại 68 GB: liệt kê tốn thêm hàng chục phút).
+    """
+    for name in reader.member_names():
+        low = name.replace("\\", "/").lower()
+        if low == "manifest.db" or low.endswith("/manifest.db"):
+            return True
+    return False
+
+
 class AnalysisService:
     def __init__(self, reporter: Reporter = NULL_REPORTER, audit: AuditLog | None = None):
         self.reporter = reporter
@@ -46,7 +64,7 @@ class AnalysisService:
 
     def run(self, folder: str | Path, recover: bool = False, sink=None,
             platform_hint: str | None = None,
-            base_dir: str | Path | None = None) -> ParseResult:
+            base_dir: str | Path | None = None, secret: str = "") -> ParseResult:
         """Phân tích thư mục. sink(messages): nếu có, tin nhắn được chuyển đi ngay theo từng hội thoại
         (ghi thẳng xuống case DB) thay vì giữ tất cả trong RAM."""
         folder = Path(folder)
@@ -58,12 +76,13 @@ class AnalysisService:
             index = FsIndex(folder)
             self.audit.add("scan_folder", {"folder": str(folder), "files": index.file_count})
 
-            info = detect_platform(index)
+            info = detect_platform(index, folder)
             if info is None and platform_hint == "ios":
                 # Ảnh sao lưu iTunes có thể không có applicationState.db toàn cục: vẫn ép đúng parser iOS.
                 info = PlatformInfo("ios", Path(base_dir) if base_dir else folder, IOSParser)
             if info is None:
-                raise PlatformNotFoundError("Không tìm thấy dữ liệu ứng dụng Zalo (Android hoặc iOS) trong thư mục")
+                raise PlatformNotFoundError(
+                    "Không tìm thấy dữ liệu Zalo (Android, iOS hoặc Zalo Desktop) trong thư mục")
             self.reporter.log(f"Hệ điều hành: {info.name} - {info.base_dir}")
 
         seen = {"messages": 0, "recovered": 0}
@@ -76,9 +95,19 @@ class AnalysisService:
             sink(msgs)
 
         with self.reporter.stage("Đọc danh bạ và tin nhắn Zalo", 5, 90):
-            result = info.parser_cls(index, info.base_dir, self.reporter, recover, feed if sink else None).parse()
+            result = info.parser_cls(index, info.base_dir, self.reporter, recover, feed if sink else None,
+                                     secret=secret).parse()
 
-        with self.reporter.stage("Đối chiếu tệp đính kèm với ảnh", 90, 100):
+        with self.reporter.stage("Thu kho LevelDB của Zalo (Local Storage, IndexedDB, KV)", 90, 95):
+            # Phạm vi là toàn bộ thư mục đã quét: container iOS nằm ngoài base_dir của parser (Library/FrontBoard).
+            storage = collect_web_storage(index, index.root)
+            result.web_storage = [asdict(item) for item in storage.records]
+            result.web_storage_summary = storage.summary()
+            if storage.records:
+                self.reporter.log(f"Kho LevelDB: {len(storage.records)} mục trong {len(storage.dirs)} thư mục")
+            self.audit.add("web_storage", storage.summary()["counts"])
+
+        with self.reporter.stage("Đối chiếu tệp đính kèm với ảnh", 95, 100):
             if sink is None:
                 refs.update(referenced_basenames(result.messages))
             result.referenced_names = refs
@@ -103,7 +132,8 @@ class AnalysisService:
         return result
 
     def run_archive(self, archive: str | Path, work_root: str | Path,
-                    recover: bool = False, sink=None, backup_password: str = "") -> tuple[ParseResult, Path]:
+                    recover: bool = False, sink=None, backup_password: str = "",
+                    secret: str = "") -> tuple[ParseResult, Path]:
         """Phân tích trực tiếp từ file ảnh nén: chỉ trích xuất DB/file cần thiết, không giải nén cả ảnh.
 
         Trả về (kết quả, thư mục làm việc chứa các file đã trích xuất).
@@ -120,11 +150,17 @@ class AnalysisService:
             "archive": str(archive), "to": str(work), "entries": stats.entries,
             "selected": stats.selected, "bytes_selected": stats.bytes_selected,
         })
+        # Ảnh sao lưu iTunes (có Manifest.db) chứa tệp theo domain băm, nên phải đọc theo Manifest.
+        # Dò luôn trong lượt quét trên thay vì liệt kê toàn bộ ảnh (ảnh 68 GB: liệt kê tốn thêm hàng
+        # chục phút đọc đĩa mà không trích xuất được gì).
+        if stats.saw_manifest and stats.selected == 0:
+            return self._run_itunes_from_archive(reader, work, recover, sink,
+                                                 backup_password, secret)
         if stats.selected == 0:
             raise PlatformNotFoundError("Không tìm thấy file dữ liệu Zalo nào trong file ảnh")
 
         with self.reporter.stage("Đọc dữ liệu Zalo", 35, 88):
-            result = self.run(work, recover, sink)
+            result = self.run(work, recover, sink, secret=secret)
 
         # Tệp đính kèm không được giải nén; chỉ ghi nhớ vị trí trong archive để lấy khi xuất. Ảnh có thể có
         # nhiều thư mục media (bản Zalo cũ/mới); thư mục nào không có tệp được tin nhắn nhắc tới sẽ bị bỏ.
@@ -147,10 +183,58 @@ class AnalysisService:
             self.reporter.emit(100)
         return result, work
 
+    def _run_itunes_from_archive(self, reader: ArchiveReader, work: Path, recover: bool,
+                                 sink, backup_password: str, secret: str
+                                 ) -> tuple[ParseResult, Path]:
+        """Ảnh nén của một sao lưu iTunes: đọc theo Manifest.db rồi chạy parser như nguồn iOS."""
+        with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
+            scan = extract_zalo_from_archive(reader, work, work, self.reporter,
+                                             password=backup_password)
+        self.audit.add("itunes_backup", {
+            "source": str(reader.path), "to": str(work),
+            "files": len(scan.files), "domains": scan.domains,
+        })
+        with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
+            result = self.run(work, recover, sink, platform_hint="ios", secret=secret,
+                              base_dir=work / "private/var/mobile/Library/FrontBoard")
+        self.last_source_kind = "itunes_backup"
+        return result, work
+
+    def _run_disk_image(self, image: Path, work_root: str | Path, recover: bool,
+                        sink, secret: str) -> tuple[ParseResult, Path]:
+        """Ảnh ổ cứng (NTFS thô/E01): dò ZaloData trong bảng MFT, chép DB hội thoại ra thư mục làm việc.
+
+        Chỉ DB hội thoại được chép (không giải nén cả ảnh); phần giải mã SQLCipher, giải XOR
+        và dựng hồ sơ do pipeline thường đảm nhiệm nên kết quả giống hệt nguồn dạng thư mục.
+        """
+        work = prepare_workdir(work_root, image, self.reporter)
+        self.reporter.log(f"Ảnh ổ cứng {image.name}: đọc hệ thống tệp (NTFS/E01) để dò ZaloData…")
+        try:
+            evidence = open_evidence(image)
+        except (ValueError, OSError) as exc:
+            raise PlatformNotFoundError(f"Không đọc được ảnh ổ cứng {image.name}: {exc}") from exc
+        try:
+            with self.reporter.stage("Trích xuất dữ liệu Zalo từ ảnh ổ cứng", 0, 30):
+                tree = evidence.materialize(work)
+            databases, accounts = evidence.databases, list(evidence.accounts)
+        finally:
+            evidence.close()
+        if tree is None or not databases:
+            raise PlatformNotFoundError(
+                "Không thấy ZaloData/Database/_production/…/Core/Message trong ảnh ổ cứng")
+        self.audit.add("desktop_image", {
+            "source": str(image), "to": str(tree), "databases": databases, "accounts": accounts,
+        })
+        self.reporter.log(f"Tìm thấy {databases} DB hội thoại của {len(accounts)} tài khoản trong ảnh")
+        with self.reporter.stage("Đọc dữ liệu Zalo", 30, 88):
+            result = self.run(tree, recover, sink, secret=secret)
+        self.last_source_kind = "desktop_image"
+        return result, tree
+
     # ------------------------------------------------------------ mọi nguồn
     def run_source(self, source: str | Path, work_root: str | Path,
                    recover: bool = False, full_extract: bool = False,
-                   sink=None, backup_password: str = "") -> tuple[ParseResult, Path]:
+                   sink=None, backup_password: str = "", secret: str = "") -> tuple[ParseResult, Path]:
         """Phân tích mọi nguồn bằng chứng: thư mục, ảnh nén, Android Backup hoặc iTunes Backup.
 
         Với ảnh sao lưu, dữ liệu Zalo được trích xuất vào thư mục làm việc theo cấu trúc của ảnh
@@ -170,12 +254,12 @@ class AnalysisService:
                     "files": len(scan.files), "domains": scan.domains,
                 })
                 with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
-                    result = self.run(work, recover, sink, platform_hint="ios",
+                    result = self.run(work, recover, sink, platform_hint="ios", secret=secret,
                                       base_dir=work / "private/var/mobile/Library/FrontBoard")
                 self.last_source_kind = "itunes_backup"
                 return result, work
             self.last_source_kind = "folder"
-            return self.run(source, recover, sink), source
+            return self.run(source, recover, sink, secret=secret), source
 
         if not source.is_file():
             raise FileNotFoundError(f"Không tìm thấy nguồn bằng chứng: {source}")
@@ -190,36 +274,29 @@ class AnalysisService:
                 "entries": stats["entries"], "files": stats["selected"],
             })
             with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
-                result = self.run(work, recover, sink)
+                result = self.run(work, recover, sink, secret=secret)
             self.last_source_kind = "android_backup"
             return result, work
 
-        reader = ArchiveReader(source)
-        names = reader.member_names()
-        lower = [n.replace(chr(92), "/").lower() for n in names]
-        if any(n == "manifest.db" or n.endswith("/manifest.db") for n in lower):
-            work = prepare_workdir(work_root, source, self.reporter)
-            with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
-                scan = extract_zalo_from_archive(reader, work, work, self.reporter,
- password=backup_password)
-            self.audit.add("itunes_backup", {
-                "source": str(source), "to": str(work),
-                "files": len(scan.files), "domains": scan.domains,
-            })
-            with self.reporter.stage("Đọc dữ liệu Zalo", 25, 88):
-                result = self.run(work, recover, sink, platform_hint="ios",
-                                  base_dir=work / "private/var/mobile/Library/FrontBoard")
-            self.last_source_kind = "itunes_backup"
-            return result, work
+        if is_disk_image(source):
+            return self._run_disk_image(source, work_root, recover, sink, secret)
 
+        reader = ArchiveReader(source)
         if full_extract:
+            # Giải nén toàn bộ (người dùng chủ động): phải biết trước là sao lưu iTunes hay ảnh hệ thống,
+            # vì sao lưu iTunes chứa tệp theo domain băm nên giải nén nguyên cấu trúc là vô ích.
+            if _has_manifest_db(reader):
+                work = prepare_workdir(work_root, source, self.reporter)
+                return self._run_itunes_from_archive(reader, work, recover, sink,
+                                                     backup_password, secret)
             with self.reporter.stage("Giải nén ảnh", 0, 35):
                 folder = extract_archive(source, work_root, self.reporter)
             self.audit.add("extract", {"archive": str(source), "to": str(folder)})
             self.last_source_kind = "archive"
             with self.reporter.stage("Đọc dữ liệu Zalo", 35, 88):
-                result = self.run(folder, recover, sink)
+                result = self.run(folder, recover, sink, secret=secret)
             return result, folder
 
         self.last_source_kind = "archive"
-        return self.run_archive(source, work_root, recover, sink)
+        return self.run_archive(source, work_root, recover, sink,
+                                backup_password=backup_password, secret=secret)

@@ -157,8 +157,10 @@ ICON_SET = {
     "dashboard":  "\u2302",     # ⌂
     "cases":      "\u25A4",     # ▤
     "analyze":    "\u2699",     # ⚙
+    "desktop":    "\u25A3",     # ▣
     "extract":    "\u2913",     # ⌓
     "recovery":   "\u267B",     # ♻
+    "storage":    "\u2263",     # ≣ (kho LevelDB)
     "evidence":   "\u2698",     # ⚘
     "reports":    "\u270E",     # ✎
     "settings":   "\u2699",     # ⚙

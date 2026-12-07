@@ -29,7 +29,7 @@ from zalo_analyzer.core.evidence.archive import ArchiveReader
 from zalo_analyzer.core.evidence.manifest import CASE_SCHEMA_VERSION
 from zalo_analyzer.core.models import AttachmentSource, ParseResult
 from zalo_analyzer.core.parsers.binnet import dump_binnet
-from zalo_analyzer.core.recovery.labels import STATUS_ATTR, STATUS_DELETED, STATUS_EDITED, STATUS_SEEN, STATUS_SENT
+from zalo_analyzer.core.recovery.labels import LEGACY_STATUSES, STATUSES, matches, normalize
 from zalo_analyzer.core.reporter import NULL_REPORTER, Reporter
 from zalo_analyzer.core.services.attachments import direction_ids, resolve_attachment
 from zalo_analyzer.core.services.calls import (
@@ -155,6 +155,11 @@ CREATE TABLE sample_images (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, mime TEXT, size_bytes INTEGER,
   sha256 TEXT, added_at TEXT, data BLOB NOT NULL, thumb BLOB);
 CREATE INDEX idx_sample_images_name ON sample_images(name);
+CREATE TABLE web_storage (
+  id INTEGER PRIMARY KEY, kind TEXT, origin TEXT, key TEXT, value TEXT, category TEXT,
+  seq INTEGER, deleted INTEGER, source TEXT);
+CREATE INDEX idx_web_storage_kind ON web_storage(kind);
+CREATE INDEX idx_web_storage_key ON web_storage(key);
 """
 _SAMPLE_DDL = """
 CREATE TABLE IF NOT EXISTS sample_images (
@@ -162,6 +167,13 @@ CREATE TABLE IF NOT EXISTS sample_images (
   sha256 TEXT, added_at TEXT, data BLOB NOT NULL, thumb BLOB);
 CREATE INDEX IF NOT EXISTS idx_sample_images_name ON sample_images(name);
 """
+_WEB_DDL = """
+CREATE TABLE IF NOT EXISTS web_storage (
+  id INTEGER PRIMARY KEY, kind TEXT, origin TEXT, key TEXT, value TEXT, category TEXT,
+  seq INTEGER, deleted INTEGER, source TEXT);
+CREATE INDEX IF NOT EXISTS idx_web_storage_kind ON web_storage(kind);
+"""
+_WEB_INSERT = "INSERT INTO web_storage VALUES (?,?,?,?,?,?,?,?,?)"
 _INSERT = f"INSERT INTO messages ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})"
 # Bảng tạm trên đĩa: nhận tin nhắn ngay khi phân tích, chưa cần tên hiển thị/đính kèm (chỉ biết sau khi xong).
 _STAGE_DDL = """
@@ -181,11 +193,12 @@ class Query:
     column: str | None = None        # khóa cột (vd. 'content'); None = mọi cột
     exact: bool = False
     status: str | None = None        # None = mọi tin; '*' = mọi tin phục hồi; hoặc đúng một trạng thái
+    direction: str | None = None     # None = cả hai chiều; 'Gửi' = tin gửi đi; 'Nhận' = tin nhận
     sort_key: str | None = None      # None = thứ tự thời gian (cột id)
     ascending: bool = True
 
     def filter_key(self) -> tuple:
-        return (self.text.strip(), self.column, self.exact, self.status)
+        return (self.text.strip(), self.column, self.exact, self.status, self.direction)
 
 
 def _contact_rows(people: dict[int, list[int]], contacts: dict[int, str], phones: dict[int, str],
@@ -371,6 +384,12 @@ class CaseWriter:
         con.execute("CREATE INDEX idx_conv ON messages(conversation_id)")
         reporter.emit(95)
 
+        if result.web_storage:
+            con.executemany(_WEB_INSERT, [
+                (number, item.get("kind"), item.get("origin"), item.get("key"), item.get("value"),
+                 item.get("category"), item.get("seq"), 1 if item.get("deleted") else 0, item.get("source"))
+                for number, item in enumerate(result.web_storage, 1)])
+
         meta = {
             "schema": 1, "store_schema": CASE_SCHEMA_VERSION,
             "tool": f"{APP_NAME} {APP_VERSION}",
@@ -381,10 +400,11 @@ class CaseWriter:
             "contacts_total": len(contact_rows),
             "call_total": call_total, "call_outgoing": call_out, "call_missed": call_missed,
             "message_count": total, "recovered_total": sum(by_status.values()),
-            "recovered_deleted": by_status.get(STATUS_DELETED, 0), "recovered_edited": by_status.get(STATUS_EDITED, 0),
-            "recovered_sent": by_status.get(STATUS_SENT, 0), "recovered_seen": by_status.get(STATUS_SEEN, 0),
-            "recovered_attr": by_status.get(STATUS_ATTR, 0),
-        "recovery": result.recovery,
+            # Một khoá cho mỗi trạng thái trong từ vựng chung: thêm trạng thái mới chỉ cần khai báo ở labels.py
+            **{f"recovered_{s.key}": by_status.get(s.label, 0) for s in STATUSES},
+            "recovery": result.recovery,
+            "web_storage_total": len(result.web_storage),
+            "web_storage": result.web_storage_summary,
             "attachment_total": att_total, "attachment_found": att_found,
             "visible": [k for k in KEYS if k not in OPTIONAL_COLUMNS or flags[k]],
             "attachments": [{"label": a.label, "path": str(a.path) if a.path else None,
@@ -430,11 +450,35 @@ def _upgrade_store_schema(con: sqlite3.Connection) -> SchemaCheck:
     """
     before = _read_store_schema(con)
     _ensure_sample_table(con)
+    _ensure_web_storage(con)
+    if before is not None and before < 4:
+        _migrate_status_labels(con)
     if before is None or before < CASE_SCHEMA_VERSION:
         con.execute("INSERT OR REPLACE INTO meta VALUES ('store_schema', ?)",
                     (json.dumps(CASE_SCHEMA_VERSION),))
         con.commit()
     return _schema_check(_read_store_schema(con))
+
+
+def _migrate_status_labels(con: sqlite3.Connection) -> None:
+    """Schema 4: bỏ hai nhãn suy đoán "Đã gửi"/"Đã xem" (chỉ dựa vào tên cột), gộp về "Đổi thuộc tính"."""
+    for old, new in LEGACY_STATUSES.items():
+        con.execute("UPDATE messages SET status = ? WHERE status = ?", (new, old))
+    counts = dict(con.execute("SELECT status, COUNT(*) FROM messages WHERE status != '' GROUP BY status"))
+    meta = dict(con.execute("SELECT key, value FROM meta"))
+    for status in STATUSES:
+        meta[f"recovered_{status.key}"] = json.dumps(counts.get(status.label, 0))
+    meta.pop("recovered_sent", None)
+    meta.pop("recovered_seen", None)
+    meta.pop("recovered_attr", None)
+    meta["recovered_total"] = json.dumps(sum(counts.values()))
+    con.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", list(meta.items()))
+    con.commit()
+
+
+def _ensure_web_storage(con: sqlite3.Connection) -> None:
+    """Schema 5: bảng kho LevelDB (`web_storage`) cho hồ sơ cũ."""
+    con.executescript(_WEB_DDL)
 
 
 def _ensure_sample_table(con: sqlite3.Connection) -> None:
@@ -683,8 +727,13 @@ class CaseStore:
         if q.status == "*":
             clauses.append("status != ''")
         elif q.status:
-            clauses.append("status = ?")
-            params.append(q.status)
+            # Nhãn cũ ("Đã gửi"/"Đã xem") vẫn phải khớp với lựa chọn "Đổi thuộc tính" của bộ lọc.
+            options = matches(q.status)
+            clauses.append("status IN (" + ", ".join("?" * len(options)) + ")")
+            params.extend(options)
+        if q.direction:
+            clauses.append("direction = ?")
+            params.append(q.direction)
         return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
     @staticmethod
@@ -700,7 +749,7 @@ class CaseStore:
         return f" ORDER BY {key} COLLATE NOCASE {d}, id"
 
     def count(self, q: Query, tz_hours: float) -> int:
-        if not q.filter_key()[0] and not q.status:
+        if not q.filter_key()[0] and not q.status and not q.direction:
             return int(self.meta()["message_count"])
         where, params = self._where(q, tz_hours)
         return self.con.execute(f"SELECT COUNT(*) FROM messages{where}", params).fetchone()[0]
@@ -716,7 +765,9 @@ class CaseStore:
         out = []
         for r, t in zip(rows, times, strict=False):
             vals = iter(r[2:])
-            out.append((r[0], (str(r[0]), *[t if k == "time" else _s(next(vals)) for k in keys])))
+            out.append((r[0], (str(r[0]), *[t if k == "time" else
+                                          normalize(_s(next(vals))) if k == "status" else _s(next(vals))
+                                          for k in keys])))
         return out
 
     # -- danh bạ ---------------------------------------------------------------------
@@ -881,7 +932,7 @@ class CaseStore:
                 if attachment:
                     detail.append(f"Tệp: {attachment}")
                 if status:
-                    detail.append(f"Trạng thái: {status}")
+                    detail.append(f"Trạng thái: {normalize(status)}")
                 label = ("Tệp đính kèm" if (kind == "attachment" or
                                            (attachment and not (content or "").strip())) else "Tin nhắn")
                 events.append({
@@ -899,7 +950,7 @@ class CaseStore:
                     continue
                 call_detail = f"Thời lượng: {format_duration(duration)}"
                 if status:
-                    call_detail += f" • Trạng thái: {status}"
+                    call_detail += f" • Trạng thái: {normalize(status)}"
                 events.append({
                     "ts": ts, "time": format_ms(ts, tz_hours), "kind": "call", "kind_label": "Cuộc gọi",
                     "direction": "Gọi đi" if direction == "out" else "Gọi đến",
@@ -988,7 +1039,7 @@ class CaseStore:
             peer_id = conversation_id if conversation_id is not None else sender_id
             row = (str(msg_id), ts, "Gọi đi" if outgoing else "Gọi đến", conversation_name or sender_name or "",
                    "" if peer_id is None else str(peer_id), call_type_label(call), call.duration, outcome_label(call),
-                   origin or ("Phục hồi: " + status if status else "DB"))
+                   origin or ("Phục hồi: " + normalize(status) if status else "DB"))
             if needle and not any(needle in str(value).lower() for value in row[2:9]):
                 continue
             out.append(row)

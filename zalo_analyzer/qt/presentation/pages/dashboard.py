@@ -46,6 +46,7 @@ class DashboardPage(QWidget):
         title.setObjectName("PageTitle")
         subtitle = QLabel("Theo dõi nhanh các vụ việc, dữ liệu và hoạt động gần đây.")
         subtitle.setObjectName("PageSubtitle")
+        subtitle.setWordWrap(True)
         layout.addWidget(title)
         layout.addWidget(subtitle)
 

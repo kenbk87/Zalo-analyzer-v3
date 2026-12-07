@@ -53,13 +53,21 @@ class JournalFile:
             raise JournalError(str(exc)) from exc
         if len(head) < HEADER_SIZE:
             raise JournalError("File journal quá ngắn")
-        if head[:8] != MAGIC:
-            raise JournalError("Sai magic number của journal")
-        _magic, self.nrec, self.checksum_init, self.db_pages, sector, page_size = struct.unpack(
+        magic, self.nrec, self.checksum_init, self.db_pages, sector, page_size = struct.unpack(
             ">8sIIIII", head)
+        # SQLite chỉ ghi magic + nRec khi header hoàn tất: giao dịch bị ngắt giữa chừng để lại header
+        # toàn 0, nhưng phần bản ghi phía sau vẫn là phiên bản TRƯỚC khi sửa nên vẫn đọc được.
+        self.header_ok = magic == MAGIC
+        self.notes: list[str] = []
+        if not self.header_ok and magic != bytes(8):
+            raise JournalError("Sai magic number của journal")
         ps = page_size or fallback_page_size or 0
         if ps < 512 or ps > 65536 or ps & (ps - 1):
             raise JournalError(f"Page size không hợp lệ: {ps}")
+        if not self.header_ok:
+            if not self.db_pages or not page_size:
+                raise JournalError("Header journal chưa hoàn tất")
+            self.notes.append("Header journal chưa hoàn tất (giao dịch bị ngắt giữa chừng): vẫn đọc bản ghi trang cũ")
         self.page_size = ps
         # Header được đệm tới kích thước sector; giá trị lạ (0, quá lớn) thì dùng 512.
         self.sector_size = sector if MIN_SECTOR <= sector <= 65536 and sector % MIN_SECTOR == 0 else MIN_SECTOR

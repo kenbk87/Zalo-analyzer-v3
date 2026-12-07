@@ -2,10 +2,42 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..theme.icons import make_icon
 from .inputs import SearchInput
+
+
+class _ElidedLabel(QLabel):
+    """Nhãn một dòng tự cắt bằng "…" khi thiếu chỗ, để header không bị đẩy rộng."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__("", parent)
+        self._full = text
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802 - API Qt
+        self._full = text
+        self.setToolTip(text)
+        self._apply_elide()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - API Qt
+        super().resizeEvent(event)
+        self._apply_elide()
+
+    def _apply_elide(self) -> None:
+        width = max(0, self.width())
+        super().setText(self.fontMetrics().elidedText(self._full, Qt.ElideRight, width))
 
 
 class AppHeader(QFrame):
@@ -31,7 +63,7 @@ class AppHeader(QFrame):
         title_box.setSpacing(0)
         self.title_lbl = QLabel(title)
         self.title_lbl.setObjectName("AppTitle")
-        self.subtitle_lbl = QLabel(subtitle)
+        self.subtitle_lbl = _ElidedLabel(subtitle)
         self.subtitle_lbl.setObjectName("AppBreadcrumb")
         title_box.addWidget(self.title_lbl)
         title_box.addWidget(self.subtitle_lbl)

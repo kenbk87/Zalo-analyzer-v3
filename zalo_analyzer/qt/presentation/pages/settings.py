@@ -211,6 +211,7 @@ class SettingsPage(QWidget):
 
         self.clock_lbl = QLabel("")
         self.clock_lbl.setObjectName("ClockLabel")
+        self.clock_lbl.setWordWrap(True)
         panel.body_layout.addWidget(self.clock_lbl)
         panel.body_layout.addWidget(self._hint(
             "Dữ liệu gốc luôn lưu theo UTC; đây chỉ là cách hiển thị giờ trong "

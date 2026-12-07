@@ -67,6 +67,10 @@ class ParseResult:
     message_count: int = 0  # đếm ngay khi phát ra (có sink thì result.messages rỗng)
     recovery: dict = field(default_factory=dict)  # bản kê phục hồi (RecoveryCoverage.to_meta)
     phones: dict[int, str] = field(default_factory=dict)   # uid -> số điện thoại lấy từ danh bạ máy
+    # Kho LevelDB của Zalo (Local Storage/IndexedDB của WebView và KV của ứng dụng): dữ liệu phụ, không
+    # phải tin nhắn — giữ để đối chiếu và phục hồi bản ghi đã bị ghi đè.
+    web_storage: list[dict] = field(default_factory=list)
+    web_storage_summary: dict = field(default_factory=dict)
 
     def name_of(self, uid: int | None) -> str:
         return "" if uid is None else self.contacts.get(uid, "")

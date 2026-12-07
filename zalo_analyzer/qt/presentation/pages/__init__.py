@@ -6,13 +6,15 @@ biết về page khác — chỉ giao tiếp qua context hoặc tín hiệu.
 from .analyze import AnalyzePage
 from .cases import CasesPage
 from .dashboard import DashboardPage
+from .desktop import DesktopPage
 from .evidence import EvidencePage
 from .explorer import ExplorerPage
 from .recovery import RecoveryPage
 from .reports import ReportsPage
 from .settings import SettingsPage
+from .web_storage import WebStoragePage
 
 __all__ = [
-    "AnalyzePage", "CasesPage", "DashboardPage", "EvidencePage",
-    "ExplorerPage", "RecoveryPage", "ReportsPage", "SettingsPage",
+    "AnalyzePage", "CasesPage", "DashboardPage", "DesktopPage", "EvidencePage",
+    "ExplorerPage", "RecoveryPage", "ReportsPage", "SettingsPage", "WebStoragePage",
 ]

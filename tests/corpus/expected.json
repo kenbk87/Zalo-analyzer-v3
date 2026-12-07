@@ -82,11 +82,9 @@
   ],
   "message_count": 11,
   "platform": "android",
-  "recovered_attr": 0,
+  "recovered_changed": 0,
   "recovered_deleted": 1,
   "recovered_edited": 1,
-  "recovered_seen": 0,
-  "recovered_sent": 0,
   "recovered_total": 2,
   "rows": [
    [
@@ -288,7 +286,7 @@
     "databases/111/group_900.db"
    ]
   ],
-  "store_schema": 3,
+  "store_schema": 5,
   "visible": [
    "time",
    "direction",
@@ -305,7 +303,8 @@
    "binnet",
    "origin",
    "source"
-  ]
+  ],
+  "web_storage_total": 0
  },
  "ios": {
   "attachment_found": 0,
@@ -362,11 +361,9 @@
   ],
   "message_count": 2,
   "platform": "ios",
-  "recovered_attr": 0,
+  "recovered_changed": 0,
   "recovered_deleted": 0,
   "recovered_edited": 0,
-  "recovered_seen": 0,
-  "recovered_sent": 0,
   "recovered_total": 0,
   "rows": [
    [
@@ -392,7 +389,7 @@
     "Documents/chat_dbs/222.db"
    ]
   ],
-  "store_schema": 3,
+  "store_schema": 5,
   "visible": [
    "time",
    "sender_name",
@@ -402,6 +399,7 @@
    "sender_id",
    "conversation_id",
    "source"
-  ]
+  ],
+  "web_storage_total": 0
  }
 }

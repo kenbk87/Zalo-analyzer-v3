@@ -161,6 +161,7 @@ class JobRunner:
             "recover": bool(req.recover),
             "full_extract": bool(req.full_extract),
             "backup_password": req.backup_password,
+            "desktop_uin": req.desktop_uin,
             "case_name": req.case_name,
             "case_number": req.case_number,
             "owner": req.owner,

@@ -5,14 +5,16 @@ import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QFrame,
     QHBoxLayout,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QScrollArea,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -31,11 +33,13 @@ from .pages import (
     AnalyzePage,
     CasesPage,
     DashboardPage,
+    DesktopPage,
     EvidencePage,
     ExplorerPage,
     RecoveryPage,
     ReportsPage,
     SettingsPage,
+    WebStoragePage,
 )
 from .theme.icons import app_icon
 from .theme.qss import build_qss
@@ -102,8 +106,10 @@ class MainWindow(QMainWindow):
         self.page_cases = CasesPage(self._ctx)
         self.page_evidence = EvidencePage(self._ctx)
         self.page_analyze = AnalyzePage(self._ctx)
+        self.page_desktop = DesktopPage(self._ctx)
         self.page_data = ExplorerPage(self._ctx)
         self.page_recovery = RecoveryPage(self._ctx)
+        self.page_web_storage = WebStoragePage(self._ctx)
         self.page_reports = ReportsPage(self._ctx)
         self.page_settings = SettingsPage(self._ctx)
 
@@ -112,13 +118,27 @@ class MainWindow(QMainWindow):
             ("cases", self.page_cases),
             ("evidence", self.page_evidence),
             ("analyze", self.page_analyze),
+            ("desktop", self.page_desktop),
             ("data", self.page_data),
             ("recovery", self.page_recovery),
+            ("web_storage", self.page_web_storage),
             ("reports", self.page_reports),
             ("settings", self.page_settings),
         ):
-            self._pages[key] = page
-            self.stack.addWidget(page)
+            self._pages[key] = self._scrollable(page)
+            self.stack.addWidget(self._pages[key])
+
+    @staticmethod
+    def _scrollable(page: QWidget) -> QScrollArea:
+        """Bọc trang trong vùng cuộn: thu nhỏ cửa sổ thì cuộn, không ép widget chồng lên nhau."""
+        area = QScrollArea()
+        area.setObjectName("PageScroll")
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        area.setWidget(page)
+        return area
 
     def _wire(self) -> None:
         self.sidebar.itemSelected.connect(self._navigate)
@@ -137,6 +157,7 @@ class MainWindow(QMainWindow):
         self.page_evidence.analyze_requested.connect(self._on_analyze_requested)
         self.page_evidence.case_open_requested.connect(self._open_case)
         self.page_analyze.analyze_completed.connect(self._on_analyzed)
+        self.page_desktop.analyze_completed.connect(self._on_analyzed)
         self.page_data.notify.connect(self.notify)
         self.page_data.case_opened.connect(self._on_case_opened)
         self.page_reports.notify.connect(self.notify)
@@ -302,6 +323,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Đang mở: " + Path(path).name)
         if Path(path).is_file():
             self.page_recovery.set_case(Path(path))
+            self.page_web_storage.set_case(Path(path))
             self.page_cases.set_current_case(Path(path))
 
     # ----------------------------------------------------------- đăng nhập
@@ -423,7 +445,9 @@ class MainWindow(QMainWindow):
 
     def _on_search(self, text: str) -> None:
         page = self.stack.currentWidget()
-        handler = getattr(page, "apply_search", None)
+        # Trang được bọc trong QScrollArea: tìm hàm lọc ở widget bên trong trước.
+        inner = page.widget() if isinstance(page, QScrollArea) else page
+        handler = getattr(inner, "apply_search", None) or getattr(page, "apply_search", None)
         if callable(handler):
             handler(text)
             return

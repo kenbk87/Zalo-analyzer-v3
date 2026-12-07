@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from zalo_analyzer.core.platforms.common import read_chatcontent_db, recover_contacts
+from zalo_analyzer.core.platforms.contacts import recover_contacts
+from zalo_analyzer.core.platforms.tables import read_chatcontent_db
 from zalo_analyzer.core.recovery.recover import build_spec
 from zalo_analyzer.core.recovery.schema import (
     discover_dropped_tables,

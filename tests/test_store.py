@@ -30,6 +30,70 @@ def sample_result(n=60) -> ParseResult:
                        phones={2: "0912 345 678"})
 
 
+def result_with_web_storage() -> ParseResult:
+    """Kết quả mẫu kèm hai mục LevelDB: một token còn hiệu lực, một bản ghi đã bị xoá."""
+    result = sample_result(2)
+    result.web_storage = [
+        {"kind": "local_storage", "origin": "https://zalo.me", "key": "access_token", "value": "tok-abc",
+         "category": "token", "seq": 9, "deleted": False, "source": "/x/Local Storage/leveldb/000003.log"},
+        {"kind": "app_kv", "origin": "", "key": "0_140149070_129481103", "value": "", "category": "empty",
+         "seq": 4, "deleted": True, "source": "/x/Documents/KVChat/ChatSeen/000003.log"},
+    ]
+    result.web_storage_summary = {
+        "counts": {"total": 2, "token": 1, "json": 0, "text": 0, "url": 0, "empty": 1, "binary": 0, "deleted": 1},
+        "kinds": {"local_storage": 1, "app_kv": 1}, "dirs": ["/x/Local Storage/leveldb"],
+        "notes": ["Kho KV của ứng dụng không phải bảng tin nhắn."],
+    }
+    return result
+
+
+class WebStorageStoreTests(unittest.TestCase):
+    """Bảng `web_storage` của case DB cùng truy vấn qua CaseRepository."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.path = self.root / "web.zalocase.sqlite"
+        self.meta = write_case(self.path, result_with_web_storage())
+
+    def test_meta_counts_and_rows(self) -> None:
+        self.assertEqual(self.meta["web_storage_total"], 2)
+        self.assertEqual(self.meta["web_storage"]["counts"]["token"], 1)
+        store = CaseStore(self.path)
+        try:
+            rows = store.con.execute(
+                "SELECT kind, origin, key, category, seq, deleted, source FROM web_storage ORDER BY id").fetchall()
+        finally:
+            store.close()
+        self.assertEqual(rows[0][:4], ("local_storage", "https://zalo.me", "access_token", "token"))
+        self.assertEqual(rows[0][5], 0)
+        self.assertEqual(rows[1][5], 1)                       # cờ đã xoá được giữ nguyên
+        self.assertEqual(rows[1][3], "empty")
+
+    def test_repository_filters(self) -> None:
+        from zalo_analyzer.qt.infrastructure.case_repository import CaseRepository
+
+        repo = CaseRepository(self.root)
+        page = repo.web_storage_page(self.path, 0, 50)
+        self.assertEqual((page.total, len(page.rows)), (2, 2))
+        self.assertEqual(page.rows[0][2], "access_token")     # token xếp trước
+        self.assertEqual(repo.web_storage_page(self.path, 0, 50, flag="deleted").total, 1)
+        self.assertEqual(repo.web_storage_page(self.path, 0, 50, flag="token").total, 1)
+        self.assertEqual(repo.web_storage_page(self.path, 0, 50, kind="app_kv").total, 1)
+        found = repo.web_storage_page(self.path, 0, 50, text="access_token")
+        self.assertEqual((found.total, found.rows[0][1]), (1, "https://zalo.me"))
+
+    def test_old_case_without_table_returns_empty_page(self) -> None:
+        from zalo_analyzer.qt.infrastructure.case_repository import CaseRepository
+
+        con = sqlite3.connect(str(self.path))
+        con.execute("DROP TABLE web_storage")
+        con.commit()
+        con.close()
+        page = CaseRepository(self.root).web_storage_page(self.path, 0, 10)
+        self.assertEqual((page.total, page.rows), (0, []))
+
 class CaseStoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -45,8 +109,10 @@ class CaseStoreTests(unittest.TestCase):
     def test_meta_and_visible_columns(self):
         m = self.store.meta()
         self.assertEqual((m["message_count"], m["recovered_total"], m["recovered_deleted"], m["recovered_edited"],
-                          m["recovered_attr"]), (60, 3, 2, 1, 0))
-        self.assertEqual((m["recovered_sent"], m["recovered_seen"]), (0, 0))
+                          m["recovered_changed"]), (60, 3, 2, 1, 0))
+        # Bộ nhãn cũ ("Đã gửi"/"Đã xem") đã bỏ hẳn khỏi hồ sơ mới.
+        self.assertNotIn("recovered_sent", m)
+        self.assertNotIn("recovered_seen", m)
         self.assertEqual(m["accounts"], [{"id": 1, "name": "Chủ máy"}])
         self.assertIn("status", m["visible"])
         self.assertNotIn("metadata", m["visible"])           # cột rỗng bị ẩn

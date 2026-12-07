@@ -40,10 +40,22 @@ class ScanStats:
     bytes_total: int = 0
     bytes_selected: int = 0
     skipped_unsafe: int = 0
+    saw_manifest: bool = False   # có Manifest.db của sao lưu iTunes (dò luôn trong lượt quét)
 
 
 def _mb(n: int) -> str:
     return f"{n / 1024 / 1024:,.1f} MB"
+
+
+def _forget_members(tf: tarfile.TarFile) -> None:
+    """Bỏ danh sách TarInfo mà tarfile tự giữ lại sau mỗi mục.
+
+    TarFile.members tích lũy mọi mục đã đọc; ảnh điện thoại hàng trăm nghìn mục ngốn hàng trăm MB RAM
+    mà lượt quét không cần đến. Danh sách không có trong typeshed nên lấy qua getattr.
+    """
+    members = getattr(tf, "members", None)
+    if isinstance(members, list):
+        members.clear()
 
 
 class ArchiveReader:
@@ -84,6 +96,7 @@ class ArchiveReader:
                                 raise OSError("Không đọc được mục trong ảnh tar: " + m.name)
                             return handle
                         yield m.name, m.size, open_tar_member, min(raw.tell() / size, 1.0)
+                    _forget_members(tf)
 
     def _scan(self, predicate: Callable[[str], bool], dest: Path | None, reporter: Reporter,
               on_name: Callable[[str], None] | None = None, strip: int = 0) -> ScanStats:
@@ -97,6 +110,8 @@ class ArchiveReader:
                 continue
             if on_name:
                 on_name(rel)
+            if rel.rsplit("/", 1)[-1].lower() == "manifest.db":
+                stats.saw_manifest = True
             if predicate(rel.lower()):
                 stats.selected += 1
                 stats.bytes_selected += size

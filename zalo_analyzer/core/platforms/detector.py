@@ -8,6 +8,7 @@ from zalo_analyzer.config.constants import ANDROID_ZALO_SUFFIXES, IOS_FRONTBOARD
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.platforms.android import AndroidParser
 from zalo_analyzer.core.platforms.base import ZaloParser
+from zalo_analyzer.core.platforms.desktop import DesktopParser, desktop_root
 from zalo_analyzer.core.platforms.ios import IOSParser
 
 
@@ -18,7 +19,11 @@ class PlatformInfo:
     parser_cls: type[ZaloParser]
 
 
-def detect_platform(index: FsIndex) -> PlatformInfo | None:
+def detect_platform(index: FsIndex, folder: Path | None = None) -> PlatformInfo | None:
+    # Zalo Desktop trước tiên: thư mục ZaloData/Database/_production không bao giờ trùng Android/iOS.
+    root = desktop_root(index, Path(folder) if folder is not None else index.root)
+    if root is not None:
+        return PlatformInfo("desktop", root, DesktopParser)
     for suffix in ANDROID_ZALO_SUFFIXES:
         found = index.dirs_ending(suffix)
         if found:

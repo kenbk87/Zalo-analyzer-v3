@@ -23,6 +23,14 @@ _IOS_TOP_DBS = {IOS_PROFILE_DB.lower()}
 _IOS_DOC_DBS = {IOS_CHAT_DB.lower(), IOS_CHATGROUP_DB.lower()}
 _FRONTBOARD = "/" + IOS_FRONTBOARD_SUFFIX.lower() + "/"
 
+# Kho LevelDB: Lưu trữ web của WebView (Chromium/WebKit) và KV riêng của Zalo trên di động.
+_LDB_DATA_SUFFIXES = (".log", ".ldb", ".sst")
+_WEB_STORAGE_DIRS = ("/local storage/leveldb/", "/session storage/leveldb/", "/indexeddb/", "/localstorage/")
+_KV_STORE_DIRS = ("/documents/kvchat/", "/documents/kvs/", "/documents/kvwork/", "/documents/chat_dbs/",
+                  "/documents/globalsearch/", "/documents/instantexternalcachedata/")
+_MANIFEST_RE = re.compile(r"manifest-\d+$")
+_IOS_CONTAINER = "/containers/data/application/"
+
 
 def _core(base: str) -> str:
     for s in _SIDECARS:
@@ -31,13 +39,31 @@ def _core(base: str) -> str:
     return base
 
 
+def _is_leveldb_evidence(key: str, core: str) -> bool:
+    """Tệp của kho LevelDB (Lưu trữ web, KV riêng của Zalo) cần cho bước thu LevelDB."""
+    if not (any(f"/{s}/" in key for s in ANDROID_ZALO_SUFFIXES) or _IOS_CONTAINER in key
+            or "/zalodata/" in key):
+        return False
+    data = core == "current" or bool(_MANIFEST_RE.match(core)) or core.endswith(_LDB_DATA_SUFFIXES)
+    if any(folder in key for folder in _WEB_STORAGE_DIRS):
+        return data
+    if any(folder in key for folder in _KV_STORE_DIRS):
+        return data or core.endswith((".kv", ".kvs"))
+    return _IOS_CONTAINER in key and "/documents/" in key and core.endswith((".kv", ".kvs"))
+
+
 def is_zalo_relevant(key: str) -> bool:
     """key: đường dẫn chữ thường, phân tách bằng '/'. Gồm cả file -wal/-shm/-journal đi kèm DB."""
     k = "/" + key
     core = _core(key.rsplit("/", 1)[-1])
 
+    # Zalo Desktop (Windows/macOS): ZaloData/Database/_production/<UID>/Core/Message/*.db
+    if "/database/_production/" in k and core.endswith(SQLITE_SUFFIXES):
+        return True
+
     if any(f"/{s}/" in k for s in ANDROID_ZALO_SUFFIXES):
-        return core == ANDROID_MAIN_DB_NAME or core in _ANDROID_BINS or core.endswith(SQLITE_SUFFIXES)
+        return (core == ANDROID_MAIN_DB_NAME or core in _ANDROID_BINS or core.endswith(SQLITE_SUFFIXES)
+                or _is_leveldb_evidence(k, core))
 
     if _FRONTBOARD in k and core == IOS_APP_STATE_DB.lower():
         return True
@@ -45,7 +71,9 @@ def is_zalo_relevant(key: str) -> bool:
         return True
     if core in _IOS_DOC_DBS and "/documents/" in k:
         return True
-    return f"/{IOS_CHAT_DBS_DIR}/" in k and core.endswith(SQLITE_SUFFIXES)
+    if f"/{IOS_CHAT_DBS_DIR}/" in k and core.endswith(SQLITE_SUFFIXES):
+        return True
+    return _is_leveldb_evidence(k, core)
 
 
 class AttachmentCollector:

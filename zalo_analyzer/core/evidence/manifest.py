@@ -20,7 +20,7 @@ MANIFEST_VERSION = 1
 # case_store._upgrade_store_schema() và một test trong tests/test_case_schema.py.
 # case_store.check_case_schema() dùng số này để cảnh báo (tệp cũ hơn) hoặc từ
 # chối đọc (tệp mới hơn, cấu trúc có thể khác).
-CASE_SCHEMA_VERSION = 3
+CASE_SCHEMA_VERSION = 5
 
 
 def manifest_path(case: str | Path) -> Path:

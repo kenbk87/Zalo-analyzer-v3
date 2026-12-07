@@ -23,6 +23,7 @@ from ...components.cards import InfoBanner
 from ...dialogs.detail import RecordDetailDialog
 from ...dialogs.export import ExportDialog
 from ...job_listener import QtJobListener
+from ...status_filters import split_filter
 from ...theme.icons import make_icon
 from .cells import call_cells, contact_cells, fmt_int, message_cells
 from .columns import CALL_COLUMNS, CONTACT_COLUMNS, MESSAGE_COLUMNS, PAGE_SIZE
@@ -211,7 +212,7 @@ class ExplorerPage(QWidget):
         source = meta.get("source_dir") or "—"
         self.banner.setText(
             f"Nguồn: {source}. Bản ghi phục hồi gồm {deleted} đã xóa, "
-            f"{edited} đã sửa — lọc ở cột Trạng thái.")
+            f"{edited} đã sửa — lọc theo Trạng thái hoặc chiều Gửi/Nhận.")
         self.banner.setVisible(True)
 
     def _reload(self) -> None:
@@ -224,14 +225,16 @@ class ExplorerPage(QWidget):
         kind = ("messages", "contacts", "calls")[max(0, self.tabs.currentIndex())]
         offset = len(tab.rows) if append else 0
         text = tab.search.text().strip()
-        status = tab.status.currentData() if kind == "messages" else None
+        selected = tab.status.currentData() if kind == "messages" else None
+        status, direction = split_filter(selected)
         tz = self._ctx.tz_hours
         self._busy = True
         tab.set_busy(True)
         try:
             repo = self._ctx.case_repo
             if kind == "messages":
-                result = repo.messages_page(self._case, offset, PAGE_SIZE, text, status, tz)
+                result = repo.messages_page(self._case, offset, PAGE_SIZE, text, status, tz,
+                                            direction=direction)
             elif kind == "contacts":
                 result = repo.contacts_page(self._case, offset, PAGE_SIZE, text, tz)
             else:

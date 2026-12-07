@@ -1,11 +1,13 @@
+import io
 import tarfile
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from tests.test_core import SAMPLE, TS, make_db
-from zalo_analyzer.core.evidence.archive import safe_relative
+from zalo_analyzer.core.evidence.archive import ArchiveReader, safe_relative
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
 from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
@@ -98,6 +100,58 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(PlatformNotFoundError):
             AnalysisService().run_archive(p, self.root / "work")
 
+class ManifestScanTests(unittest.TestCase):
+    """Ảnh 68 GB: Manifest.db phải được dò ngay trong lượt quét, không liệt kê cả ảnh trước."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        stage = self.root / "stage"
+        self.files = build_stage(stage)
+        self.stage = stage
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _tar(self, name: str, extra: dict[str, bytes]) -> Path:
+        p = self.root / name
+        with tarfile.open(p, "w") as tf:
+            for key, data in extra.items():
+                info = tarfile.TarInfo(key)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        return p
+
+    def test_scan_flags_manifest_db(self):
+        p = self._tar("backup.tar", {"Manifest.db": b"sqlite", "Info.plist": b"x"})
+        dest = self.root / "out"
+        stats = ArchiveReader(p).extract_selected(is_zalo_relevant, dest)
+        self.assertTrue(stats.saw_manifest)
+        self.assertEqual(stats.selected, 0)
+
+    def test_zalo_tar_does_not_list_all_members(self):
+        p = self.root / "img.tar"
+        with tarfile.open(p, "w") as tf:
+            for f in self.files:
+                tf.add(f, f.relative_to(self.stage).as_posix())
+        boom = mock.patch.object(ArchiveReader, "member_names",
+                                 side_effect=AssertionError("không được liệt kê cả ảnh"))
+        with boom:
+            result, work = AnalysisService().run_archive(p, self.root / "work")
+        self.assertEqual(len(result.messages), 1)
+        self.assertTrue((work / PREFIX / "data/data/com.zing.zalo/databases/111/222.db").is_file())
+
+    def test_backup_tar_routes_to_itunes_path(self):
+        p = self._tar("backup.tar", {"Manifest.db": b"sqlite", "00/aa": b"data"})
+        svc = AnalysisService()
+        itunes = mock.patch.object(AnalysisService, "_run_itunes_from_archive",
+                                   autospec=True, return_value=("BACKUP", self.root))
+        listing = mock.patch.object(ArchiveReader, "member_names",
+                                    side_effect=AssertionError("không được liệt kê cả ảnh"))
+        with itunes as patched, listing:
+            self.assertEqual(svc.run_archive(p, self.root / "work"), ("BACKUP", self.root))
+        self.assertEqual(patched.call_count, 1)
+
 
 class SelectionTests(unittest.TestCase):
     def test_predicate(self):
@@ -108,6 +162,25 @@ class SelectionTests(unittest.TestCase):
                "private/var/mobile/containers/data/application/u/documents/chat.sqlite"]
         no = ["data/data/com.other/databases/a.db", "data/data/com.zing.zalo/cache/a.jpg",
               "private/var/mobile/library/frontboard/other.plist", "sdcard/a.db"]
+        for k in yes:
+            self.assertTrue(is_zalo_relevant(k), k)
+        for k in no:
+            self.assertFalse(is_zalo_relevant(k), k)
+
+
+    def test_leveldb_evidence_is_selected(self):
+        # Kho LevelDB của Zalo (KV ứng dụng iOS) và Lưu trữ web của WebView phải được giữ lại.
+        yes = ["private/var/mobile/containers/data/application/u/documents/kvchat/chatseen/129481103/current",
+               "private/var/mobile/containers/data/application/u/documents/kvchat/chatseen/129481103/000003.log",
+               "private/var/mobile/containers/data/application/u/documents/kvchat/chatseen/129481103/manifest-000012",
+               "private/var/mobile/containers/data/application/u/documents/kvs/sticker_shared.kv/000004.ldb",
+               "private/var/mobile/containers/data/application/u/documents/chat_dbs/zdb.kvs/current",
+               "data/data/com.zing.zalo/app_webview/default/local storage/leveldb/000003.ldb",
+               "data/data/com.zing.zalo/app_webview/default/indexeddb/https_zalo.me_0.indexeddb.leveldb/000005.log"]
+        no = ["private/var/mobile/containers/data/application/u/documents/kvchat/chatseen/129481103/lock",
+              "private/var/mobile/library/webkit/websitedata/x/0/blob",
+              "data/data/com.other/app_webview/default/local storage/leveldb/000003.ldb",
+              "data/data/com.zing.zalo/app_webview/default/local storage/leveldb/000003.tmp"]
         for k in yes:
             self.assertTrue(is_zalo_relevant(k), k)
         for k in no:

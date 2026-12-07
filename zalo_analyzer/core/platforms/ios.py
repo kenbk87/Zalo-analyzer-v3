@@ -17,16 +17,11 @@ from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseR
 from zalo_analyzer.core.parsers.binnet import render_binnet
 from zalo_analyzer.core.parsers.bplist import BPlistError, parse_bplist
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
-from zalo_analyzer.core.platforms.common import (
+from zalo_analyzer.core.platforms.common import read_conversation_dbs
+from zalo_analyzer.core.platforms.contacts import discover_phones, normalize_phone, recover_contacts
+from zalo_analyzer.core.platforms.tables import convert_rows, emit_messages, load_table, recovered_messages
+from zalo_analyzer.core.platforms.values import (
     conversation_id_from_filename,
-    convert_rows,
-    discover_phones,
-    emit_messages,
-    load_table,
-    normalize_phone,
-    read_conversation_dbs,
-    recover_contacts,
-    recovered_messages,
     relative_source,
     safe_query,
     to_int,
