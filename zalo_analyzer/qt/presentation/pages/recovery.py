@@ -184,6 +184,12 @@ class RecoveryPage(QWidget):
         self.case_lbl.setText(self._case.name)
         self._reload()
 
+    def clear_case(self) -> None:
+        """Bỏ hồ sơ đang xem (dùng khi đổi/đăng xuất tài khoản)."""
+        self._case = None
+        self.case_lbl.setText("Chưa chọn hồ sơ")
+        self._reload()
+
     def current_case(self) -> Path | None:
         return self._case
 

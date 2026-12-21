@@ -4,6 +4,7 @@ Dữ liệu lớn (hàng triệu tin nhắn) không đi qua pickle: được ghi
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 from datetime import datetime
@@ -52,6 +53,29 @@ def _join_hash(hasher: threading.Thread, box: dict, reporter: Reporter) -> None:
             reporter.emit(float(box.get("pct", 0.0)))
             hasher.join(0.5)
     reporter.emit(100.0)
+
+
+def _export_progress(rp: Reporter, lo: float, hi: float, label: str = "Đang xuất dữ liệu"):
+    """Ánh xạ tiến độ ghi tệp (0..100) vào đoạn [lo, hi] của tác vụ xuất."""
+    last = [-1]
+    emitted = [-1]
+
+    def report(pct: float) -> None:
+        try:
+            value = max(0.0, min(100.0, float(pct)))
+        except (TypeError, ValueError):
+            return
+        overall = lo + (hi - lo) * value / 100.0
+        whole = int(overall)
+        if whole != emitted[0]:      # gộp sự kiện: hàng nghìn tệp không làm nghẽn hàng đợi giao diện
+            emitted[0] = whole
+            rp.emit(overall)
+        step = int(overall // 5) * 5
+        if step != last[0]:
+            last[0] = step
+            rp.status(f"{label}… {step}%")
+
+    return report
 
 
 def _case_path(source: Path, case_dir: Path, case_name: str = "") -> Path:
@@ -126,6 +150,8 @@ def analyze_job(rp: Reporter, p: dict) -> dict:
     writer = CaseWriter(case, rp)      # ghi từng hội thoại ngay khi đọc xong, không gom hết vào RAM
     try:
         svc = AnalysisService(rp, audit)
+        # Ảnh nén có mật khẩu: ghi lại để lúc xuất còn mở được tệp đính kèm bên trong ảnh.
+        writer.archive_password = backup_password
         result, folder = svc.run_source(source, p["work_dir"], recover,
                                         bool(p.get("full_extract")), sink=writer.add,
                                         backup_password=backup_password, secret=desktop_uin)
@@ -201,11 +227,25 @@ def export_job(rp: Reporter, p: dict) -> dict:
     dataset = p.get("dataset") or "messages"
     if dataset not in DATASETS:
         raise ValueError(f"Loại dữ liệu không hỗ trợ: {dataset}")
+    owner_dir = str(p.get("owner_dir") or "").strip()
+    if owner_dir:
+        try:
+            Path(p["case_path"]).resolve().relative_to(Path(owner_dir).resolve())
+        except (OSError, ValueError) as exc:
+            raise PermissionError(
+                "Chỉ được xuất hồ sơ thuộc thư mục của tài khoản đang đăng nhập") from exc
+    rp.emit(1)
     before = len(p["audit"])
     audit = AuditLog.from_entries(p["audit"])
     svc = ExportService(audit, rp)
+    fallbacks: list[Path] = []
+    fallback_dir = str(p.get("fallback_dir") or "").strip()
+    if fallback_dir:
+        fallbacks.append(Path(fallback_dir))
     tz = p["tz"]
     store = CaseStore(p["case_path"])
+    att_files: list[str] = []      # đường dẫn thật của tệp đính kèm từng tin nhắn (để sao chép đúng tệp)
+    att_refs: list[tuple[int, str]] = []   # cặp (nguồn, đường dẫn tương đối) khi ảnh gốc không còn trên đĩa
     try:
         meta = store.meta()
         common = {
@@ -223,27 +263,55 @@ def export_job(rp: Reporter, p: dict) -> dict:
             common.update(RecoveryCoverage.from_meta(meta["recovery"]).info_pairs())
         if dataset == "messages":
             rp.log("Đang đếm bản ghi trong cơ sở dữ liệu kết quả...")
+            rp.status("Đang đếm bản ghi trong cơ sở dữ liệu kết quả…")
             total = store.count(Query(), tz)
+            rp.emit(5)
+            # Cột "File đính kèm" có thể chưa được bật khi phân tích (lúc đó chưa dò được tệp nào) nhưng lại có
+            # tệp khi xuất: bật cột này cho báo cáo thay vì im lặng bỏ đi liên kết vừa sao chép.
+            visible = dict(store.meta()).get("visible") or []
+            if "attachment" not in visible:
+                update_meta(p["case_path"], {"visible": [*visible, "attachment"]})
             headers = ["STT", *store.labels(tz)]     # page() đã kèm số thứ tự ở đầu mỗi dòng
             # Vụ việc lớn: ghi theo lô để RAM chỉ còn một trang; nhỏ: dựng DataFrame để giữ định dạng đầy đủ.
+            rp.status("Đang chuẩn bị dữ liệu xuất…")
             df = store.to_dataframe(tz) if total <= SMALL_EXPORT else None
             links = store.attachment_links() if p.get("with_attachments") else None
+            if p.get("with_attachments"):
+                att_files = store.attachment_files()
+                if not att_files:
+                    att_refs = store.attachment_ref_pairs()
             info = {**common, "Số tin nhắn": total, "Tin nhắn phục hồi": meta.get("recovered_total", 0)}
+            rp.emit(10)
+            progress = _export_progress(rp, 10, 85)
+            progress(0.0)          # hiện trạng thái xuất ngay, không để thanh đứng ở 10%
             if df is not None:
-                out = svc.export_messages(df, p["dest"], p["fmt"], info, links=links)
+                out = svc.export_messages(df, p["dest"], p["fmt"], info, links=links,
+                                          progress=progress, fallbacks=fallbacks)
             else:
                 rp.log(f"{total} tin nhắn: xuất theo từng lô để không dùng hết bộ nhớ...")
-                out = svc.export_by_batches(headers, rows_in_pages(store, tz), p["dest"], p["fmt"], info, links=links)
+                out = svc.export_by_batches(headers, rows_in_pages(store, tz), p["dest"], p["fmt"],
+                                            info, links=links, total_rows=total,
+                                            progress=progress, fallbacks=fallbacks)
         elif dataset == "contacts":
             rows = store.contacts(tz, limit=None, raw=True)
             headers = ["Zalo ID", "Tên", "Điện thoại", "Tin nhắn", "Đã gửi", "Tin cuối", "Nguồn"]
             info = {**common, "Số liên hệ": len(rows)}
-            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo contacts")
+            rp.emit(10)
+            progress = _export_progress(rp, 10, 85)
+            progress(0.0)
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info,
+                                        stem="Zalo contacts", total_rows=len(rows),
+                                        progress=progress, fallbacks=fallbacks)
         elif dataset == "calls":
             rows = [row[1:] for row in store.calls(tz, limit=None)]     # bỏ msg_id nội bộ
             headers = ["Thời gian", "Hướng", "Liên hệ", "Zalo ID", "Loại", "Thời lượng", "Kết quả", "Nguồn"]
             info = {**common, "Số cuộc gọi": len(rows)}
-            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo calls")
+            rp.emit(10)
+            progress = _export_progress(rp, 10, 85)
+            progress(0.0)
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info,
+                                        stem="Zalo calls", total_rows=len(rows),
+                                        progress=progress, fallbacks=fallbacks)
         elif dataset == "profile":
             uid = str(p.get("profile_uid") or "")
             profile = store.contact_profile(uid, tz)
@@ -261,14 +329,24 @@ def export_job(rp: Reporter, p: dict) -> dict:
                     "Từ": profile.get("first") or "—", "Đến": profile.get("last") or "—"}
             safe_uid = re.sub(r"[^\w.-]+", "_", uid).strip("_") or "contact"
             stem = f"Zalo profile {safe_uid}"
-            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem=stem)
+            rp.emit(10)
+            progress = _export_progress(rp, 10, 85)
+            progress(0.0)
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info,
+                                        stem=stem, total_rows=len(rows),
+                                        progress=progress, fallbacks=fallbacks)
         elif dataset == "conversations":
             summary = meta.get("summary") or []
             rows = [(str(cid), name or "", count, format_ms(first, tz), format_ms(last, tz))
                     for cid, name, count, first, last in summary]
             headers = ["Zalo ID", "Hội thoại", "Số tin nhắn", "Bắt đầu", "Kết thúc"]
             info = {**common, "Số hội thoại": len(rows)}
-            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo conversations")
+            rp.emit(10)
+            progress = _export_progress(rp, 10, 85)
+            progress(0.0)
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info,
+                                        stem="Zalo conversations", total_rows=len(rows),
+                                        progress=progress, fallbacks=fallbacks)
         else:  # logs: xuất đúng những dòng đang thấy ở tab Nhật ký
             lines = (p.get("log_text") or "").splitlines()
             while lines and not lines[-1].strip():
@@ -279,16 +357,63 @@ def export_job(rp: Reporter, p: dict) -> dict:
             rows = [(i, line) for i, line in enumerate(lines, 1)]
             headers = ["STT", "Nội dung nhật ký"]
             info = {**common, "Số dòng nhật ký": len(rows)}
-            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info, stem="Zalo audit_log")
+            rp.emit(10)
+            progress = _export_progress(rp, 10, 85)
+            progress(0.0)
+            out = svc.export_by_batches(headers, [rows], p["dest"], p["fmt"], info,
+                                        stem="Zalo audit_log", total_rows=len(rows),
+                                        progress=progress, fallbacks=fallbacks)
     finally:
         store.close()
+    # Thư mục đích thật sự đã ghi được (có thể khác thư mục đã chọn nếu bị chặn quyền).
+    out_dir = Path(out).parent
     attachments = attachments_from_meta(meta)
-    if dataset == "messages" and p.get("with_attachments") and attachments:
-        n = svc.copy_attachments(attachments, p["dest"])
-        rp.log(f"Đã sao chép {n} tệp đính kèm")
-    audit.write(Path(p["dest"]) / "audit_log.json")
+    copied_attachments = 0
+    if dataset == "messages" and p.get("with_attachments") and (attachments or att_refs):
+        copy_progress = _export_progress(rp, 85, 98, "Đang sao chép tệp đính kèm")
+        copy_progress(0.0)
+        n = svc.copy_attachments(attachments, out_dir, att_files,
+                                 archive_password=str(meta.get("archive_password") or ""),
+                                 refs=att_refs, progress=copy_progress)
+        copied_attachments = int(n or 0)
+        if n:
+            rp.log(f"Đã sao chép {n} tệp đính kèm (xem thư mục Attachments)")
+        else:
+            rp.log("Không tìm thấy tệp đính kèm nào của các tin nhắn trong nguồn đã thu thập")
+        copy_progress(100.0)
+    else:
+        rp.emit(95)
+    audit.write(out_dir / "audit_log.json")
+    # Lưu lịch sử xuất để người dùng biết dữ liệu đã ghi vào đâu.
+    try:
+        history_path = out_dir / "export_history.json"
+        entry = {
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "dataset": dataset,
+            "file": str(out),
+            "folder": str(out_dir),
+            "attachments": copied_attachments,
+        }
+        existing: list[dict] = []
+        if history_path.is_file():
+            try:
+                existing = json.loads(history_path.read_text(encoding="utf-8"))
+                if not isinstance(existing, list):
+                    existing = []
+            except (OSError, ValueError):
+                existing = []
+        existing.append(entry)
+        history_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2),
+                                encoding="utf-8")
+        rp.log(f"Đã lưu lịch sử xuất vào {history_path}")
+    except OSError:
+        pass
+    rp.emit(99)
     rp.log("Đã trích xuất xong")
-    return {"dest": p["dest"], "file": str(out), "audit_new": audit.entries[before:]}
+    rp.emit(100)
+    chosen = Path(p["dest"])
+    reported_dest = p["dest"] if out_dir == chosen else str(out_dir)
+    return {"dest": reported_dest, "file": str(out), "audit_new": audit.entries[before:]}
 
 
 def extract_file_job(rp: Reporter, p: dict) -> dict:

@@ -7,6 +7,7 @@ lúc nào để phát hiện ảnh gốc bị đổi hoặc chuỗi audit bị s
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -104,14 +105,16 @@ def read_manifest(case: str | Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _hash_file(path: Path) -> str:
-    return sha256_file(path)
+def _hash_file(path: Path, progress: Callable[[float], None] | None = None) -> str:
+    return sha256_file(path, progress)
 
 
-def verify_case_manifest(case: str | Path) -> dict:
+def verify_case_manifest(case: str | Path,
+                         progress: Callable[[float], None] | None = None) -> dict:
     """Kiểm tra manifest, ảnh gốc và chuỗi hash audit.
 
     Trả về dict ổn định để UI hiển thị: status, ok, message, các hash liên quan.
+    `progress` (nếu có) nhận phần trăm (0..100) của bước băm ảnh gốc.
     Không bao giờ ném lỗi vì một hồ sơ hỏng không được làm sập ứng dụng.
     """
     case_path = Path(case)
@@ -144,7 +147,7 @@ def verify_case_manifest(case: str | Path) -> dict:
         result.update({"source": source_text, "expected_sha256": expected})
         if source_text and Path(source_text).is_file() and expected:
             try:
-                actual = _hash_file(Path(source_text))
+                actual = _hash_file(Path(source_text), progress)
             except OSError as exc:
                 result["message"] = f"Không băm được ảnh gốc: {exc}"
                 return result
@@ -178,7 +181,7 @@ def verify_case_manifest(case: str | Path) -> dict:
                        "message": "Ảnh gốc là thư mục; chỉ kiểm tra được audit."})
         return result
     try:
-        actual = _hash_file(source)
+        actual = _hash_file(source, progress)
     except OSError as exc:
         result["message"] = f"Không băm được ảnh gốc: {exc}"
         return result

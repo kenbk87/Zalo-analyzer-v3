@@ -117,14 +117,16 @@ class AppHeader(QFrame):
     def set_theme_icon(self, dark: bool) -> None:
         self.theme_btn.setIcon(make_icon("sun" if dark else "moon"))
 
-    def set_account(self, email: str = "", signed_in: bool = False) -> None:
+    def set_account(self, email: str = "", signed_in: bool = False,
+                    role_label: str = "") -> None:
         """Cập nhật nút tài khoản sau khi đăng nhập / đăng xuất."""
         if signed_in and email:
             local = email.split("@", 1)[0]
             text = local if len(local) <= 18 else local[:17] + "…"
             self.account_btn.setText(text)
+            role_line = f"\nVai trò: {role_label}" if role_label else ""
             self.account_btn.setToolTip(
-                f"Đang đăng nhập: {email}\nBấm để đăng xuất hoặc mở Cài đặt")
+                f"Đang đăng nhập: {email}{role_line}\nBấm để đăng xuất hoặc mở Cài đặt")
         else:
             self.account_btn.setText("Đăng nhập")
             self.account_btn.setToolTip(

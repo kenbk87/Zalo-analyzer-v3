@@ -17,6 +17,8 @@ NAV_ITEMS = [
     SidebarItem("recovery", "Phục hồi dữ liệu", "recovery", "Phân tích"),
     SidebarItem("web_storage", "Lưu trữ web", "storage", "Phân tích"),
     SidebarItem("reports", "Báo cáo", "reports", "Hệ thống"),
+    SidebarItem("messages", "Tin nhắn", "bell", "Hệ thống"),
+    SidebarItem("accounts", "Tài khoản", "user", "Hệ thống"),
     SidebarItem("settings", "Cài đặt", "settings", "Hệ thống"),
 ]
 
@@ -33,6 +35,10 @@ PAGE_META = {
                     "Kho LevelDB của Zalo: Local Storage, IndexedDB và KV ứng dụng (token, cấu hình, "
                     "bản ghi đã bị ghi đè)."),
     "reports": ("Báo cáo", "Sinh báo cáo .docx từ metadata vụ việc."),
+    "messages": ("Tin nhắn",
+                 "Nhắn tin giữa quản trị viên và các tài khoản người dùng."),
+    "accounts": ("Tài khoản & phân quyền",
+                 "Quản lý tài khoản đăng nhập và vai trò (chỉ quản trị viên)."),
     "settings": ("Cài đặt", "Giao diện, múi giờ và vị trí dữ liệu."),
 }
 

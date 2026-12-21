@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtGui import QFont, QGuiApplication, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -109,3 +111,62 @@ class ExportDialog(QDialog):
             return
         self.accept()
 
+
+class LogDialog(QDialog):
+    """Nhật ký của một tác vụ (xuất dữ liệu, tạo báo cáo).
+
+    Trước đây trang Dữ liệu vụ việc báo "Xuất dữ liệu thất bại — xem chi tiết trong nhật ký" nhưng
+    không có nhật ký nào để xem: nội dung lỗi bị bỏ đi. Hộp thoại này hiện đúng các dòng đó.
+    """
+
+    def __init__(self, title: str, lines: list[str], failed: bool = False,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumSize(760, 440)
+        self.setObjectName("PageRoot")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+        head = QLabel(title)
+        head.setObjectName("PageTitle")
+        layout.addWidget(head)
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        font = QFont("Consolas")
+        font.setStyleHint(QFont.Monospace)
+        self.view.setFont(font)
+        self.view.setPlainText("\n".join(lines) or "(không có dòng nhật ký nào)")
+        layout.addWidget(self.view, 1)
+        if failed:
+            # Lỗi hiện ngay trong hộp thoại, người dùng không phải đi tìm log trên đĩa.
+            self.view.moveCursor(QTextCursor.End)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.btn_copy = QPushButton("Sao chép nhật ký")
+        self.btn_copy.clicked.connect(self._copy)
+        self.btn_close = QPushButton("Đóng")
+        self.btn_close.setObjectName("PrimaryButton")
+        self.btn_close.clicked.connect(self.accept)
+        buttons.addWidget(self.btn_copy)
+        buttons.addWidget(self.btn_close)
+        layout.addLayout(buttons)
+
+    def append_line(self, line: str) -> None:
+        """Nối thêm một dòng nhật ký khi tác vụ vẫn đang chạy."""
+        text = str(line or "")
+        if not text:
+            return
+        if self.view.toPlainText() == "(không có dòng nhật ký nào)":
+            self.view.setPlainText(text)
+        else:
+            self.view.appendPlainText(text)
+        self.view.moveCursor(QTextCursor.End)
+
+    def text(self) -> str:
+        return self.view.toPlainText()
+
+    def _copy(self) -> None:
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.text())

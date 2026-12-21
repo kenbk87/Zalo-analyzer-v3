@@ -44,6 +44,9 @@ class AnalyzePage(QWidget):
 
     analyze_completed = Signal(str)   # case_path
 
+    # MainWindow gán hàm kiểm tra quyền theo vai trò; None = không chặn (test).
+    require_permission = None
+
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PageRoot")
@@ -177,6 +180,9 @@ class AnalyzePage(QWidget):
             self.source_edit.setText(path)
 
     def _start(self) -> None:
+        check = self.require_permission
+        if callable(check) and not check("analyze_mobile"):
+            return
         if self._busy or self._probe_inflight:
             return
         text = self.source_edit.text().strip()

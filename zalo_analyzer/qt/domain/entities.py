@@ -225,6 +225,7 @@ class ExportRequest:
     profile_uid: str = ""
     log_text: str = ""
     user: str = ""  # email người xuất (ghi vào audit log của vụ việc)
+    owner_dir: Path | None = None  # thư mục hồ sơ của tài khoản đang đăng nhập
 
 
 @dataclass(frozen=True)
@@ -235,6 +236,7 @@ class ReportRequest:
     template: str = ""  # rỗng = dùng mẫu báo cáo trong dự án
     tz_hours: float = 7.0
     user: str = ""  # email người tạo báo cáo
+    owner_dir: Path | None = None  # thư mục hồ sơ của tài khoản đang đăng nhập
 
 
 # --------------------------------------------------------------------------- #

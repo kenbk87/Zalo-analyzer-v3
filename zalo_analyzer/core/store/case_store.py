@@ -9,6 +9,7 @@ Các cột *_l là bản chữ thường của cột văn bản để tìm kiế
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -134,15 +135,15 @@ BATCH = 20_000
 SUMMARY_LIMIT = 5000
 
 _COLUMNS = ["id", "ts", "direction", "status", "note", "sender_name", "receiver_name", "content", "attachment",
-            "attachment_ref", "conversation_name", "sender_id", "conversation_id", "local_path", "binnet",
-            "binnet_detail", "binnet_raw", "metadata", "origin", "source",
+            "attachment_ref", "attachment_path", "conversation_name", "sender_id", "conversation_id", "local_path",
+            "binnet", "binnet_detail", "binnet_raw", "metadata", "origin", "source",
             "sender_name_l", "receiver_name_l", "conversation_name_l", "content_l"]
 _DDL = """
 CREATE TABLE messages (
   id INTEGER PRIMARY KEY, ts INTEGER, direction TEXT, status TEXT, note TEXT, sender_name TEXT, receiver_name TEXT,
-  content TEXT, attachment TEXT, attachment_ref TEXT, conversation_name TEXT, sender_id TEXT, conversation_id TEXT,
-  local_path TEXT, binnet TEXT, binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT, source TEXT,
-  sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
+  content TEXT, attachment TEXT, attachment_ref TEXT, attachment_path TEXT, conversation_name TEXT, sender_id TEXT,
+  conversation_id TEXT, local_path TEXT, binnet TEXT, binnet_detail TEXT, binnet_raw BLOB, metadata TEXT, origin TEXT,
+  source TEXT, sender_name_l TEXT, receiver_name_l TEXT, conversation_name_l TEXT, content_l TEXT);
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE contacts (uid INTEGER PRIMARY KEY, name TEXT, phone TEXT, messages INTEGER, sent INTEGER,
                        last_ts INTEGER, source TEXT);
@@ -236,9 +237,16 @@ class CaseWriter:
         self.path, self.reporter = path, reporter
         self._lock = threading.Lock()
         self._seq = 0
+        # Mật khẩu ảnh nén nguồn (nếu có): quyết định cách mở lại tệp đính kèm đã ghi trong meta.
+        self.archive_password: str = ""
         self.con = sqlite3.connect(str(path), check_same_thread=False)
         self.con.execute("PRAGMA journal_mode=OFF")
         self.con.execute("PRAGMA synchronous=OFF")
+        # File tạm để sắp xếp đặt ngay cạnh case DB: thư mục TEMP của Windows có thể bị chặn quyền,
+        # khi đó SQLite báo "unable to open database file" giữa lúc ghi kết quả.
+        temp_dir = str(path.parent.resolve()).replace("'", "''")
+        with contextlib.suppress(sqlite3.Error):
+            self.con.execute(f"PRAGMA temp_store_directory = '{temp_dir}'")
         self.con.execute("PRAGMA temp_store=FILE")      # sắp xếp bằng file tạm, không chiếm RAM
         self.con.executescript(_DDL)
         self.con.executescript(_STAGE_DDL)
@@ -278,9 +286,15 @@ class CaseWriter:
         by_status: dict[str, int] = {}
         call_total = call_out = call_missed = 0
         conv: dict[tuple, list] = {}         # (conversation_id, tên) -> [số tin, ts đầu, ts cuối]
-        cur = con.execute("SELECT ts, account_id, status, note, sender_id, receiver_id, conversation_id, content,"
-                          " local_path, binnet, binnet_detail, binnet_raw, metadata, origin, source"
-                          " FROM _stage ORDER BY (ts IS NULL), ts, seq")
+        stage_query = ("SELECT ts, account_id, status, note, sender_id, receiver_id, conversation_id, content,"
+                       " local_path, binnet, binnet_detail, binnet_raw, metadata, origin, source"
+                       " FROM _stage ORDER BY (ts IS NULL), ts, seq")
+        try:
+            cur = con.execute(stage_query)
+        except sqlite3.OperationalError:
+            # Không tạo được file tạm (thư mục tạm bị chặn/hết chỗ): sắp xếp trong RAM thay vì bỏ cả vụ việc.
+            con.execute("PRAGMA temp_store=MEMORY")
+            cur = con.execute(stage_query)
         written = 0
         last_note = [0.0]
         reporter.log(f"Đang sắp xếp {total:,} tin nhắn theo thời gian...")
@@ -314,7 +328,13 @@ class CaseWriter:
                     call_batch.append((written, ts, "out" if outgoing else "in", sid(peer_id), peer_name,
                                        kind_label, call.duration, result_label, call.reason, status, origin,
                                        sid(conversation_id), peer_name.lower(), kind_label.lower(), result_label.lower()))
-                attachment, ref = resolve_attachment(local_path, files, have_sources)
+                attachment, ref = resolve_attachment(local_path, files, have_sources, result.source_dir)
+                att_path = None
+                if ref is not None:
+                    idx, rel = ref.split("\t", 1)
+                    base = result.attachments[int(idx)].path
+                    if base is not None:
+                        att_path = base / rel
                 if direction:
                     flags["direction"] = True
                 if attachment:
@@ -352,7 +372,8 @@ class CaseWriter:
                         st[1] += 1
                         if ts is not None and ts > st[2]:
                             st[2] = ts
-                batch.append((written, ts, direction, status, note, sn, rn, content, attachment, ref, cn,
+                batch.append((written, ts, direction, status, note, sn, rn, content, attachment, ref,
+                              str(att_path) if att_path else None, cn,
                               sid(sender_id), sid(conversation_id), local_path, binnet, binnet_detail,
                               binnet_raw, metadata, origin, source,
                               sn.lower(), rn.lower(), cn.lower(), content.lower()))
@@ -411,6 +432,8 @@ class CaseWriter:
                              "archive": str(a.archive) if a.archive else None, "archive_prefix": a.archive_prefix}
                             for a in result.attachments],
             "summary": summary, "first_ts": first, "last_ts": last, "warnings": result.warnings,
+            # Mật khẩu ảnh nén nguồn: có thì lúc xuất mới mở được tệp đính kèm nằm trong ảnh.
+            "archive_password": self.archive_password,
         }
         meta.update(extra_meta or {})
         con.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v, ensure_ascii=False)) for k, v in meta.items()])
@@ -1124,6 +1147,32 @@ class CaseStore:
             return None
         return dest if dest.is_file() else None
 
+    def _has_column(self, table: str, column: str) -> bool:
+        """Cột có tồn tại trong bảng không (hồ sơ cũ thiếu cột mới, KHÔNG tự sửa tệp bằng chứng)."""
+        key = (table.lower(), column.lower())
+        cached = self.__dict__.setdefault("_columns_cache", {})
+        if key not in cached:
+            try:
+                cached[key] = any(str(row[1]).lower() == column.lower()
+                                  for row in self.con.execute(f'PRAGMA table_info("{table}")'))
+            except sqlite3.Error:
+                cached[key] = False
+        return bool(cached[key])
+
+    def attachment_ref_pairs(self) -> list[tuple[int, str]]:
+        """Mọi cặp (chỉ số nguồn đính kèm, đường dẫn tương đối) mà tin nhắn trỏ tới (để sao chép đúng tệp)."""
+        out: list[tuple[int, str]] = []
+        for (ref,) in self.con.execute(
+                "SELECT attachment_ref FROM messages WHERE COALESCE(attachment_ref, '') != ''"):
+            idx, sep, rel = str(ref).partition("\t")
+            if not sep or not rel:
+                continue
+            try:
+                out.append((int(idx), rel))
+            except ValueError:
+                continue
+        return out
+
     def attachment_refs(self, ids: list[int]) -> dict[int, tuple[int, str]]:
         """{id: (chỉ số nguồn, đường dẫn tương đối)} cho các tin có tệp đính kèm trong ảnh (dùng tạo ảnh thu nhỏ)."""
         if not ids:
@@ -1137,15 +1186,38 @@ class CaseStore:
         return out
 
     def attachment_links(self) -> list[str | None]:
-        """Theo thứ tự id: đường dẫn tương đối tới file trong thư mục xuất (Attachments/<nhãn>/<đường dẫn>)."""
+        """Theo thứ tự id: đường dẫn tương đối tới file trong thư mục xuất (Attachments/<nhãn>/<đường dẫn>).
+
+        Khớp TỪNG DÒNG với `to_dataframe` / `rows_in_pages` (cùng thứ tự id) nhờ đọc kèm id: trước đây hai
+        danh sách chỉ khớp khi mọi dòng đều có tệp đính kèm.
+        """
         labels = [a["label"] for a in self.meta().get("attachments", [])]
-        out: list[str | None] = []
-        for (ref,) in self.con.execute("SELECT attachment_ref FROM messages ORDER BY id"):
-            if ref:
-                idx, rel = ref.split("\t", 1)
-                out.append(f"Attachments/{labels[int(idx)]}/{rel}")
-            else:
-                out.append(None)
+        links: dict[int, str] = {}
+        for row_id, ref in self.con.execute("SELECT id, attachment_ref FROM messages WHERE attachment_ref IS NOT NULL"):
+            idx, rel = ref.split("\t", 1)
+            links[row_id] = f"Attachments/{labels[int(idx)]}/{rel}"
+        return [links.get(row_id) for (row_id,) in self.con.execute("SELECT id FROM messages ORDER BY id")]
+
+    def attachment_files(self) -> list[str]:
+        """Đường dẫn THẬT của tệp đính kèm mà từng tin nhắn đã đối chiếu được (bỏ qua dòng không có).
+
+        Dùng khi xuất: sao chép đúng tệp của từng tin thay vì cả thư mục media - với Zalo PC (tên tệp là mã
+        băm) và với ảnh điện thoại có nhiều thư mục media trùng tên tệp, đây là cách duy nhất chắc chắn đúng.
+        """
+        # Hồ sơ ghi bằng bản cũ chưa có cột `attachment_path` (không tự sửa tệp bằng chứng khi chỉ đọc):
+        # đọc cột nào có, thiếu thì đoán lại theo tên tệp trong từng nguồn đính kèm.
+        paths = [row[0] for row in self.con.execute(
+            "SELECT attachment_path FROM messages WHERE COALESCE(attachment_path, '') != ''")] \
+            if self._has_column("messages", "attachment_path") else []
+        if paths:
+            return paths
+        sources = attachments_from_meta(self.meta())
+        wanted = {row[0].lower() for row in self.con.execute(
+            "SELECT attachment FROM messages WHERE COALESCE(attachment, '') != ''")}
+        out: list[str] = []
+        for src in sources:
+            if src.path is not None and src.path.is_dir():
+                out.extend(str(p) for p in src.path.rglob("*") if p.is_file() and p.name.lower() in wanted)
         return out
 
     # -- xuất toàn bộ ----------------------------------------------------------------------

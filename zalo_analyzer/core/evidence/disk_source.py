@@ -51,6 +51,8 @@ _AUX_RE = re.compile(
 # DB phụ của Zalo PC (không phải DB hội thoại): Index.db giữ danh bạ, nhóm, nhãn dán.
 _META_RE = re.compile(r"_production[\\/](?P<uid>[^\\/]+)[\\/](?P<rel>(?:core[\\/])?index\.db(?:-wal|-shm|-journal)?)$",
                       re.IGNORECASE)
+# Ảnh/tệp đính kèm Zalo PC: ZaloData/media/<UIN>/ZaloDownloads/... (kiểm chứng trên ảnh thật: 10.648 tệp).
+_MEDIA_RE = re.compile(r"(?:^|[\\/])ZaloData[\\/](?P<rel>media[\\/].+)$", re.IGNORECASE)
 _MEMORY_NAMES = {"pagefile.sys", "hiberfil.sys", "swapfile.sys"}
 _TEXT_SUFFIXES = {".log", ".txt", ".json", ".ldb", ".sst", ".manifest", ".ini", ".xml", ".dat",
                   ".sqlite", ".sqlite3", ".smdb", ".db"}
@@ -130,6 +132,7 @@ class DesktopEvidence:
     _aux_entries: list[tuple[Entry, str, str]] = field(default_factory=list, repr=False)
     _meta_entries: list[tuple[Entry, str, str]] = field(default_factory=list, repr=False)
     _db_paths: list[Path] = field(default_factory=list, repr=False)
+    media_copied: int = 0             # số tệp ảnh/tài liệu đã chép ra thư mục làm việc khi dựng cây
 
     # ------------------------------------------------------------ khởi tạo
     @classmethod
@@ -314,8 +317,30 @@ class DesktopEvidence:
                             on_progress=on_progress, stop=stop, on_scan=on_scan)
 
     # ------------------------------------------------------------ dựng cây
-    def materialize(self, dest: str | Path, stop: Callable[[], bool] | None = None) -> Path | None:
-        """Dựng cây ZaloData tối thiểu (DB hội thoại + -wal/-journal/-shm) từ ảnh để phân tích."""
+    def media_entries(self) -> list[tuple[Entry, str]]:
+        """[(tệp, đường dẫn tương đối tính từ ZaloData)] của thư mục ảnh/tệp đính kèm (`media`).
+
+        Toàn bộ ảnh/video/tệp tải về nằm ở đây (ảnh thật: 10.648 tệp / 7,37 GB). Trước đây bước dựng cây
+        bỏ qua hoàn toàn thư mục này nên hồ sơ phân tích từ ảnh luôn có 0 tệp đính kèm dù tệp vẫn nằm
+        trong ảnh — đó là lý do báo cáo xuất ra không kèm được tệp nào.
+        """
+        if self.kind != KIND_IMAGE or self._ntfs is None:
+            return []
+        out: list[tuple[Entry, str]] = []
+        for entry in self._ntfs.files():
+            normal = entry.path.replace("\\", "/")
+            match = _MEDIA_RE.search(normal)
+            if match is not None:
+                out.append((entry, match.group("rel")))
+        return out
+
+    def materialize(self, dest: str | Path, stop: Callable[[], bool] | None = None,
+                    with_media: bool = True) -> Path | None:
+        """Dựng cây ZaloData tối thiểu (DB hội thoại + -wal/-journal/-shm) từ ảnh để phân tích.
+
+        `with_media` chép thêm thư mục `media` (ảnh/tệp đính kèm) đúng cấu trúc thư mục con: thiếu nó thì
+        bộ đọc không đối chiếu được tệp nào và báo cáo xuất ra không có tệp đính kèm.
+        """
         if self.kind != KIND_IMAGE or self._ntfs is None:
             return self._root
         out = Path(dest)
@@ -335,7 +360,27 @@ class DesktopEvidence:
             target = out / "ZaloData" / "Database" / "_production" / uid / rel
             if self._ntfs.copy_to(entry, target, stop) == 0 and stop is not None and stop():
                 return None
+        if with_media:
+            self.media_copied = self._materialize_media(out / "ZaloData", stop)
         return out if written else None
+
+    def _materialize_media(self, zalo_root: Path, stop: Callable[[], bool] | None) -> int:
+        """Chép thư mục `media` (ảnh/video/tệp) ra thư mục làm việc. -> số tệp đã chép.
+
+        Giữ nguyên đường dẫn con: bộ đọc đối chiếu theo TÊN tệp, nhưng tên trùng nhau giữa các hội thoại
+        là chuyện bình thường, nên giữ đúng cây `media/<UIN>/ZaloDownloads/<loại>/...` để không ghi đè.
+        """
+        if self._ntfs is None:
+            return 0
+        copied = 0
+        for entry, rel in self.media_entries():
+            target = zalo_root.joinpath(*rel.split("/"))
+            if self._ntfs.copy_to(entry, target, stop) == 0:
+                if stop is not None and stop():
+                    return copied
+                continue
+            copied += 1
+        return copied
 
     def close(self) -> None:
         if self._ntfs is not None:

@@ -109,6 +109,7 @@ def recovered_messages(path: Path, table: TableData, ts_column: str | None, repo
     out = []
     for r in rows:
         status, note = describe(r.kind, r.rowid, table.columns, r.values, r.live, r.changed, content_col, labels)
+        note = f"{note} (độ tin cậy: {getattr(r, 'confidence', 1.0):.2f})"
         out.append(make(table.pick(r.values), status, r.origin, note))
     return out
 

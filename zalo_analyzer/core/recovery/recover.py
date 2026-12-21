@@ -54,6 +54,7 @@ class RecoveredRow:
     changed: tuple[str, ...] = ()       # (kind='modified') tên các cột khác với bản hiện hành
     live: tuple | None = None           # (kind='modified') toàn bộ cột hiện hành của cùng rowid
     rowid_reused: bool = False          # rowid trùng nhưng gần như mọi cột khác: nhiều khả năng rowid đã bị tái sử dụng
+    confidence: float = 1.0             # độ tin cậy 0..1 theo nguồn tìm thấy (WAL commit cao hơn vùng trống)
 
 
 @dataclass
@@ -141,6 +142,20 @@ class _LiveIndex:
             shutil.rmtree(self.dir, ignore_errors=True)
 
 
+def _confidence(origin: str) -> float:
+    """Ước lượng độ tin cậy theo nguồn tìm thấy."""
+    low = origin.lower()
+    if "wal" in low:
+        return 0.95 if "committed" in low or "đã commit" in low else 0.85
+    if "journal" in low:
+        return 0.9
+    if "freelist" in low:
+        return 0.6
+    if "trang" in low or "page" in low:
+        return 0.75
+    return 0.8
+
+
 def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str | None,
                     live_rows: list[tuple], reporter: Reporter = NULL_REPORTER,
                     include_db_pages: bool = True, key_column: str | None = None,
@@ -202,8 +217,13 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
             if cur.rowid is None and rowid is not None:   # bản dò được có rowid thì ưu tiên (thông tin đầy đủ hơn)
                 cur.rowid = rowid
                 _classify(cur)
+            # nếu cùng nội dung nhưng nguồn mới có độ tin cậy cao hơn, cập nhật origin/confidence
+            if _confidence(origin) > cur.confidence:
+                cur.origin = origin
+                cur.confidence = _confidence(origin)
             return
-        found[h] = row = RecoveredRow(full, rowid, "deleted", origin)
+        found[h] = row = RecoveredRow(full, rowid, "deleted", origin,
+                                      confidence=_confidence(origin))
         _classify(row)
 
     def _classify(row: RecoveredRow) -> None:
@@ -300,7 +320,14 @@ def recover_deleted(db_path: str | Path, table_info: list[tuple], ts_column: str
 
     if live_index is not None:
         live_index.close()
-    rows = list(found.values())
+    # Khử trùng lặp theo rowid + nội dung: giữ bản ghi có độ tin cậy cao nhất.
+    deduped: dict[tuple, RecoveredRow] = {}
+    for r in found.values():
+        key = (r.rowid, r.values)
+        prev = deduped.get(key)
+        if prev is None or r.confidence > prev.confidence:
+            deduped[key] = r
+    rows = list(deduped.values())
     stats.deleted = sum(r.kind == "deleted" for r in rows)
     stats.modified = len(rows) - stats.deleted
     stats.rowid_reused = sum(r.rowid_reused for r in rows)

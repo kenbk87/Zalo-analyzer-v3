@@ -185,8 +185,15 @@ class LoginGateTest(unittest.TestCase):
                          "Chưa đăng nhập")
 
     def test_restore_session_signs_in(self) -> None:
+        import time
+
         self.auth._saved = "restore@example.com"
         self.window._restore_session()
+        # Khôi phục phiên chạy trên luồng nền: chờ tối đa 5 giây.
+        deadline = time.monotonic() + 5.0
+        while not self.ctx.auth.signed_in and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
         self.app.processEvents()
         self.assertTrue(self.ctx.auth.signed_in)
         self.assertEqual(self.window.header.account_btn.text(), "restore")

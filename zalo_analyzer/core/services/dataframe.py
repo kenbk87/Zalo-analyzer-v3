@@ -48,7 +48,8 @@ def build_dataframe(result: ParseResult, tz_hours: float = DEFAULT_TZ_HOURS) -> 
         "status": [m.status for m in msgs],
         "note": [m.note for m in msgs],
         "direction": [direction_of(m) for m in msgs],
-        "attachment": [resolve_attachment(m.local_path, result.attachment_files, have_sources)[0] for m in msgs],
+        "attachment": [resolve_attachment(m.local_path, result.attachment_files, have_sources,
+                                     result.source_dir)[0] for m in msgs],
         "origin": [m.origin for m in msgs],
         "source": [m.source_file for m in msgs],
     }, columns=list(COLUMN_LABELS))

@@ -6,8 +6,21 @@ hàm tạo (cổng đăng nhập của tầng domain).
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QThread, Signal
-from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+import math
+
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from zalo_analyzer.config.constants import APP_NAME, APP_VERSION
 
@@ -17,10 +30,13 @@ from ..theme.tokens import COLOR, FONT_SIZE
 __all__ = ["LoginDialog"]
 
 _REASON_TEXT = {
-    "export": "Xuất dữ liệu ra Word / Excel / CSV chỉ dành cho tài khoản đã đăng nhập.",
-    "report": "Tạo báo cáo Word (.docx) chỉ dành cho tài khoản đã đăng nhập.",
+    "export": "Xuất dữ liệu ra Word / Excel / CSV và đóng gói hồ sơ chỉ dành cho tài khoản được cấp quyền xuất dữ liệu.",
+    "report": "Tạo báo cáo (.docx / PDF) chỉ dành cho tài khoản được cấp quyền tạo báo cáo.",
+    "analyze": "Phân tích bằng chứng chỉ dành cho tài khoản được cấp quyền phân tích.",
+    "edit_cases": "Sửa, đóng hoặc xóa hồ sơ chỉ dành cho tài khoản được cấp quyền.",
+    "manage_users": "Quản lý tài khoản chỉ dành cho quản trị viên.",
     "settings": "Quản lý tài khoản đăng nhập của ứng dụng.",
-    "startup": "Đăng nhập để mở khóa chức năng xuất dữ liệu.",
+    "startup": "Đăng nhập để mở khóa chức năng theo vai trò được cấp.",
 }
 
 
@@ -50,6 +66,48 @@ class _Worker(QObject):
             self.failed.emit(f"Không đăng nhập được: {exc}")
             return
         self.ok.emit(account)
+
+
+class _Spinner(QWidget):
+    """Vòng xoay nhỏ báo đang kết nối máy chủ."""
+
+    def __init__(self, size: int = 44, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._angle = 0
+        self.setFixedSize(size, size)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    def start(self) -> None:
+        self.show()
+        self._timer.start(70)
+
+    def stop(self) -> None:
+        self._timer.stop()
+        self.hide()
+
+    def _tick(self) -> None:
+        self._angle = (self._angle + 45) % 360
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        center = self.rect().center()
+        radius = min(self.width(), self.height()) // 2 - 6
+        from zalo_analyzer.qt.presentation.theme.tokens import color as _color
+        base = QColor(_color("accent"))
+        for i in range(8):
+            angle = math.radians(self._angle + i * 45)
+            x = center.x() + radius * math.cos(angle)
+            y = center.y() - radius * math.sin(angle)
+            dot = QColor(base)
+            dot.setAlpha(255 - i * 28)
+            painter.setBrush(dot)
+            painter.setPen(Qt.NoPen)
+            size = 5 if i == 0 else 4
+            painter.drawEllipse(int(x) - size, int(y) - size, size * 2, size * 2)
 
 
 class LoginDialog(QDialog):
@@ -122,6 +180,20 @@ class LoginDialog(QDialog):
         self.status_lbl.setObjectName("DialogStatus")
         self.status_lbl.setWordWrap(True)
         layout.addWidget(self.status_lbl)
+
+        spinner_row = QHBoxLayout()
+        spinner_row.addStretch(1)
+        self.spinner = _Spinner(48)
+        spinner_row.addWidget(self.spinner)
+        spinner_row.addStretch(1)
+        layout.addLayout(spinner_row)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.hide()
+        layout.addWidget(self.progress)
 
         buttons = QHBoxLayout()
         self.btn_switch = QPushButton("Chưa có tài khoản? Đăng ký")
@@ -218,6 +290,11 @@ class LoginDialog(QDialog):
         self.btn_submit.setEnabled(not busy)
         self.btn_submit.setText("Đang đăng nhập…" if busy else
                                 ("Đăng ký" if self.register_mode else "Đăng nhập"))
+        self.progress.setVisible(busy)
+        if busy:
+            self.spinner.start()
+        else:
+            self.spinner.stop()
 
     def _stop_thread(self) -> None:
         thread, worker = self._thread, self._worker

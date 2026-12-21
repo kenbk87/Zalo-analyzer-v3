@@ -13,6 +13,7 @@ Cấu hình đọc từ config/firebase_config.json (chỉ cần trường "apiK
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import urllib.error
 import urllib.parse
@@ -25,8 +26,16 @@ from PySide6.QtCore import QObject, Signal
 
 from zalo_analyzer.config.constants import FIREBASE_CONFIG_FILE
 
-from ..domain.auth_entities import UserAccount
-from ..domain.protocols import AccountStore, AuthError, SettingsStore
+from ..domain.auth_entities import (
+    ALL_PERMISSIONS,
+    ROLE_ADMIN,
+    ROLE_USER,
+    UserAccount,
+    is_admin_email,
+    role_label,
+    role_permissions,
+)
+from ..domain.protocols import AccountStore, AuthError, SettingsStore, UserDirectory
 
 __all__ = [
     "AuthService", "AuthError", "FirebaseGateway",
@@ -227,12 +236,19 @@ class AuthService(QObject):
     changed = Signal()
 
     def __init__(self, store: AccountStore, gateway: FirebaseGateway | None = None,
-                 clock: Callable[[], float] = _now) -> None:
+                 clock: Callable[[], float] = _now,
+                 directory: UserDirectory | None = None) -> None:
         super().__init__()
         self._store = store
         self._gateway = gateway or FirebaseGateway()
         self._clock = clock
+        self._directory = directory
         self._account: UserAccount | None = store.load()
+        self._last_directory_sync: float = 0.0
+        if self._directory is not None and self._account is not None:
+            # Phiên đã lưu: ghi nhận lại tài khoản trong danh bạ (không đổi vai trò).
+            self._directory.ensure(self._account, record_login=False)
+            self._last_directory_sync = self._clock()
 
     # ------------------------------------------------------------ state
     def is_configured(self) -> bool:
@@ -259,10 +275,49 @@ class AuthService(QObject):
             return False
         return account.expires_at - 60 > self._clock()
 
+    # ------------------------------------------------------------ phân quyền
+    @property
+    def is_admin(self) -> bool:
+        """True khi đang đăng nhập bằng tài khoản quản trị toàn quyền."""
+        return bool(self.signed_in and is_admin_email(self.email))
+
+    @property
+    def disabled(self) -> bool:
+        """Tài khoản đang đăng nhập có bị quản trị viên khóa không."""
+        if not self.signed_in or self._directory is None:
+            return False
+        return self._directory.is_disabled(self.email)
+
+    def role(self) -> str:
+        if not self.signed_in:
+            return ""
+        if self.is_admin:
+            return ROLE_ADMIN
+        if self._directory is not None:
+            return self._directory.role_for(self.email)
+        return ROLE_USER
+
+    def role_label(self) -> str:
+        role = self.role()
+        return role_label(role) if role else ""
+
+    def permissions(self) -> frozenset[str]:
+        if not self.signed_in:
+            return frozenset()
+        if self.is_admin:
+            return frozenset(ALL_PERMISSIONS)
+        if self._directory is not None:
+            if self._directory.is_disabled(self.email):
+                return frozenset()
+            return self._directory.permissions_for(self.email)
+        return role_permissions(ROLE_USER)
+
+    def has_permission(self, permission: str) -> bool:
+        return permission in self.permissions()
+
     def require_signed_in(self) -> None:
         if not self.signed_in:
             raise AuthError("Cần đăng nhập để xuất dữ liệu")
-
     # ------------------------------------------------------------ actions
     def sign_in(self, email: str, password: str) -> UserAccount:
         email = (email or "").strip()
@@ -276,18 +331,74 @@ class AuthService(QObject):
             raise AuthError("Nhập email và mật khẩu")
         if len(password) < 6:
             raise AuthError("Mật khẩu phải có ít nhất 6 ký tự")
-        return self._apply(self._gateway.register(email, password))
+        return self._apply(self._gateway.register(email, password), self_registered=True)
+
+    def create_account(self, email: str, password: str) -> UserAccount:
+        """Quản trị viên tạo tài khoản Firebase mới với mật khẩu; không đổi phiên hiện tại."""
+        if not self.is_admin:
+            raise AuthError("Chỉ quản trị viên mới được tạo tài khoản")
+        email = (email or "").strip()
+        if not email or "@" not in email:
+            raise AuthError("Email không hợp lệ")
+        if len(password or "") < 6:
+            raise AuthError("Mật khẩu phải có ít nhất 6 ký tự")
+        try:
+            data = self._gateway.register(email, password)
+        except AuthError as exc:
+            if "đã được đăng ký" in str(exc):
+                raise AuthError(
+                    "Email này đã có tài khoản đăng nhập trên Firebase. "
+                    "Bỏ trống ô mật khẩu nếu chỉ muốn gán vai trò cho tài khoản đã có."
+                ) from exc
+            raise
+        try:
+            expires_in = float(data.get("expiresIn") or 3600)
+        except (TypeError, ValueError):
+            expires_in = 3600.0
+        return UserAccount(
+            uid=str(data.get("localId") or ""),
+            email=str(data.get("email") or email),
+            refresh_token=str(data.get("refreshToken") or ""),
+            id_token=str(data.get("idToken") or ""),
+            expires_at=self._clock() + expires_in,
+            display_name=str(data.get("displayName") or ""),
+            email_verified=bool(data.get("emailVerified")),
+            last_login=_iso_now(),
+        )
+
+    def discard_saved_session(self) -> None:
+        """Xóa phiên đã lưu của lần chạy trước để lần mở này phải đăng nhập lại."""
+        account = self._account
+        self._account = None
+        self._store.clear()
+        if account is not None and account.email:
+            self._mark_presence(account.email, False)
 
     def has_saved_session(self) -> bool:
         """Có phiên đã lưu (refresh token) để khôi phục khi mở ứng dụng?"""
         account = self._account
         return bool(account is not None and account.refresh_token)
 
+    def _blocked(self, email: str) -> bool:
+        """Tài khoản bị khóa hoặc chưa được quản trị viên duyệt."""
+        if self._directory is None:
+            return False
+        if self._directory.is_disabled(email):
+            return True
+        if is_admin_email(email):
+            return False
+        getter = getattr(self._directory, "get", None)
+        record = getter(email) if callable(getter) else None
+        return bool(record is not None and not getattr(record, "approved", True))
+
     def restore(self) -> bool:
         """Làm mới phiên đã lưu (nếu còn refresh token). Trả về True nếu đã đăng nhập."""
+        account = self._account
+        if account is not None and self._blocked(account.email):
+            self.sign_out()
+            return False
         if self.signed_in:
             return True
-        account = self._account
         if account is None or not account.refresh_token:
             return False
         try:
@@ -297,6 +408,9 @@ class AuthService(QObject):
             return False
         token = str(data.get("id_token") or "")
         if not token:
+            self.sign_out()
+            return False
+        if self._directory is not None and self._blocked(account.email):
             self.sign_out()
             return False
         fresh = UserAccount(
@@ -309,16 +423,37 @@ class AuthService(QObject):
             email_verified=account.email_verified,
             last_login=account.last_login,
         )
+        if self._directory is not None:
+            # Dùng token mới để tải vai trò/trạng thái khóa mới nhất từ Firebase.
+            self._account = fresh
+            # Chỉ đồng bộ danh bạ nếu đã hơn 5 phút kể từ lần trước, để giảm thời gian chờ.
+            now = self._clock()
+            if now - self._last_directory_sync >= 300:
+                refresher = getattr(self._directory, "refresh", None)
+                if callable(refresher):
+                    refresher()
+                self._last_directory_sync = now
+            if self._blocked(account.email):
+                self.sign_out()
+                return False
         self._set(fresh)
         return True
 
     def sign_out(self) -> None:
+        email = self.email
         self._account = None
         self._store.clear()
+        if email:
+            self._mark_presence(email, False)
         self.changed.emit()
 
+    def heartbeat(self) -> None:
+        """Cập nhật mốc trực tuyến gần nhất khi ứng dụng còn đang mở."""
+        if self.signed_in:
+            self._mark_presence(self.email, True)
+
     # ------------------------------------------------------------ helpers
-    def _apply(self, data: dict) -> UserAccount:
+    def _apply(self, data: dict, self_registered: bool = False) -> UserAccount:
         token = str(data.get("idToken") or "")
         if not token:
             raise AuthError("Máy chủ không trả về phiên đăng nhập")
@@ -336,10 +471,54 @@ class AuthService(QObject):
             email_verified=bool(data.get("emailVerified")),
             last_login=_iso_now(),
         )
+        previous = self._account
+        if self._directory is not None:
+            # Tạm đặt tài khoản để adapter đồng bộ đọc được token mới.
+            self._account = account
+            try:
+                refresher = getattr(self._directory, "refresh", None)
+                if callable(refresher):
+                    # Tải danh sách/vai trò mới nhất từ Firebase trước khi xét quyền.
+                    refresher()
+                record = self._directory.ensure(account)
+            except Exception:
+                self._account = previous
+                raise
+            if record.disabled:
+                # Tài khoản bị quản trị viên khóa: không lưu phiên, báo rõ lý do.
+                self._account = previous
+                raise AuthError("Tài khoản đã bị khóa. Liên hệ quản trị viên "
+                                + str(getattr(self._directory, "admin_email", "")))
+            if not record.approved and not is_admin_email(account.email):
+                # Tài khoản tự đăng ký/đăng nhập lần đầu: chờ quản trị viên duyệt.
+                self._account = previous
+                admin = str(getattr(self._directory, "admin_email", ""))
+                sync_error = str(getattr(self._directory, "last_sync_error", "") or "")
+                if self_registered:
+                    pretty = ("Tài khoản đã được tạo và đang chờ quản trị viên duyệt. "
+                              "Liên hệ quản trị viên " + admin + " để được duyệt.")
+                    if sync_error:
+                        pretty = ("Tài khoản đã được tạo nhưng chưa gửi được yêu cầu duyệt "
+                                  "lên máy chủ: " + sync_error)
+                else:
+                    pretty = ("Tài khoản đang chờ quản trị viên duyệt. "
+                              "Liên hệ quản trị viên " + admin + " để được duyệt.")
+                raise AuthError(pretty)
         self._set(account)
         return account
 
     def _set(self, account: UserAccount) -> None:
         self._account = account
         self._store.save(account)
+        self._mark_presence(account.email, True)
         self.changed.emit()
+
+    def _mark_presence(self, email: str, online: bool) -> None:
+        """Báo trạng thái trực tuyến cho danh bạ (lỗi mạng không được chặn đăng nhập)."""
+        if self._directory is None or not email:
+            return
+        setter = getattr(self._directory, "set_online", None)
+        if not callable(setter):
+            return
+        with contextlib.suppress(Exception):
+            setter(email, online)

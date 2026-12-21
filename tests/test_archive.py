@@ -10,7 +10,16 @@ from tests.test_core import SAMPLE, TS, make_db
 from zalo_analyzer.core.evidence.archive import ArchiveReader, safe_relative
 from zalo_analyzer.core.evidence.integrity import AuditLog
 from zalo_analyzer.core.evidence.selection import AttachmentCollector, is_zalo_relevant
+from zalo_analyzer.core.models import AttachmentSource
 from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
+from zalo_analyzer.core.services.attachments import (
+    _key_matches,
+    _names_and_stems,
+    index_archive_names,
+    index_directory,
+    keep_used_sources,
+    resolve_attachment,
+)
 from zalo_analyzer.core.services.dataframe import build_dataframe
 from zalo_analyzer.core.services.export_service import ExportService
 
@@ -222,5 +231,120 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(safe_relative("a/../../x"))
 
 
+
+class ArchiveAttachmentIndexTests(unittest.TestCase):
+    """Chỉ mục đính kèm của file ảnh nén phải cho kết quả y như thư mục đã giải nén."""
+
+    def _source(self, prefix: str) -> AttachmentSource:
+        return AttachmentSource("Pictures/Zalo", archive=Path("anh.zip"), archive_prefix=prefix)
+
+    def test_stem_fallback_when_the_extension_differs(self):
+        """DB điện thoại ghi "...jpg" còn trong ảnh giữ "...jxl": vẫn phải tìm ra tệp."""
+        out = {}
+        index_archive_names(["sdcard/Pictures/Zalo/photo.jxl"], [self._source("sdcard/Pictures/Zalo")], out)
+        self.assertEqual(resolve_attachment("photo.jpg", out, True), ("photo.jpg", "0\tphoto.jxl"))
+
+    def test_real_image_wins_over_its_thumbnail(self):
+        """Ảnh thu nhỏ trùng gốc tên và đúng đuôi "...jpg" của DB, nhưng bản thật phải được chọn."""
+        out = {}
+        names = ["sdcard/Pictures/Zalo/Thumb/z9_ab.jpg", "sdcard/Pictures/Zalo/z9_ab.jxl"]
+        index_archive_names(names, [self._source("sdcard/Pictures/Zalo")], out)
+        self.assertEqual(resolve_attachment("z9_ab.jpg", out, True), ("z9_ab.jpg", "0\tz9_ab.jxl"))
+        # Thư mục chỉ có ảnh thu nhỏ thì mới dùng ảnh thu nhỏ.
+        only_thumb = {}
+        index_archive_names(["sdcard/Pictures/Zalo/Thumb/z9_ab.jpg"],
+                            [self._source("sdcard/Pictures/Zalo")], only_thumb)
+        self.assertEqual(resolve_attachment("z9_ab.jpg", only_thumb, True)[1], "0\tThumb/z9_ab.jpg")
+
+    def test_keeps_a_media_folder_whose_files_match_only_by_stem(self):
+        """Zalo tải sẵn video về /sdcard/zalo/video: DB ghi tên đó còn ảnh giữ tên khác đuôi."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "CONVERT_abc123.mp4").write_bytes(b"video")
+            out = {}
+            index_directory(folder, 0, out)
+            kept, files = keep_used_sources([AttachmentSource("Zalo/Video", folder)], out,
+                                             {"CONVERT_abc123.mov"})
+            self.assertEqual([s.label for s in kept], ["Zalo/Video"])
+            self.assertEqual(resolve_attachment("CONVERT_abc123.mov", files, True)[1],
+                             "0\tCONVERT_abc123.mp4")
+
+    def test_matches_names_sanitised_by_other_forensic_tools(self):
+        """UFED/XRY lưu tệp đính kèm dưới tên "(root)storage_emulated_0_DCIM_Camera_<tên gốc>"."""
+        used, stems = _names_and_stems({"20200604_152545.jpg"})
+        self.assertEqual(used, {"20200604_152545.jpg"})
+        self.assertIn("20200604_152545", stems)
+        # Tên đã bị công cụ khác làm sạch: vẫn khớp theo phần gốc tên.
+        self.assertTrue(_key_matches("(root)storage_emulated_0_dcim_camera_20200604_152545", used, stems))
+        self.assertTrue(_key_matches("\x00stem:20200604_152545", used, stems))
+        self.assertFalse(_key_matches("\x00stem:20200722_211547", used, stems))
+
+    def test_names_outside_the_prefix_are_ignored(self):
+        out = {}
+        index_archive_names(["sdcard/DCIM/Camera/photo.jpg"], [self._source("sdcard/Pictures/Zalo")], out)
+        self.assertEqual(out, {})
+
+
+class IOSArchiveTests(unittest.TestCase):
+    """Ảnh iPhone: tệp đính kèm nằm trong hộp cát ứng dụng (Documents/<uid>/image...), không ở /sdcard."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _stage(self, media_dir: str, local: str) -> list[Path]:
+        stage = self.root / "stage"
+        app = stage / PREFIX / "private/var/mobile/Containers/Data/Application/UUID-1"
+        # applicationState.db là thứ duy nhất nhận ra ảnh iOS: thiếu nó, Zalo nằm trong hộp cát bị coi là
+        # "không có dữ liệu" dù còn nguyên DB hội thoại và thư mục ảnh.
+        make_db(stage / PREFIX / "private/var/mobile/Library/FrontBoard/applicationState.db",
+                ["CREATE TABLE application_identifier_tab (id INTEGER, application_identifier TEXT)",
+                 "CREATE TABLE kvs (application_identifier INTEGER, key INTEGER, value BLOB)"],
+                [("INSERT INTO application_identifier_tab VALUES (5, 'vn.com.vng.zingalo')", ())])
+        make_db(app / "Documents/chat_dbs/222.db", CHAT_DDL,
+                [("INSERT INTO ChatContent VALUES (222, ?, 'anh', ?, ?)", (TS, local, SAMPLE))])
+        media = app / "Documents/111" / media_dir
+        media.mkdir(parents=True)
+        (media / "photo.jpg").write_bytes(b"anh")
+        (media / "ghi-chu.txt").write_bytes(b"tep")
+        return [p for p in stage.rglob("*") if p.is_file()]
+
+    def _zip(self, stage: Path) -> Path:
+        archive = self.root / f"ios-{len(list(self.root.iterdir()))}.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for f in sorted(stage.rglob("*")):
+                if f.is_file():
+                    zf.write(f, f.relative_to(stage).as_posix())
+        return archive
+
+    def _run(self, archive: Path):
+        result, _work = AnalysisService().run_archive(archive, self.root / "work")
+        labels = [s.label for s in result.attachments]
+        files = {rel for _idx, rel in result.attachment_files.values()}
+        return labels, files
+
+    def test_ios_media_folder_is_exported(self):
+        # LocalPath trỏ vào Documents/<uid>/image: cả thư mục ảnh này (kể cả tệp không được nhắc tới) phải được lấy.
+        self._stage("image", "/var/mobile/Containers/Data/Application/UUID-1/Documents/111/image/photo.jpg")
+        labels, kept = self._run(self._zip(self.root / "stage"))
+        self.assertEqual(labels, ["Documents/111/image"])
+        self.assertEqual(kept, {"photo.jpg", "ghi-chu.txt"})
+
+    def test_ios_media_folder_without_uid(self):
+        # Bản sao lưu iTunes lược bớt đoạn <uid>: cây là Documents/image/... và vẫn phải được lấy.
+        self._stage("image", "/var/mobile/Containers/Data/Application/UUID-1/Documents/111/image/photo.jpg")
+        stage = self.root / "stage"
+        # Documents/chat_dbs/111 (không có <uid> ngoài chat_dbs) + tệp nằm ngay Documents/image
+        make_db(stage / PREFIX / "private/var/mobile/Containers/Data/Application/UUID-2/Documents/chat_dbs/111/222.db",
+                CHAT_DDL, [("INSERT INTO ChatContent VALUES (222, ?, 'anh', ?, ?)",
+                            (TS, "/Documents/image/khac.jpg", SAMPLE))])
+        flat = stage / PREFIX / "private/var/mobile/Containers/Data/Application/UUID-2/Documents/image"
+        flat.mkdir(parents=True)
+        (flat / "khac.jpg").write_bytes(b"anh2")
+        labels, _kept = self._run(self._zip(stage))
+        self.assertIn("Documents/image", labels)
 if __name__ == "__main__":
     unittest.main()

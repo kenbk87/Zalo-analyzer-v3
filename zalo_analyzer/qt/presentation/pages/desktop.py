@@ -119,6 +119,9 @@ class DesktopPage(QWidget):
 
     analyze_completed = Signal(str)   # case_path
 
+    # MainWindow gán hàm kiểm tra quyền theo vai trò; None = không chặn (test).
+    require_permission = None
+
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PageRoot")
@@ -782,6 +785,9 @@ class DesktopPage(QWidget):
         from zalo_analyzer.core.evidence.desktop_key import is_uin_format
         from zalo_analyzer.qt.domain.entities import AnalyzeRequest
 
+        check = self.require_permission
+        if callable(check) and not check("analyze_desktop"):
+            return
         if self._busy or self._disk_path is None:
             return
         key = self.uin_edit.text().strip()
