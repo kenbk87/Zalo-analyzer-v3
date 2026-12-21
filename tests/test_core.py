@@ -10,6 +10,7 @@ from pathlib import Path
 from zalo_analyzer.core.parsers.binnet import BinNetError, binnet_to_dict, parse_binnet, render_binnet
 from zalo_analyzer.core.recovery.journal import MAGIC, page_checksum
 from zalo_analyzer.core.services.analysis_service import AnalysisService, PlatformNotFoundError
+from zalo_analyzer.core.services.attachments import STEM_KEY
 from zalo_analyzer.core.services.dataframe import build_dataframe
 from zalo_analyzer.core.timeutil import format_ms, format_tz, parse_day_ms, parse_tz
 
@@ -211,6 +212,19 @@ class IOSTests(unittest.TestCase):
         self.assertEqual(result.platform, "ios")
         self.assertEqual([m.content for m in result.messages], ["iOS rời"])
 
+    def test_own_media_folder_is_an_attachment_source(self):
+        """Zalo iOS chép ảnh/video/tệp nhận được vào Documents/<uid>/image|video|file: phải lấy làm nguồn đính kèm."""
+        media = self.app / "Documents/111/image"
+        media.mkdir(parents=True)
+        (media / "photo.jpg").write_bytes(b"anh")
+        make_db(self.app / "Documents/chat_dbs/222.db", [
+            "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
+            [("INSERT INTO ChatContent VALUES (222, ?, 'co anh', ?, NULL)",
+              (TS, "/var/mobile/Containers/Data/Application/UUID-1/Documents/111/image/photo.jpg"))])
+        result = AnalysisService().run(self.root)
+        self.assertIn("Documents/111/image", [s.label for s in result.attachments])
+        self.assertIn("photo.jpg", build_dataframe(result, 0).iloc[0]["File đính kèm"])
+        self.assertNotIn("không có trong ảnh", build_dataframe(result, 0).iloc[0]["File đính kèm"])
     def test_chat_dbs_variant(self):
         make_db(self.app / "Documents/chat_dbs/111/222.db", [
             "CREATE TABLE ChatContent (SenderId INTEGER, TimeStamp INTEGER, MsgContent TEXT, LocalPath TEXT, BinNet BLOB)"],
@@ -301,7 +315,10 @@ class AndroidSourcesTests(unittest.TestCase):
         self.assertEqual(result.group_ids, {900})
         self.assertEqual(result.referenced_names, {"img1.jpg"})
         self.assertEqual([a.label for a in result.attachments], ["Pictures/Zalo"])
-        self.assertEqual(result.attachment_files, {"img1.jpg": (0, "IMG1.JPG")})
+        # Chỉ mục có cả khóa theo phần gốc tên (STEM_KEY): DB ghi "anh.jpg" còn trên đĩa có thể là "anh.jxl".
+        self.assertEqual({k: v for k, v in result.attachment_files.items() if not k.startswith(STEM_KEY)},
+                         {"img1.jpg": (0, "IMG1.JPG")})
+        self.assertEqual(result.attachment_files[STEM_KEY + "img1"], (0, "IMG1.JPG"))
 
     def test_keeps_all_media_when_no_message_points_at_a_file(self):
         self._main_db()

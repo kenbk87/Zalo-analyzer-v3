@@ -78,6 +78,28 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue((work / EXTRACT_MARKER).is_file())
 
 
+    def test_copy_attachments_by_refs_copies_only_referenced_files(self):
+        from zalo_analyzer.core.models import AttachmentSource
+        archive = self.root / "img.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("Dump/data/media/0/Pictures/Zalo/a.jpg", "A")
+            zf.writestr("Dump/data/media/0/Pictures/Zalo/b.jpg", "B")
+            zf.writestr("Dump/data/media/0/Movies/Zalo/big.mp4", "X" * 1000)
+        sources = [AttachmentSource("Pictures/Zalo", archive=archive,
+                                    archive_prefix="Dump/data/media/0/Pictures/Zalo"),
+                   AttachmentSource("Movies/Zalo", archive=archive,
+                                    archive_prefix="Dump/data/media/0/Movies/Zalo")]
+        seen: list[float] = []
+        n = ExportService(AuditLog()).copy_attachments(
+            sources, self.root / "out", archive_password="",
+            refs=[(0, "a.jpg")], progress=seen.append)
+        self.assertEqual(n, 1)
+        self.assertEqual((self.root / "out/Attachments/Pictures/Zalo/a.jpg").read_bytes(), b"A")
+        self.assertFalse((self.root / "out/Attachments/Movies").exists())
+        self.assertFalse((self.root / "out/Attachments/Pictures/Zalo/b.jpg").exists())
+        self.assertEqual(seen[-1], 100.0)
+
+
 class XlsxExportTests(unittest.TestCase):
     """Tệp Excel do chương trình tự ghi: máy thiếu openpyxl vẫn xuất được, dòng thấp, cột thẳng hàng."""
 
@@ -112,6 +134,58 @@ class XlsxExportTests(unittest.TestCase):
         self.assertEqual(self._sheet(path, 1), ["STT", "Nội dung"])
         self.assertEqual(self._sheet(path, 3)[1], "xin chào")      # ký tự điều khiển bị loại
 
+    def test_export_falls_back_when_dest_folder_is_not_writable(self):
+        df = pd.DataFrame({"Nội dung": ["xin chào"]}, index=pd.RangeIndex(1, 2, name="STT"))
+        blocked = self.root / "blocked"
+        blocked.mkdir()
+        fallback = self.root / "fallback"
+        fallback.mkdir()
+        real_writable = ExportService._folder_writable
+
+        def fake_writable(folder):
+            if Path(folder) == blocked:
+                return False
+            return real_writable(Path(folder))
+
+        svc = ExportService(AuditLog())
+        with mock.patch.object(ExportService, "_folder_writable",
+                               staticmethod(fake_writable)), \
+                mock.patch.object(ExportService, "_fallback_dirs",
+                                  staticmethod(lambda _dest: [fallback])):
+            path = svc.export_messages(df, blocked, "xlsx")
+        self.assertEqual(path.parent, fallback)
+        self.assertEqual(path.name, "Zalo messages.xlsx")
+        self.assertTrue(path.is_file())
+
+    def test_folder_writable_returns_false_fast_when_write_is_denied(self):
+        from unittest import mock
+        blocked = self.root / "blocked"
+        blocked.mkdir()
+        real_open = open
+
+        def deny(file, *args, **kwargs):
+            if Path(file).parent == blocked:
+                raise PermissionError(13, "Permission denied", str(file))
+            return real_open(file, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=deny):
+            self.assertFalse(ExportService._folder_writable(blocked))
+        self.assertTrue(ExportService._folder_writable(self.root))
+
+    def test_export_uses_account_fallback_when_dest_is_blocked(self):
+        from unittest import mock
+        df = pd.DataFrame({"Nội dung": ["xin chào"]}, index=pd.RangeIndex(1, 2, name="STT"))
+        blocked = self.root / "blocked"
+        blocked.mkdir()
+        account_exports = self.root / "account" / "exports"
+        account_exports.mkdir(parents=True)
+        svc = ExportService(AuditLog())
+        with mock.patch.object(ExportService, "_folder_writable",
+                               staticmethod(lambda folder: Path(folder) != blocked)):
+            path = svc.export_messages(df, blocked, "xlsx", fallbacks=[account_exports])
+        self.assertEqual(path.parent, account_exports)
+        self.assertTrue(path.is_file())
+
     def test_batch_export_has_stt_column_and_lines_up(self):
         import zalo_analyzer.core.jobs as jobs
         from zalo_analyzer.core.models import Account, Message, ParseResult
@@ -129,6 +203,43 @@ class XlsxExportTests(unittest.TestCase):
         self.assertEqual(len(head), len(first))
         self.assertEqual(first[0], "1")
 
+
+    def test_export_job_rejects_case_outside_owner_folder(self):
+        import zalo_analyzer.core.jobs as jobs
+        from zalo_analyzer.core.models import Account, Message, ParseResult
+        from zalo_analyzer.core.reporter import NULL_REPORTER
+        from zalo_analyzer.core.store.case_store import write_case
+        msgs = [Message(1, 7, 7, 1_700_000_000_000, "tin", "", account_id=1)]
+        case = self.root / "owner" / "c.sqlite"
+        case.parent.mkdir(parents=True)
+        write_case(case, ParseResult("android", self.root, [Account(1, "Chủ máy")], {7: "Nhóm A"}, msgs, 1))
+        other_dir = self.root / "other_cases"
+        other_dir.mkdir()
+        with self.assertRaises(PermissionError):
+            jobs.export_job(NULL_REPORTER, {
+                "case_path": str(case), "fmt": "csv", "dest": str(self.root / "out_owner"),
+                "with_attachments": False, "tz": 7.0, "audit": [],
+                "owner_dir": str(other_dir)})
+
+    def test_export_reports_progress_percent(self):
+        import zalo_analyzer.core.jobs as jobs
+        from zalo_analyzer.core.models import Account, Message, ParseResult
+        from zalo_analyzer.core.reporter import Reporter
+        from zalo_analyzer.core.store.case_store import write_case
+        msgs = [Message(1, 7, 7, 1_700_000_000_000 + i * 1000, f"tin {i}", "", account_id=1)
+                for i in range(5)]
+        case = self.root / "progress.sqlite"
+        write_case(case, ParseResult("android", self.root, [Account(1, "Chủ máy")], {7: "Nhóm A"}, msgs, 1))
+        seen: list[float] = []
+        rp = Reporter(progress=lambda pct: seen.append(float(pct)))
+        with mock.patch.object(jobs, "SMALL_EXPORT", 1):
+            jobs.export_job(rp, {"case_path": str(case), "fmt": "xlsx",
+                                 "dest": str(self.root / "progress_out"),
+                                 "with_attachments": False, "tz": 7.0, "audit": []})
+        self.assertTrue(seen)
+        self.assertEqual(seen, sorted(seen))
+        self.assertEqual(seen[-1], 100.0)
+        self.assertTrue(any(5 < pct < 100 for pct in seen))
 
     def test_export_uses_the_active_tab_dataset(self):
         """Mỗi tab xuất đúng bảng của tab đó, không phải lúc nào cũng xuất tin nhắn."""

@@ -14,14 +14,15 @@ import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLabel, QPushButton, QTabWidget, QVBoxLayout, QWidget
 
+from .....core.services.export_service import ExportService
 from .....core.store.case_store import CaseSchemaError
 from ....domain.entities import ExportRequest
 from ...components.cards import InfoBanner
 from ...dialogs.detail import RecordDetailDialog
-from ...dialogs.export import ExportDialog
+from ...dialogs.export import ExportDialog, LogDialog
 from ...job_listener import QtJobListener
 from ...status_filters import split_filter
 from ...theme.icons import make_icon
@@ -38,9 +39,12 @@ class ExplorerPage(QWidget):
 
     notify = Signal(str, str)          # (thông điệp, loại: info/success/danger)
     case_opened = Signal(str)          # đường dẫn case đang mở
+    job_line = Signal(str)             # một dòng nhật ký mới của tác vụ đang chạy
 
     # MainWindow gán hàm này: trả True nếu đã đăng nhập (hoặc vừa đăng nhập).
     require_auth = None
+    # MainWindow gán hàm này: chỉ cho xuất hồ sơ thuộc tài khoản đang đăng nhập.
+    case_allowed = None
 
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -51,6 +55,11 @@ class ExplorerPage(QWidget):
         self._busy = False
         self._listener = QtJobListener(self)
         self._listener.event.connect(self._on_job_event)
+        # Nhật ký của lần xuất gần nhất: thông báo lỗi phải mở được đúng nội dung này.
+        self._job_log: list[str] = []
+        self._last_job_title = ""
+        self._export_job_id = None
+        self._last_export_dir: Path | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -80,6 +89,17 @@ class ExplorerPage(QWidget):
         pick.addWidget(self.case_box, 1)
         pick.addWidget(self.btn_refresh)
         pick.addWidget(self.btn_open)
+        self.btn_cancel_export = QPushButton("Hủy xuất")
+        self.btn_cancel_export.setVisible(False)
+        self.btn_cancel_export.clicked.connect(self._cancel_export)
+        pick.addWidget(self.btn_cancel_export)
+        self.btn_open_export = QPushButton("Mở thư mục xuất")
+        self.btn_open_export.setEnabled(False)
+        self.btn_open_export.clicked.connect(self._open_export_folder)
+        pick.addWidget(self.btn_open_export)
+        self.btn_export_history = QPushButton("Lịch sử xuất")
+        self.btn_export_history.clicked.connect(self._show_export_history)
+        pick.addWidget(self.btn_export_history)
         layout.addLayout(pick)
 
         self.summary = QLabel("Chưa mở hồ sơ nào.")
@@ -89,6 +109,9 @@ class ExplorerPage(QWidget):
 
         self.banner = InfoBanner()
         self.banner.setVisible(False)
+        self.banner.setCursor(Qt.PointingHandCursor)
+        self.banner.setToolTip("Bấm để xem nhật ký của tác vụ")
+        self.banner.mousePressEvent = self._show_job_log   # type: ignore[method-assign]
         layout.addWidget(self.banner)
 
         self.tabs = QTabWidget()
@@ -321,35 +344,90 @@ class ExplorerPage(QWidget):
             return
         if self.require_auth is not None and not self.require_auth():
             return
+        check = getattr(self, "case_allowed", None)
+        if callable(check) and not check(self._case):
+            return
         kind = ("messages", "contacts", "calls")[max(0, self.tabs.currentIndex())]
         dest = self._ctx.paths.data_dir / "exports" / self._case.stem
         dlg = ExportDialog(kind, dest, self)
         if not dlg.exec():
             return
+        dest = dlg.dest()
+        # Nếu thư mục đích không cho ghi: hỏi chạy với quyền quản trị hay lưu vào thư mục tài khoản.
+        if not ExportService._folder_writable(dest):
+            from PySide6.QtWidgets import QMessageBox
+            box = QMessageBox(self)
+            box.setWindowTitle("Không ghi được vào thư mục đích")
+            box.setText(f"Không ghi được vào:\n{dest}\n\nChọn cách xử lý.")
+            btn_admin = box.addButton("Chạy với quyền quản trị", QMessageBox.AcceptRole)
+            btn_fallback = box.addButton("Lưu vào thư mục tài khoản", QMessageBox.ActionRole)
+            box.addButton("Hủy", QMessageBox.RejectRole)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is btn_admin:
+                self._restart_as_admin()
+                return
+            if clicked is btn_fallback:
+                dest = self._ctx.paths.data_dir / "exports" / self._case.stem
+            else:
+                self.notify.emit("Đã hủy xuất dữ liệu", "info")
+                return
         audit = list(self._meta.get("audit") or [])
         req = ExportRequest(
             case_path=self._case,
-            dest=dlg.dest(),
+            dest=dest,
             fmt=dlg.fmt(),
             dataset=dlg.dataset(),
             tz_hours=self._ctx.tz_hours,
             with_attachments=dlg.with_attachments(),
             log_text="",
             user=self._ctx.auth.email,
+            owner_dir=self._ctx.paths.case_dir,
         )
+        self._job_log = []
+        self._last_job_title = "Nhật ký xuất dữ liệu"
         self.banner.setText(f"Đang xuất {dlg.dataset()} ({dlg.fmt()})…")
         self.banner.setVisible(True)
-        self._ctx.use_export.execute(req, audit, self._listener)
+        self.btn_cancel_export.setVisible(True)
+        try:
+            self._export_job_id = self._ctx.use_export.execute(req, audit, self._listener)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi ngay, không để nút Xuất "im lặng"
+            self.btn_cancel_export.setVisible(False)
+            self._export_job_id = None
+            self.banner.setText(f"Không bắt đầu được lần xuất: {exc}")
+            self.notify.emit(f"Không bắt đầu được lần xuất: {exc}", "danger")
+
+    def _show_job_log(self, _event=None) -> None:
+        """Mở nhật ký của tác vụ vừa chạy (bấm vào dải thông báo hoặc nút "Nhật ký")."""
+        dlg = LogDialog(self._last_job_title or "Nhật ký tác vụ", self._job_log, parent=self)
+        # Tác vụ còn chạy: nhật ký tự cập nhật từng dòng, không đứng ở dòng cũ.
+        self.job_line.connect(dlg.append_line)
+        try:
+            dlg.exec()
+        finally:
+            with contextlib.suppress(RuntimeError, TypeError):
+                self.job_line.disconnect(dlg.append_line)
 
     def _on_job_event(self, event: str, payload) -> None:
-        if event == "log":
+        if event in ("log", "status"):
+            line = str(payload)
+            if line:
+                self._job_log.append(line)
+                self.job_line.emit(line)
+                if event == "status":
+                    self.banner.setText(line)
             return
         if event == "progress":
             with contextlib.suppress(TypeError, ValueError):
                 self.banner.setText(f"Đang xuất dữ liệu… {int(float(payload))}%")
         elif event == "done":
+            self.btn_cancel_export.setVisible(False)
+            self._export_job_id = None
             data = payload if isinstance(payload, dict) else {}
             path = str(data.get("file") or data.get("path") or "")
+            if path:
+                self._last_export_dir = Path(path).parent
+                self.btn_open_export.setEnabled(True)
             created = list(data.get("audit_new") or [])
             if created:
                 self._meta.setdefault("audit", [])
@@ -358,12 +436,87 @@ class ExplorerPage(QWidget):
                     # audit phải nằm trong case DB, không chỉ trong RAM
                     with contextlib.suppress(Exception):
                         self._ctx.case_repo.append_audit(self._case, created)
-            self.banner.setText("Đã xuất: " + (path or "xong"))
+            done_line = "Đã xuất xong: " + (path or "xong")
+            self._job_log.append(done_line)
+            self.job_line.emit(done_line)
+            self.banner.setText("Đã xuất: " + (path or "xong") + " (bấm để xem nhật ký)")
             name = Path(path).name if path else "xong"
             self.notify.emit("Đã xuất dữ liệu: " + name, "success")
+        elif event == "cancelled":
+            self.btn_cancel_export.setVisible(False)
+            self._export_job_id = None
+            self.banner.setText("Đã hủy xuất dữ liệu")
+            self.notify.emit("Đã hủy xuất dữ liệu", "info")
+            return
         elif event == "error":
-            self.banner.setText("Xuất dữ liệu thất bại — xem chi tiết trong nhật ký.")
-            self.notify.emit("Xuất dữ liệu thất bại.", "danger")
+            self.btn_cancel_export.setVisible(False)
+            self._export_job_id = None
+            # Giữ nguyên văn lỗi (kèm traceback) để người dùng đọc và gửi lại, không nuốt mất.
+            detail = str(payload or "").strip()
+            self._job_log.append(detail)
+            self.job_line.emit(detail)
+            first = detail.splitlines()[0] if detail else "không rõ nguyên nhân"
+            self.banner.setText(f"Xuất dữ liệu thất bại: {first} — bấm để xem nhật ký.")
+            self.notify.emit("Xuất dữ liệu thất bại: " + first, "danger")
+            LogDialog("Nhật ký xuất dữ liệu (lỗi)", self._job_log, failed=True, parent=self).exec()
+
+    def _cancel_export(self) -> None:
+        jid = getattr(self, "_export_job_id", None)
+        if jid is None:
+            return
+        runner = getattr(self._ctx, "job_runner", None)
+        if runner is not None:
+            runner.cancel(jid)
+        self.banner.setText("Đang hủy xuất dữ liệu…")
+
+    def _restart_as_admin(self) -> None:
+        import ctypes
+        import subprocess
+        import sys
+
+        if sys.platform != "win32":
+            self.notify.emit("Chỉ hỗ trợ chạy với quyền quản trị trên Windows", "warning")
+            return
+        try:
+            params = subprocess.list2cmdline(sys.argv)
+            ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
+        except Exception as exc:  # noqa: BLE001
+            self.notify.emit(f"Không khởi động được với quyền quản trị: {exc}", "danger")
+            return
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _open_export_folder(self) -> None:
+        if self._last_export_dir is None:
+            return
+        try:
+            import os
+            os.startfile(str(self._last_export_dir))
+        except OSError as exc:
+            self.notify.emit(f"Không mở được thư mục xuất: {exc}", "danger")
+
+    def _show_export_history(self) -> None:
+        import json
+        lines: list[str] = []
+        root = self._ctx.paths.data_dir / "exports"
+        if root.is_dir():
+            for hist in sorted(root.rglob("export_history.json")):
+                try:
+                    entries = json.loads(hist.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(entries, list):
+                    continue
+                for e in entries:
+                    lines.append(
+                        f"{e.get('time', '')} | {e.get('dataset', '')} | "
+                        f"{e.get('file', '')} | đính kèm: {e.get('attachments', 0)}")
+        if not lines:
+            lines = ["(chưa có lịch sử xuất nào)"]
+        from ...dialogs.export import LogDialog
+        LogDialog("Lịch sử xuất dữ liệu", lines, parent=self).exec()
 
     def _browse_case(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

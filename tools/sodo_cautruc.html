@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zalo Analyzer — Sơ đồ cấu trúc dự án</title>
+<style>
+  :root { --line:#3b4252; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:transparent; color:var(--foreground); font-family:var(--font-sans, system-ui, sans-serif); }
+  body { padding: 4px 0 8px; }
+  .wrap { display:flex; flex-direction:column; gap:10px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap:8px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:10px 12px; }
+  .card hgentle { margin:0; }
+  .card h3 { margin:0 0 4px; font-size:13px; letter-spacing:.2px; display:flex; align-items:center; gap:6px; }
+  .card p { margin:0; font-size:11.5px; line-height:1.45; color:var(--muted-foreground); }
+  .dot { width:9px; height:9px; border-radius:3px; display:inline-block; flex:0 0 auto; }
+  .tree { background:var(--card); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; font-family:var(--font-mono, ui-monospace, monospace); font-size:12px; overflow-x:auto; }
+  .tree .path { color:var(--accent-foreground); font-weight:600; }
+  .tree .desc { color:var(--muted-foreground); font-family:var(--font-sans, system-ui, sans-serif); font-size:11.5px; }
+  .tree .loc { color:var(--chart-2, #8fbf9f); }
+  .tree div { line-height:1.65; white-space:pre; }
+  .tree a { color:inherit; text-decoration:none; border-bottom:1px dotted var(--border); }
+  .tree a:hover { border-bottom-color: var(--accent-foreground); color: var(--accent-foreground); }
+  .tabs { display:flex; gap:4px; flex-wrap:wrap; }
+  .tabs button { background:var(--secondary); color:var(--secondary-foreground); border:1px solid var(--border); border-radius:999px; padding:4px 11px; font-size:11.5px; cursor:pointer; }
+  .tabs button[aria-pressed="true"] { background:var(--accent-surface); color:var(--accent-surface-foreground); border-color:transparent; }
+  .flow { display:grid; gap:6px; }
+  .step { background:var(--card); border:1px solid var(--border); border-left:3px solid var(--chart-1); border-radius:6px; padding:8px 10px; font-size:11.5px; }
+  .step b { font-size:12px; }
+  .step .code { font-family:var(--font-mono, ui-monospace, monospace); color:var(--accent-foreground); }
+  .step .files { margin-top:3px; color:var(--muted-foreground); font-size:11px; }
+  .legend { font-size:11px; color:var(--muted-foreground); display:flex; gap:14px; flex-wrap:wrap; }
+  .legend span { display:flex; align-items:center; gap:5px; }
+  .hint { font-size:11.5px; color:var(--muted-foreground); }
+  .hidden { display:none !important; }
+  .deep h3 { margin:0 0 4px; font-size:12px; }
+  table.de { width:100%; border-collapse:collapse; font-size:11px; }
+  table.de th, table.de td { border-bottom:1px solid var(--border); padding:3px 6px; text-align:left; vertical-align:top; }
+  table.de th { color:var(--muted-foreground); font-weight:600; }
+  table.de td:nth-child(2) { font-family:var(--font-mono, ui-monospace, monospace); font-size:10.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="legend">
+    <span><i class="dot" style="background:var(--chart-1)"></i>Luồng dữ liệu chính</span>
+    <span><i class="dot" style="background:var(--chart-2)"></i>Kỹ thuật / nền tảng</span>
+    <span><i class="dot" style="background:var(--chart-3)"></i>Lưu trữ &amp; xuất</span>
+    <span><i class="dot" style="background:var(--chart-4)"></i>Giao diện Qt</span>
+    <span><i class="dot" style="background:var(--chart-5)"></i>Hạ tầng / tiện ích</span>
+  </div>
+
+  <div class="tabs" id="tabs">
+    <button data-f="all" aria-pressed="true">Tất cả</button>
+    <button data-f="evidence">1. Nguồn bằng chứng</button>
+    <button data-f="platform">2. Bộ đọc nền tảng</button>
+    <button data-f="service">3. Dịch vụ &amp; luồng</button>
+    <button data-f="store">4. Lưu trữ &amp; xuất</button>
+    <button data-f="ui">5. Giao diện Qt</button>
+    <button data-f="test">6. Kiểm thử</button>
+  </div>
+
+  <!-- ============ 0. QUY ƯỚC ============ -->
+  <div class="grid">
+    <div class="card"><h3><i class="dot" style="background:var(--chart-1)"></i>Luật phụ thuộc 1 chiều</h3>
+      <p><b>qt → core → config</b>. Không có import ngược từ <span class="code">core</span> lên <span class="code">qt</span>. Đây là bất biến quan trọng nhất: sửa <span class="code">core</span> phải xanh test <span class="code">tests/</span>; sửa <span class="code">qt</span> chỉ ảnh hưởng <span class="code">test_qt_*</span>, <span class="code">test_*_page</span>, <span class="code">test_case_*</span>, <span class="code">test_login_gate</span>, <span class="code">test_context_paths</span>.</p></div>
+    <div class="card"><h3><i class="dot" style="background:var(--chart-2)"></i>Mọi tham số nằm ở 1 file</h3>
+      <p><span class="code">config/constants.py</span> giữ tên thư mục media, đuôi SQLite, mã gói, vị trí DB, nhãn cột, phiên bản schema. Đổi hành vi dò tìm/khoá DB → sửa tại đây trước, rồi chỉnh <span class="code">evidence/selection.py</span> nếu luật trích xuất thay đổi.</p></div>
+    <div class="card"><h3><i class="dot" style="background:var(--chart-3)"></i>Engine không Qt</h3>
+      <p><span class="code">core/jobs.py</span> là cầu nối duy nhất: mỗi tiến trình nền (<i>analyze / export / extract_file</i>) có hàm riêng, gọi thẳng dịch vụ. Thêm chức năng nền mới = thêm 1 hàm job + 1 use case ở <span class="code">qt/application</span>.</p></div>
+    <div class="card"><h3><i class="dot" style="background:var(--chart-4)"></i>Giao diện theo Clean Architecture</h3>
+      <p><span class="code">qt/presentation</span> (widget) → <span class="code">qt/application</span> (use case) → <span class="code">qt/domain/protocols.py</span> (interface) → <span class="code">qt/infrastructure</span> (cài đặt thật). Muốn đổi nguồn dữ liệu/nhà cung cấp → sửa lớp infrastructure tương ứng, không đụng widget.</p></div>
+  </div>
+
+  <div class="tree" id="tree">
+<div data-g="root">  <span class="path">repo/</span>  <span class="desc">— ứng dụng phân tích dữ liệu Zalo (Android · iOS · Zalo PC · ảnh đĩa)</span></div>
+<div data-g="root">  ├─ <span class="path">main_qt.py / .pyw</span> <span class="desc">— điểm vào: ẩn console rồi gọi <b>bootstrap.run()</b></span> <span class="loc">main_qt.py:1</span></div>
+<div data-g="root">  ├─ <span class="path">pyproject.toml</span> <span class="desc">— ruff (lint) · mypy chỉ cho core/ · coverage ≥ 75%</span></div>
+<div data-g="root">  ├─ <span class="path">requirements.txt</span> <span class="desc">— phụ thuộc chạy thật (PySide6, pandas, python-docx, openpyxl, cryptography…)</span></div>
+<div data-g="root">  ├─ <span class="path">Report.docx</span> <span class="desc">— mẫu báo cáo (placeholder {{...}}); bản dùng thật nằm ở %APPDATA%</span></div>
+
+<div data-g="config">  ├─ <span class="path">zalo_analyzer/config/</span> <span class="desc">— hằng số toàn cục (117 dòng), KHÔNG chứa logic</span></div>
+<div data-g="config">  │   └─ <span class="path">constants.py</span> <span class="loc">constants.py:20</span> <span class="desc">— APP_VERSION; ANDROID_ZALO_SUFFIXES, ANDROID_MEDIA_ROOTS, DESKTOP_MEDIA_ROOTS; IOS_* (FrontBoard, chat_dbs, chat.sqlite, IOS_MEDIA_DIRS); SQLITE_SUFFIXES; ANDROID_BACKUP_*, BACKUP_* (Manifest.db…); COLUMN_LABELS, OPTIONAL_COLUMNS; SNAPSHOT_DATABASES, DEFAULT_TZ_HOURS</span></div>
+
+<div data-g="core">  ├─ <span class="path">zalo_analyzer/core/</span> <span class="desc">— engine thuần Python, không import Qt (mypy phủ riêng thư mục này)</span></div>
+<div data-g="core">  │   ├─ <span class="path">models.py</span> <span class="loc">models.py:1</span> <span class="desc">— Message, Account, AttachmentSource, ParseResult (hợp đồng dữ liệu giữa mọi tầng)</span></div>
+<div data-g="core">  │   ├─ <span class="path">reporter.py</span> <span class="loc">reporter.py:1</span> <span class="desc">— tiến trình + log (NULL_REPORTER cho test/CLI)</span></div>
+<div data-g="core">  │   ├─ <span class="path">timeutil.py</span> <span class="loc">timeutil.py:1</span> <span class="desc">— epoch ms ⇄ chuỗi, múi giờ hiển thị</span></div>
+<div data-g="core">  │   ├─ <span class="path">jobs.py</span> <span class="loc">jobs.py:1</span> <span class="desc">— <b>analyze_job / export_job / extract_file_job</b>: chạy tiến trình nền, ghi nhật ký tin cậy</span></div>
+<div data-g="core">  │   ├─ <span class="path">db/sqlite_reader.py</span> <span class="loc">sqlite_reader.py:1</span> <span class="desc">— đọc an toàn (snapshot DB + -wal/-shm, không đụng bằng chứng)</span></div>
+<div data-g="core">  │   ├─ <span class="path">evidence/</span> <span class="desc">— mọi thứ về NGUỒN: mở ảnh, chọn file, giải mã, khoá, phục hồi</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">disk_source.py</span> <span class="loc">disk_source.py:1</span> <span class="desc">— DesktopEvidence: mở đĩa/EWF/NTFS/zip/thư mục thành một cây đọc được (<b>open_evidence</b>)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">selection.py</span> <span class="loc">selection.py:58</span> <span class="desc">— <b>is_zalo_relevant()</b> (chọn gì để trích xuất) + <b>AttachmentCollector</b> (nhớ vị trí media)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">fs_index.py</span> <span class="loc">fs_index.py:17</span> <span class="desc">— quét cây 1 lần, tra theo tên/đuôi (dirs_ending, files_named, files_ending)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">archive.py</span> <span class="loc">archive.py:1</span> <span class="desc">— ArchiveReader: zip/tar, trích theo tiền tố/tệp, chống path traversal</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">ewf.py</span> · <span class="path">ntfs.py</span> <span class="loc">ewf.py:1 · ntfs.py:1</span> <span class="desc">— đọc ảnh E01 (multi-segment) và phân vùng NTFS thuần Python</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">extractor.py</span> <span class="loc">extractor.py:1</span> <span class="desc">— chọn &amp; giải nén tối thiểu, chống tràn đĩa (safe workdir)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">itunes_backup.py</span> <span class="loc">itunes_backup.py:1</span> <span class="desc">— sao lưu iTunes: Manifest.db, KeyBag/AES, scan_backup, extract_zalo</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">android_backup.py</span> <span class="loc">android_backup.py:1</span> <span class="desc">— adb backup (tar + AES + zlib), extract_zalo</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">sqlcipher.py</span> <span class="loc">sqlcipher.py:1</span> <span class="desc">— giải mã trang SQLCipher, -wal/-journal (prepare_plain)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">desktop_key.py</span> <span class="loc">desktop_key.py:1</span> <span class="desc">— tìm UIN + khoá Zalo PC trong ảnh/RAM (find_uin, find_uin_in_memory)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">password_search.py</span> · <span class="path">gpu_search.py</span> <span class="loc">password_search.py:1 · gpu_search.py:1</span> <span class="desc">— dò mật khẩu CPU (wordlist/mask/PIN) và tăng tốc hashcat/GPU</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">leveldb.py</span> · <span class="path">web_storage.py</span> <span class="loc">leveldb.py:1 · web_storage.py:1</span> <span class="desc">— giải mã LevelDB + thu Local Storage / IndexedDB / KV của Zalo</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">ram_processes.py</span> <span class="loc">ram_processes.py:1</span> <span class="desc">— dò danh sách tiến trình trong dump RAM (Zalo đang chạy ⇒ khoá trong RAM)</span></div>
+<div data-g="core">  │   │   └─ <span class="path">integrity.py</span> · <span class="path">manifest.py</span> <span class="loc">integrity.py:1 · manifest.py:1</span> <span class="desc">— AuditLog (SHA-256 mọi thao tác) và manifest hồ sơ + <b>CASE_SCHEMA_VERSION = 5</b></span></div>
+<div data-g="core">  │   ├─ <span class="path">platforms/</span> <span class="desc">— biết Zalo lưu gì, ở đâu, trên từng nền tảng</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">detector.py</span> <span class="loc">detector.py:22</span> <span class="desc">— <b>detect_platform()</b> → desktop | android | ios (quyết định parser nào chạy)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">base.py</span> <span class="loc">base.py:1</span> <span class="desc">— ZaloParser (hợp đồng parse() → ParseResult), ParserError</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">android.py</span> <span class="loc">android.py:1</span> <span class="desc">— DB com.zing.zalo, contact_profile_*.bin, media roots</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">ios.py</span> <span class="loc">ios.py:1</span> <span class="desc">— applicationState.db → app dir, chat_dbs, chat.sqlite, Documents/&lt;uid&gt;/image…</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">desktop.py</span> <span class="loc">desktop.py:1</span> <span class="desc">— ZaloData/Database/_production/&lt;UIN&gt;, XOR content, MediaIndex, cuộc gọi</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">tables.py</span> · <span class="path">common.py</span> <span class="loc">tables.py:1 · common.py:1</span> <span class="desc">— đọc bảng theo lô, đa luồng có trần RAM, emit_messages</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">contacts.py</span> · <span class="path">values.py</span> <span class="loc">contacts.py:1 · values.py:1</span> <span class="desc">— danh bạ/số điện thoại; chuẩn hoá giá trị ô DB</span></div>
+<div data-g="core">  │   ├─ <span class="path">parsers/</span> <span class="desc">— định dạng nhị phân đặc thù</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">binnet.py</span> <span class="loc">binnet.py:1</span> <span class="desc">— BinNet (metadata tin nhắn Zalo) ⇄ văn bản 2 phần: tóm tắt + chi tiết</span></div>
+<div data-g="core">  │   │   └─ <span class="path">bplist.py</span> <span class="loc">bplist.py:1</span> <span class="desc">— bplist nhỏ (kvs của applicationState.db)</span></div>
+<div data-g="core">  │   ├─ <span class="path">recovery/</span> <span class="desc">— lấy lại tin đã xoá/sửa từ CSDL</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">recover.py</span> <span class="loc">recover.py:1</span> <span class="desc">— <b>recover_deleted()</b>: quét WAL, journal, freelist, so bản hiện hành</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">schema.py</span> <span class="loc">schema.py:1</span> <span class="desc">— đọc trang schema, bảng đã DROP, parse CREATE TABLE</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">labels.py</span> <span class="loc">labels.py:1</span> <span class="desc">— nhãn trạng thái phục hồi (Đã bị xóa / Đã sửa / Đổi thuộc tính) — dùng chung core ↔ Qt</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">sqlite_format.py</span> · <span class="path">wal.py</span> · <span class="path">journal.py</span> <span class="loc">sqlite_format.py:1</span> <span class="desc">— khuôn trang btree, bản ghi WAL, rollback journal</span></div>
+<div data-g="core">  │   │   └─ <span class="path">coverage.py</span> <span class="loc">coverage.py:1</span> <span class="desc">— đếm &amp; báo cáo độ phủ dữ liệu phục hồi được</span></div>
+<div data-g="core">  │   ├─ <span class="path">services/</span> <span class="desc">— ghép mọi thứ thành việc có ích</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">analysis_service.py</span> <span class="loc">analysis_service.py:1</span> <span class="desc">— <b>run(folder) / run_archive() / run_disk_image() / run_source()</b> = ống dẫn phân tích</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">attachments.py</span> <span class="loc">attachments.py:1</span> <span class="desc">— lập chỉ mục &amp; đối chiếu tệp đính kèm (tên đầy đủ, phần gốc tên, tên bị làm sạch)</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">dataframe.py</span> <span class="loc">dataframe.py:1</span> <span class="desc">— ParseResult → pandas.DataFrame theo đúng COLUMN_LABELS</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">export_service.py</span> <span class="loc">export_service.py:1</span> <span class="desc">— xuất csv/html/xlsx + copy_attachments</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">xlsx.py</span> <span class="loc">xlsx.py:1</span> <span class="desc">— tự dựng XLSX (không cần thư viện nặng), hyperlink đính kèm</span></div>
+<div data-g="core">  │   │   ├─ <span class="path">report_service.py</span> <span class="loc">report_service.py:1</span> <span class="desc">— thay placeholder {{...}} vào Report.docx (python-docx hoặc vá XML)</span></div>
+<div data-g="core">  │   │   └─ <span class="path">calls.py</span> <span class="loc">calls.py:1</span> <span class="desc">— nhận diện cuộc gọi từ BinNet</span></div>
+<div data-g="core">  │   └─ <span class="path">store/case_store.py</span> <span class="loc">case_store.py:1</span> <span class="desc">— hồ sơ: CaseWriter (ghi khi phân tích) / CaseStore (đọc cho UI, lọc, phân trang, trích đính kèm), 6 bảng: messages · meta · contacts · calls · sample_images · web_storage</span></div>
+
+<div data-g="ui">  ├─ <span class="path">zalo_analyzer/qt/</span> <span class="desc">— giao diện PySide6 (chỉ phần này biết Qt)</span></div>
+<div data-g="ui">  │   ├─ <span class="path">bootstrap/app.py</span> <span class="loc">bootstrap/app.py:1</span> <span class="desc">— run(): kiểm tra phiên bản → QApplication → MainWindow</span></div>
+<div data-g="ui">  │   ├─ <span class="path">context.py</span> <span class="loc">context.py:1</span> <span class="desc">— đường dẫn dữ liệu/ghi được, cờ dev, thông tin môi trường</span></div>
+<div data-g="ui">  │   ├─ <span class="path">domain/</span> <span class="loc">protocols.py:1 · entities.py:1</span> <span class="desc">— Protocol (interface) + entity (JobStatus, Evidence, CaseSummary, MessageRow…) — không import Qt</span></div>
+<div data-g="ui">  │   ├─ <span class="path">infrastructure/</span> <span class="desc">— cài đặt thật của các Protocol</span></div>
+<div data-g="ui">  │   │   ├─ <span class="path">case_repository.py</span> <span class="loc">case_repository.py:1</span> <span class="desc">— liệt kê/tạo/xoá hồ sơ, thống kê dashboard, đọc bảng theo trang (dùng CaseStore)</span></div>
+<div data-g="ui">  │   │   ├─ <span class="path">job_runner.py</span> <span class="loc">job_runner.py:1</span> <span class="desc">— chạy job nền an toàn (QProcess/thread), huỷ, nghe tiến trình</span></div>
+<div data-g="ui">  │   │   ├─ <span class="path">evidence_repository.py</span> <span class="loc">evidence_repository.py:1</span> <span class="desc">— danh sách nguồn bằng chứng (JSON)</span></div>
+<div data-g="ui">  │   │   ├─ <span class="path">auth_service.py</span> · <span class="path">settings_store.py</span> <span class="loc">auth_service.py:1</span> <span class="desc">— đăng nhập (Firebase/settings) và lưu cấu hình</span></div>
+<div data-g="ui">  │   │   ├─ <span class="path">report_pdf.py</span> · <span class="path">report_template.py</span> <span class="loc">report_pdf.py:1</span> <span class="desc">— báo cáo PDF và bảo đảm mẫu Report.docx luôn mới</span></div>
+<div data-g="ui">  │   ├─ <span class="path">application/</span> <span class="desc">— use case: một việc người dùng làm, không biết Qt widget</span></div>
+<div data-g="ui">  │   │   ├─ <span class="path">analyze_case.py</span> · <span class="path">export_data.py</span> · <span class="path">package_case.py</span> <span class="loc">analyze_case.py:1</span> <span class="desc">— phân tích bằng chứng, xuất bảng/đính kèm, đóng gói hồ sơ</span></div>
+<div data-g="ui">  │   │   └─ <span class="path">generate_report.py</span> · <span class="path">generate_report_pdf.py</span> · <span class="path">dashboard_stats.py</span> <span class="loc">generate_report_pdf.py:1</span> <span class="desc">— tạo báo cáo DOCX/PDF, số liệu dashboard</span></div>
+<div data-g="ui">  │   └─ <span class="path">presentation/</span> <span class="desc">— widget, chỉ vẽ và bắt sự kiện</span></div>
+<div data-g="ui">  │       ├─ <span class="path">main_window.py</span> <span class="loc">main_window.py:1</span> <span class="desc">— khung chính, điều hướng, nạp trang</span></div>
+<div data-g="ui">  │       ├─ <span class="path">pages/</span> <span class="desc">— dashboard · evidence (nguồn) · analyze · desktop · recovery · reports · web_storage · settings · cases</span></div>
+<div data-g="ui">  │       ├─ <span class="path">pages/explorer/</span> <span class="loc">pages/explorer/page.py:1</span> <span class="desc">— xem hồ sơ: khung bảng, tab dataset, cột, ô ảnh thu nhỏ</span></div>
+<div data-g="ui">  │       ├─ <span class="path">dialogs/</span> <span class="desc">— đăng nhập · mật khẩu · dò mật khẩu (password_recovery 875 dòng) · tiến trình RAM · tạo/đóng hồ sơ · xuất · chi tiết tin nhắn</span></div>
+<div data-g="ui">  │       ├─ <span class="path">components/</span> <span class="desc">— thẻ, biểu đồ, bảng, sidebar, header, toast, image_picker</span></div>
+<div data-g="ui">  │       ├─ <span class="path">status_filters.py</span> <span class="loc">status_filters.py:1</span> <span class="desc">— bộ lọc trạng thái (nối vào core/recovery/labels.py)</span></div>
+<div data-g="ui">  │       └─ <span class="path">theme/</span> <span class="loc">theme/qss.py:1</span> <span class="desc">— qss.py (563 dòng) · tokens.py (màu/kích thước) · icons.py</span></div>
+
+<div data-g="test">  ├─ <span class="path">tests/</span> <span class="desc">— 48 module, 493 test; fixture nhị phân nằm cùng thư mục</span></div>
+<div data-g="test">  │   ├─ <span class="path">test_core.py</span> · <span class="path">test_recovery.py</span> · <span class="path">test_dropped_tables.py</span> <span class="desc">— bộ đọc nền tảng + phục hồi</span></div>
+<div data-g="test">  │   ├─ <span class="path">test_archive.py</span> · <span class="path">test_disk_source.py</span> · <span class="path">test_ewf.py</span> · <span class="path">test_ntfs.py</span> <span class="desc">— ảnh/đĩa, chọn file, tệp đính kèm trong ảnh</span></div>
+<div data-g="test">  │   ├─ <span class="path">test_backups.py</span> · <span class="path">test_backup_crypto.py</span> · <span class="path">test_itunes*</span> · <span class="path">test_password_search.py</span> <span class="desc">— sao lưu &amp; dò mật khẩu</span></div>
+<div data-g="test">  │   ├─ <span class="path">test_store.py</span> · <span class="path">test_case_schema.py</span> · <span class="path">test_services.py</span> <span class="desc">— hồ sơ, schema, xuất/báo cáo</span></div>
+<div data-g="test">  │   └─ <span class="path">test_qt_*</span> · <span class="path">test_*_page.py</span> · <span class="path">test_login_gate.py</span> <span class="desc">— giao diện (qt offscreen)</span></div>
+  </div>
+
+  <!-- ============ 1. LUỒNG CHÍNH ============ -->
+  <div class="card" data-g="flow"><h3>Luồng dữ liệu chính: từ bằng chứng tới báo cáo</h3>
+    <div class="flow">
+      <div class="step"><b>① Nguồn vào</b> — người dùng chọn thư mục / ảnh E01 / zip · tar · ảnh sao lưu iTunes · adb backup, hoặc dán đường dẫn.
+        <div class="files"><span class="code">qt/presentation/pages/evidence.py</span> → <span class="code">qt/application/analyze_case.py</span> → <span class="code">core/jobs.py:analyze_job</span></div></div>
+      <div class="step"><b>② Mở bằng chứng</b> <span class="code">open_evidence()</span> — ảnh đĩa được gắn thành cây duyệt; zip được trích chọn lọc; iTunes/adb backup đi đường riêng.
+        <div class="files"><span class="code">core/evidence/disk_source.py</span> · <span class="code">ewf.py</span> · <span class="code">ntfs.py</span> · <span class="code">archive.py</span></div></div>
+      <div class="step"><b>③ Quét cây</b> <span class="code">FsIndex</span> + lọc <span class="code">is_zalo_relevant()</span>; ghi vị trí media vào <span class="code">AttachmentCollector</span>.
+        <div class="files"><span class="code">core/evidence/fs_index.py</span> · <span class="code">selection.py</span></div></div>
+      <div class="step"><b>④ Nhận nền tảng</b> <span class="code">detect_platform()</span> → chọn <span class="code">DesktopParser</span> / <span class="code">AndroidParser</span> / <span class="code">IOSParser</span>.
+        <div class="files"><span class="code">core/platforms/detector.py</span></div></div>
+      <div class="step"><b>⑤ Giải mã khi cần</b> SQLCipher (Zalo PC), sao lưu iTunes/Android, ổ LevelDB — trước khi parser đọc.
+        <div class="files"><span class="code">sqlcipher.py</span> · <span class="code">itunes_backup.py</span> · <span class="code">android_backup.py</span> · <span class="code">leveldb.py</span></div></div>
+      <div class="step"><b>⑥ Parse</b> → <span class="code">ParseResult</span> (tin nhắn, danh bạ, tài khoản, cuộc gọi, nguồn đính kèm). Tuỳ chọn <i>phục hồi</i> gọi thêm <span class="code">recover_deleted()</span>.
+        <div class="files"><span class="code">core/platforms/*.py</span> · <span class="code">core/recovery/recover.py</span></div></div>
+      <div class="step"><b>⑦ Thu LevelDB</b> — Local Storage / IndexedDB / KV của Zalo.
+        <div class="files"><span class="code">core/evidence/web_storage.py</span></div></div>
+      <div class="step"><b>⑧ Đối chiếu đính kèm</b> — chỉ giữ thư mục media có tệp được tin nhắn nhắc tới (chế độ ảnh thì lập chỉ mục tên trong archive).
+        <div class="files"><span class="code">core/services/attachments.py</span></div></div>
+      <div class="step"><b>⑨ Ghi hồ sơ</b> — <span class="code">write_case()</span> (6 bảng) + manifest SHA-256 + AuditLog.
+        <div class="files"><span class="code">core/store/case_store.py</span> · <span class="code">core/evidence/manifest.py</span> · <span class="code">integrity.py</span></div></div>
+      <div class="step"><b>⑩ Hiển thị</b> — <span class="code">CaseStore</span> đọc theo trang/lọc; <span class="code">build_dataframe</span> cho xuất Excel.
+        <div class="files"><span class="code">qt/presentation/pages/explorer/</span> ← <span class="code">qt/infrastructure/case_repository.py</span> ← <span class="code">core/store/case_store.py</span></div></div>
+      <div class="step"><b>⑪ Xuất</b> — bảng (csv/html/xlsx) + tệp đính kèm, báo cáo DOCX/PDF, đóng gói hồ sơ.
+        <div class="files"><span class="code">core/services/export_service.py</span> · <span class="code">report_service.py</span> · <span class="code">qt/application/package_case.py</span></div></div>
+    </div>
+  </div>
+
+  <!-- ============ 2. ĐỔI GÌ Ở ĐÂU ============ -->
+  <div class="card" data-g="flow"><h3>Nâng cấp chức năng X — cần sửa ở đâu</h3>
+    <table class="de">
+      <tr><th>Chức năng muốn nâng cấp</th><th>File trung tâm → file phụ → test phải cập nhật</th></tr>
+      <tr><td>Thêm vị trí thư mục media mới (ROM/phiên bản Zalo khác)</td><td><span class="code">config/constants.py:ANDROID_MEDIA_ROOTS</span> / <span class="code">DESKTOP_MEDIA_ROOTS</span> / <span class="code">IOS_MEDIA_DIRS</span> → <span class="code">core/services/attachments.py</span> → <span class="code">tests/test_archive.py</span>, <span class="code">test_attachments.py</span>, <span class="code">test_desktop_attachments.py</span></td></tr>
+      <tr><td>Đọc được thêm tên bảng/cột từ DB Zalo</td><td><span class="code">core/platforms/tables.py</span> (+ bảng tên ở <span class="code">android.py</span>/<span class="code">ios.py</span>/<span class="code">desktop.py</span>) → <span class="code">core/recovery/schema.py</span> → <span class="code">tests/test_core.py</span>, <span class="code">test_desktop_parser.py</span>, <span class="code">test_recovery.py</span>, <span class="code">test_golden_corpus.py</span></td></tr>
+      <tr><td>Thêm cột/nhãn mới trong bảng tin nhắn</td><td><span class="code">config/constants.py:COLUMN_LABELS</span> + <span class="code">OPTIONAL_COLUMNS</span> → <span class="code">core/models.py</span> → <span class="code">core/store/case_store.py</span> (_select_cols/_display) → <span class="code">core/services/dataframe.py</span> → <span class="code">qt/presentation/pages/explorer/columns.py</span> → test tương ứng</td></tr>
+      <tr><td>Hỗ trợ nền tảng mới hoặc định dạng bằng chứng mới</td><td><span class="code">core/platforms/&lt;mới&gt;.py</span> + <span class="code">detector.py</span> → <span class="code">core/evidence/disk_source.py</span> + <span class="code">selection.py</span> → <span class="code">core/services/analysis_service.py</span> (run_source) → test mới trong <span class="code">tests/</span></td></tr>
+      <tr><td>Thêm loại tệp/hành vi xuất (định dạng mới)</td><td><span class="code">core/services/export_service.py</span> (+ <span class="code">xlsx.py</span> nếu cần) → <span class="code">qt/presentation/dialogs/export.py</span> → <span class="code">qt/application/export_data.py</span> → <span class="code">tests/test_services.py</span>, <span class="code">test_report_export.py</span></td></tr>
+      <tr><td>Đổi mẫu báo cáo / placeholder</td><td><span class="code">core/services/report_service.py</span> (build_context) → <span class="code">Report.docx</span> → <span class="code">qt/infrastructure/report_template.py</span>, <span class="code">report_pdf.py</span> → <span class="code">tests/test_report_export.py</span>, <span class="code">test_report_pdf.py</span></td></tr>
+      <tr><td>Trang giao diện mới</td><td><span class="code">qt/presentation/pages/&lt;mới&gt;.py</span> → <span class="code">pages/__init__.py</span>, <span class="code">main_window.py</span>, <span class="code">navigation.py</span>, <span class="code">theme/qss.py</span> → <span class="code">tests/test_qt_smoke.py</span>, <span class="code">test_ui_logic.py</span></td></tr>
+      <tr><td>Nguồn dữ liệu UI / cách chạy job nền</td><td><span class="code">qt/infrastructure/&lt;…&gt;.py</span> (theo <span class="code">qt/domain/protocols.py</span>) → <span class="code">qt/application/&lt;usecase&gt;.py</span> → test của usecase</td></tr>
+      <tr><td>Đổi schema hồ sơ (thêm bảng/cột)</td><td><span class="code">core/evidence/manifest.py:CASE_SCHEMA_VERSION</span> + <span class="code">core/store/case_store.py</span> (_upgrade_store_schema) → <span class="code">tests/test_case_schema.py</span>, <span class="code">test_store.py</span></td></tr>
+      <tr><td>Đổi nhãn trạng thái phục hồi</td><td><span class="code">core/recovery/labels.py</span> → <span class="code">qt/presentation/status_filters.py</span>, <span class="code">components/table.py</span> → <span class="code">tests/test_status_filters.py</span></td></tr>
+      <tr><td>Thuật toán dò mật khẩu / GPU</td><td><span class="code">core/evidence/password_search.py</span> + <span class="code">gpu_search.py</span> → <span class="code">qt/presentation/dialogs/password_recovery.py</span> → <span class="code">tests/test_password_search.py</span>, <span class="code">test_gpu_search.py</span>, <span class="code">test_qt_password_recovery.py</span></td></tr>
+      <tr><td>Phục hồi sâu hơn (freelist, WAL, bảng DROP)</td><td><span class="code">core/recovery/recover.py</span> · <span class="code">schema.py</span> · <span class="code">wal.py</span> · <span class="code">journal.py</span> → <span class="code">coverage.py</span> → <span class="code">tests/test_recovery.py</span>, <span class="code">test_dropped_tables.py</span></td></tr>
+      <tr><td>Kiểm tra toàn vẹn / nhật ký tin cậy</td><td><span class="code">core/evidence/integrity.py</span> · <span class="code">manifest.py</span> → <span class="code">tests/test_case_deletion.py</span></td></tr>
+    </table>
+  </div>
+
+  <div class="hint">Mẹo: bấm nút lọc phía trên để thu gọn theo tầng. Đường dẫn tệp dạng <span class="code">module.py:&lt;dòng khai báo chính&gt;</span> để mở nhanh bằng <span class="code">Ctrl+P</span>.</div>
+</div>
+
+<script>
+(function () {
+  var tabs = document.getElementById('tabs');
+  var nodes = Array.prototype.slice.call(document.querySelectorAll('[data-g]'));
+  tabs.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b) return;
+    var f = b.getAttribute('data-f');
+    Array.prototype.forEach.call(tabs.querySelectorAll('button'), function (x) {
+      x.setAttribute('aria-pressed', String(x === b));
+    });
+    nodes.forEach(function (n) {
+      var g = n.getAttribute('data-g');
+      var show = (f === 'all') || (g === f) || (f === 'flow' && g === 'flow');
+      n.classList.toggle('hidden', !show);
+    });
+  });
+})();
+</script>
+</body>
+</html>

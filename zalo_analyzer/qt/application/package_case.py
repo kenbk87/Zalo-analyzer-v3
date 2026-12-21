@@ -12,8 +12,24 @@ from zalo_analyzer.core.evidence.manifest import manifest_path, read_manifest
 class PackageCaseUseCase:
     """Gói case DB, sidecar SQLite, manifest, audit và hướng dẫn vào một ZIP."""
 
-    def __init__(self, repo) -> None:
+    def __init__(self, repo, runner=None) -> None:
         self._repo = repo
+        self._runner = runner
+
+    def execute_async(self, case_path: str | Path, output: str | Path,
+                      listener) -> int:
+        """Đóng gói trên luồng nền để giao diện không đứng khi hồ sơ lớn."""
+        if self._runner is None:
+            raise RuntimeError("PackageCaseUseCase cần JobRunner để chạy nền")
+
+        def work(rp) -> dict:
+            rp.status("Đang đóng gói hồ sơ…")
+            rp.progress(10)
+            result = self.execute(case_path, output)
+            rp.progress(100)
+            return {"path": str(result["path"]), "sha256": str(result["sha256"])}
+
+        return self._runner.task("Đóng gói hồ sơ", "package", work, listener)
 
     def execute(self, case_path: str | Path, output: str | Path) -> dict:
         case = Path(case_path)

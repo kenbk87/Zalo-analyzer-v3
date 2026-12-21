@@ -37,10 +37,21 @@ ANDROID_MEDIA_ROOTS = (
     ("Zalo/Voice", "zalo/voice"),
     ("Zalo/Files", "zalo/files"),
     ("Downloads/Zalo", "download/zalo"),
+    # Zalo tự tải ảnh/video về bộ nhớ ngoài: có máy để ở /sdcard/zalo/video (ảnh chụp ảnh vụ việc),
+    # có máy để ở /sdcard/Download/Zalo (tên thư mục THẬT trên đĩa là "Downloads" số nhiều).
+    ("Zalo/Video", "zalo/video"),
+    ("Zalo/Images", "zalo/images"),
+    ("Zalo/Audio", "zalo/audio"),
     ("Android/data/files", "android/data/com.zing.zalo/files"),
     ("Android/media", "android/media/com.zing.zalo"),
     ("Files", "com.zing.zalo/files"),
 )
+# Thư mục chứa ảnh/tệp đính kèm của Zalo PC (Windows/macOS): ZaloData/media/<UIN>/ZaloDownloads/...
+# Kiểm chứng trên ảnh thật (C of Ken.E01): 10.648 tệp / 7,37 GB, gồm picture, video, fileNoise, richThumb,
+# resource, Cache. Tên tệp là nơi mã hóa liên kết với tin nhắn (`z<msgId>_<mã băm>.jxl`, video đặt tên bằng
+# chính msgId), KHÔNG phải tên thư mục con; DB lưu sẵn tên tệp ở cột `attachment`.
+# So khớp theo cả tên đầy đủ và phần gốc tên: DB ghi "...jpg" còn đĩa giữ ảnh nén "...jxl" cùng gốc.
+DESKTOP_MEDIA_ROOTS = (("ZaloData/media", "media"),)
 # Database của Zalo có thể có đuôi khác .db tùy bản ROM/bản sao lưu
 SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 ANDROID_CONTACT_BIN_FILES = ("phone_contact_list_server_version.bin", "phonecontactlist.bin")
@@ -52,6 +63,10 @@ IOS_CHAT_DBS_DIR = "chat_dbs"
 IOS_PROFILE_DB = "profile.sqlite"
 IOS_CHAT_DB = "chat.sqlite"
 IOS_CHATGROUP_DB = "chatgroup.sqlite"
+# Zalo iOS tự chép ảnh/video/tệp nhận được vào hộp cát của ứng dụng: Documents/<uid>/{image,video,file}/...
+# (có bản đặt tên số nhiều: Images/Videos/Files). Đây là nơi tệp đính kèm thật sự nằm; thư mục Documents/<uid>
+# chỉ chứa DB nên trước đây không nguồn nào khớp với LocalPath và báo cáo mất hết tệp đính kèm.
+IOS_MEDIA_DIRS = ("image", "images", "video", "videos", "file", "files")
 
 # --------------------------------------------------------------------------- #
 # Đọc database

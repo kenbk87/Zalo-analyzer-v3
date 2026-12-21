@@ -13,6 +13,7 @@ from zalo_analyzer.config.constants import (
     IOS_CHAT_DBS_DIR,
     IOS_CHATGROUP_DB,
     IOS_FRONTBOARD_SUFFIX,
+    IOS_MEDIA_DIRS,
     IOS_PROFILE_DB,
     SQLITE_SUFFIXES,
 )
@@ -22,6 +23,8 @@ _ANDROID_BINS = {n.lower() for n in ANDROID_CONTACT_BIN_FILES}
 _IOS_TOP_DBS = {IOS_PROFILE_DB.lower()}
 _IOS_DOC_DBS = {IOS_CHAT_DB.lower(), IOS_CHATGROUP_DB.lower()}
 _FRONTBOARD = "/" + IOS_FRONTBOARD_SUFFIX.lower() + "/"
+# Nhóm tên thư mục ảnh/video/tệp của hộp cát iOS, dùng trong biểu thức so khớp đường dẫn.
+IOS_MEDIA_NAMES = "(" + "|".join(IOS_MEDIA_DIRS) + ")"
 
 # Kho LevelDB: Lưu trữ web của WebView (Chromium/WebKit) và KV riêng của Zalo trên di động.
 _LDB_DATA_SUFFIXES = (".log", ".ldb", ".sst")
@@ -73,6 +76,10 @@ def is_zalo_relevant(key: str) -> bool:
         return True
     if f"/{IOS_CHAT_DBS_DIR}/" in k and core.endswith(SQLITE_SUFFIXES):
         return True
+    # Ảnh/video/tệp Zalo chép về (Documents/<uid>/image...) là nguồn đính kèm duy nhất của iOS, phải trích
+    # xuất nguyên thư mục: quy tắc cũ chỉ lấy DB và LevelDB nên hồ sơ iOS luôn trống phần đính kèm.
+    if AttachmentCollector.ios_media_prefix(k):
+        return True
     return _is_leveldb_evidence(k, core)
 
 
@@ -84,7 +91,10 @@ class AttachmentCollector:
     quét ảnh lớn không tốn thêm RAM.
     """
 
-    _ios_docs = re.compile(r"^(.*?/documents/(\d+))/", re.I)
+    _ios_docs = re.compile(r"^(.*?/documents/(\d+))/", re.I)   # Documents/<mã tài khoản>/...
+    # iOS: ảnh/video/tệp Zalo chép về nằm ngay trong hộp cát ứng dụng, ở Documents/<uid>/{image,video,file}
+    # (bản sao lưu lược bớt đoạn <uid>). Nhận theo HẬU TỐ thư mục thay vì số thư mục cố định.
+    _ios_media = re.compile(r"^(.*?/documents/(?:[^/]+/)?" + IOS_MEDIA_NAMES + r")(?:/|$)", re.I)
 
     def __init__(self) -> None:
         # (ưu tiên trong ANDROID_MEDIA_ROOTS, nhãn, tiền tố thư mục trong archive) - thứ tự chỉ để sắp xếp
@@ -116,6 +126,17 @@ class AttachmentCollector:
         if m:
             self.ios_documents.setdefault(int(m.group(2)), m.group(1))
             self._add_name(rel)
+            return
+        m = self._ios_media.match(rel)
+        if m:
+            self._add_root(len(ANDROID_MEDIA_ROOTS), f"Documents/{m.group(2)}", m.group(1))
+            self._add_name(rel)
+
+    @classmethod
+    def ios_media_prefix(cls, key: str) -> str | None:
+        """Tiền tố thư mục ảnh/video/tệp iOS chứa `key` (đường dẫn chữ thường, "/"), None nếu không có."""
+        m = cls._ios_media.match(key)
+        return m.group(1) if m else None
 
     @staticmethod
     def _root_end(low: str, suffix: str) -> int | None:

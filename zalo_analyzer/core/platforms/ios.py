@@ -8,6 +8,7 @@ from zalo_analyzer.config.constants import (
     IOS_CHAT_DB,
     IOS_CHAT_DBS_DIR,
     IOS_CHATGROUP_DB,
+    IOS_MEDIA_DIRS,
     IOS_PROFILE_DB,
     IOS_ZALO_BUNDLE_ID,
     SQLITE_SUFFIXES,
@@ -75,8 +76,31 @@ class IOSParser(ZaloParser):
                 for d in self.index.dirs_ending(f"documents/{acct.id}", under=app_dir):
                     result.attachments.append(AttachmentSource(f"Documents/{acct.id}", d))
                     self.reporter.log(f"Thư mục tệp đính kèm: Documents/{acct.id} -> {d}")
+            self._add_media_dirs(result, app_dir, [a.id for a in result.accounts])
         result.recovery = coverage.to_meta()
         return result
+
+    def _add_media_dirs(self, result: ParseResult, app_dir: Path, owners: list[int]) -> None:
+        """Thêm nguồn đính kèm là thư mục ảnh/video/tệp mà chính Zalo chép về (Documents/<uid>/image...).
+
+        LocalPath trong DB trỏ tới đúng tệp trong các thư mục này. Chưa đọc được mã tài khoản nào thì vẫn phải
+        chép: thiếu nguồn này, mọi LocalPath đều bị coi là "không có trong ảnh" và hồ sơ mất tệp đính kèm.
+        """
+        found: list[tuple[str, Path]] = []
+        for name in IOS_MEDIA_DIRS:
+            for d in self.index.dirs_ending(name, under=app_dir):
+                # Đường dẫn tương đối dạng Documents/<uid>/image: nhãn lấy đúng phần này để dễ đọc báo cáo.
+                rel = d.relative_to(app_dir).as_posix()
+                label = rel if len(rel.split("/")) == 3 else f"Documents/{d.name}"
+                found.append((label, d))
+        if not found:
+            return
+        keys = {str(d).lower() for _label, d in found}
+        result.attachments = [s for s in result.attachments if str(s.path).lower() not in keys]
+        for label, d in found:
+            if all(s.path != d for s in result.attachments):
+                result.attachments.append(AttachmentSource(label, d))
+                self.reporter.log(f"Thư mục tệp đính kèm: {label} -> {d}")
 
     def _has_single_db(self, app_dir: Path) -> bool:
         return bool(self.index.files_ending(f"documents/{IOS_CHAT_DB}", under=app_dir)

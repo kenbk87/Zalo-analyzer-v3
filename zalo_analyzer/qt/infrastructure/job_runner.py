@@ -98,6 +98,21 @@ class JobRunner:
             listener=listener,
         )
 
+    def task(self, label: str, kind: str, func: Callable[[Any], dict],
+             listener: JobListener) -> int:
+        """Chạy một hàm Python bất kỳ (nhận Reporter) trên luồng công nhân.
+
+        Dùng cho các thao tác nặng không nằm trong core/jobs.py (kiểm tra toàn vẹn,
+        đóng gói hồ sơ, xuất PDF/danh sách) để giao diện không bị đứng.
+        """
+        return self._start(
+            label=label,
+            kind=kind,
+            target=self._run_task,
+            args=(func,),
+            listener=listener,
+        )
+
     def cancel(self, job_id: int) -> None:
         with self._lock:
             if job_id in self._jobs:
@@ -191,6 +206,10 @@ class JobRunner:
             "log_text": req.log_text,
             "audit": audit_entries,
             "user": req.user,
+            "owner_dir": str(req.owner_dir) if req.owner_dir else "",
+            # Thư mục xuất dự phòng luôn ghi được: cạnh case DB của tài khoản.
+            "fallback_dir": (str(Path(req.owner_dir).parent / "exports")
+                             if req.owner_dir else ""),
         }
         result = self._invoke(jobs.export_job, params, listener, job_id)
         if result:
@@ -206,6 +225,14 @@ class JobRunner:
 
         self._emit(listener, "status", "Đang chuẩn bị báo cáo")
         self._emit(listener, "progress", 5)
+        if req.owner_dir:
+            try:
+                Path(req.case_path).resolve().relative_to(Path(req.owner_dir).resolve())
+            except (OSError, ValueError):
+                listener("error", "Chỉ được tạo báo cáo cho hồ sơ thuộc thư mục "
+                                  "của tài khoản đang đăng nhập")
+                self._finalise(job_id, JobStatus.FAILED, None)
+                return
 
         try:
             store = CaseStore(req.case_path)
@@ -256,6 +283,14 @@ class JobRunner:
         self._emit(listener, "status", "Đang trích xuất thư mục")
         params = {"archive": str(archive), "prefix": prefix, "dest": str(dest)}
         result = self._invoke(call, params, listener, job_id)
+        if result:
+            self._finalise(job_id, JobStatus.DONE, result)
+            self._emit(listener, "done", result)
+
+    def _run_task(self, listener: JobListener, job_id: int,
+                  func: Callable[[Any], dict]) -> None:
+        """Gọi `func(reporter)` trên luồng công nhân; giữ nguyên cách báo lỗi/hủy của _invoke."""
+        result = self._invoke(lambda rp, _params: func(rp), {}, listener, job_id)
         if result:
             self._finalise(job_id, JobStatus.DONE, result)
             self._emit(listener, "done", result)

@@ -24,18 +24,22 @@ from PySide6.QtWidgets import (
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION
 from zalo_analyzer.core.store.case_store import CaseSchemaError
 
+from ..domain.auth_entities import ADMIN_EMAIL, PERMISSION_LABELS
 from .components.header import AppHeader
 from .components.sidebar import Sidebar
 from .components.toast import ToastHost
 from .dialogs import LoginDialog, NewCaseDialog
+from .job_listener import QtJobListener
 from .navigation import NAV_ITEMS, page_meta
 from .pages import (
+    AccountsPage,
     AnalyzePage,
     CasesPage,
     DashboardPage,
     DesktopPage,
     EvidencePage,
     ExplorerPage,
+    MessagesPage,
     RecoveryPage,
     ReportsPage,
     SettingsPage,
@@ -111,6 +115,8 @@ class MainWindow(QMainWindow):
         self.page_recovery = RecoveryPage(self._ctx)
         self.page_web_storage = WebStoragePage(self._ctx)
         self.page_reports = ReportsPage(self._ctx)
+        self.page_messages = MessagesPage(self._ctx)
+        self.page_accounts = AccountsPage(self._ctx)
         self.page_settings = SettingsPage(self._ctx)
 
         for key, page in (
@@ -123,6 +129,8 @@ class MainWindow(QMainWindow):
             ("recovery", self.page_recovery),
             ("web_storage", self.page_web_storage),
             ("reports", self.page_reports),
+            ("messages", self.page_messages),
+            ("accounts", self.page_accounts),
             ("settings", self.page_settings),
         ):
             self._pages[key] = self._scrollable(page)
@@ -161,19 +169,47 @@ class MainWindow(QMainWindow):
         self.page_data.notify.connect(self.notify)
         self.page_data.case_opened.connect(self._on_case_opened)
         self.page_reports.notify.connect(self.notify)
+        self.page_messages.notify.connect(self.notify)
+        self.page_messages.unreadChanged.connect(self._refresh_message_badge)
+        self.page_accounts.notify.connect(self.notify)
         self.page_settings.themePreview.connect(self._preview_theme)
         self.page_settings.saved.connect(self._on_settings_saved)
         self.page_settings.loginRequested.connect(self._open_login)
         self.page_settings.logoutRequested.connect(self._sign_out)
+        self.page_settings.manageAccountsRequested.connect(
+            lambda: self._navigate("accounts"))
         self.header.accountRequested.connect(self._on_account_clicked)
 
-        # Xuất Word / Excel (và báo cáo .docx) chỉ chạy khi đã đăng nhập.
+        # Mỗi thao tác quan trọng hỏi quyền theo vai trò của tài khoản đang đăng nhập.
         self.page_data.require_auth = self._require_export_auth
-        self.page_reports.require_auth = self._require_export_auth
+        self.page_data.case_allowed = self._case_export_allowed
+        self.page_reports.require_auth = self._require_report_auth
+        self.page_reports.case_allowed = self._case_export_allowed
+        self.page_cases.require_permission = self._require_page_permission
+        self.page_cases.case_allowed = self._case_export_allowed
+        self.page_analyze.require_permission = self._require_page_permission
+        self.page_desktop.require_permission = self._require_page_permission
+        self._restore_listener = QtJobListener(self)
+        self._restore_listener.event.connect(self._on_restore_event)
+        self._restoring = False
+        self._message_listener = QtJobListener(self)
+        self._message_listener.event.connect(self._on_message_event)
+        self._message_syncing = False
+        self._message_email = ""
+        self._last_unread = 0
         self._ctx.auth.changed.connect(self._sync_account)
         self._sync_account()
-        # Khôi phục phiên đã lưu sau khi cửa sổ hiện ra (gọi mạng nên để trễ).
-        QTimer.singleShot(300, self._restore_session)
+        # Tín hiệu "còn đang mở ứng dụng" để quản trị viên biết tài khoản đang online.
+        self._presence_timer = QTimer(self)
+        self._presence_timer.setInterval(60_000)
+        self._presence_timer.timeout.connect(self._presence_tick)
+        self._presence_timer.start()
+        # Kiểm tra tin nhắn mới ở nền để báo cho người dùng cả khi đang ở trang khác.
+        self._message_timer = QTimer(self)
+        self._message_timer.setInterval(15_000)
+        self._message_timer.timeout.connect(self._message_tick)
+        self._message_timer.start()
+        # Không tự đăng nhập lại tài khoản của lần chạy trước: người dùng tự đăng nhập khi mở ứng dụng.
 
     def _setup_shortcuts(self) -> None:
         self._shortcuts = []
@@ -216,6 +252,10 @@ class MainWindow(QMainWindow):
                 self.page_data.refresh_cases()
             elif key == "reports":
                 self.page_reports.refresh_cases()
+            elif key == "messages":
+                self.page_messages.refresh()
+            elif key == "accounts":
+                self.page_accounts.refresh()
             elif key == "evidence":
                 self.page_evidence.refresh()
         except Exception as exc:  # noqa: BLE001 - UI không được chết vì một page
@@ -257,7 +297,90 @@ class MainWindow(QMainWindow):
         self.page_data.open_case(path)
         self._navigate("data")
 
+    def _presence_tick(self) -> None:
+        """Gửi tín hiệu trực tuyến định kỳ (chỉ cập nhật máy + đẩy nền, không chặn giao diện)."""
+        beat = getattr(self._ctx.auth, "heartbeat", None)
+        if callable(beat):
+            with contextlib.suppress(Exception):
+                beat()
+
+    def _message_tick(self) -> None:
+        """Tải tin nhắn mới ở luồng nền; báo toast + huy hiệu khi có tin chưa đọc."""
+        auth = self._ctx.auth
+        if not getattr(auth, "signed_in", False):
+            self._refresh_message_badge()
+            return
+        if self.stack.currentWidget() is self._pages.get("messages"):
+            # Trang Tin nhắn tự tải khi đang mở và tự đánh dấu đã đọc.
+            self._refresh_message_badge()
+            return
+        use = getattr(self._ctx, "use_accounts", None)
+        sync = getattr(use, "sync_messages_async", None)
+        if use is None or not callable(sync):
+            return
+        if not getattr(getattr(self._ctx, "user_directory", None), "sync_enabled", True):
+            return
+        if self._message_syncing:
+            return
+        self._message_syncing = True
+        job = None
+        try:
+            job = sync(self._message_listener)
+        except Exception:  # noqa: BLE001 - lỗi tải tin nhắn không được làm treo app
+            self._message_syncing = False
+            return
+        if job is None:
+            with contextlib.suppress(Exception):
+                use.sync_messages()
+            self._message_syncing = False
+            self._refresh_message_badge(notify=True)
+
+    def _on_message_event(self, event: str, payload: object) -> None:
+        if event not in ("done", "error"):
+            return
+        self._message_syncing = False
+        ok = False
+        if event == "done" and isinstance(payload, dict) and payload.get("ok"):
+            ok = True
+        self._refresh_message_badge(notify=ok)
+
+    def _refresh_message_badge(self, notify: bool = False) -> None:
+        """Cập nhật huy hiệu trên menu Tin nhắn; báo toast khi có tin mới."""
+        auth = self._ctx.auth
+        sidebar = getattr(self, "sidebar", None)
+        if not getattr(auth, "signed_in", False):
+            if sidebar is not None:
+                sidebar.set_badge("messages", 0)
+            self._last_unread = 0
+            return
+        unread: dict[str, int] = {}
+        getter = getattr(getattr(self._ctx, "use_accounts", None), "unread", None)
+        if callable(getter):
+            try:
+                unread = dict(getter() or {})
+            except Exception:  # noqa: BLE001 - lỗi đọc tin nhắn không được làm treo app
+                unread = {}
+        total = 0
+        for value in unread.values():
+            with contextlib.suppress(TypeError, ValueError):
+                total += int(value)
+        if sidebar is not None:
+            sidebar.set_badge("messages", total)
+        if notify and total > self._last_unread:
+            if self._is_admin():
+                parts = []
+                for name in sorted(unread):
+                    count = 0
+                    with contextlib.suppress(TypeError, ValueError):
+                        count = int(unread[name])
+                    parts.append(f"{name} ({count})" if count else name)
+                self.notify("Có tin nhắn mới: " + ", ".join(parts), "info")
+            else:
+                self.notify("Có tin nhắn mới từ quản trị viên.", "info")
+        self._last_unread = total
+
     def _on_analyzed(self, case_path: str) -> None:
+        self._record_analysis_history(case_path)
         self.page_dashboard.refresh()
         self.page_cases.refresh()
         self.page_data.refresh_cases()
@@ -266,6 +389,24 @@ class MainWindow(QMainWindow):
         # không trộn vào sổ vật chứng gốc.
         if Path(case_path).is_file():
             self._open_case(case_path)
+
+    def _record_analysis_history(self, case_path: str) -> None:
+        """Lưu lịch sử phân tích cho tài khoản đang đăng nhập (nếu có)."""
+        auth = self._ctx.auth
+        if not getattr(auth, "signed_in", False):
+            return
+        use = getattr(self._ctx, "use_accounts", None)
+        recorder = getattr(use, "record_analysis", None)
+        if not callable(recorder):
+            return
+        case_name = ""
+        try:
+            meta = self._ctx.case_repo.meta(Path(case_path))
+            case_name = str(meta.get("case_name") or "")
+        except Exception:  # noqa: BLE001 - thiếu tên hồ sơ không chặn việc ghi lịch sử
+            case_name = ""
+        with contextlib.suppress(Exception):
+            recorder(case_name, case_path)
 
     def _on_analyze_requested(self, path: str) -> None:
         """Từ sổ vật chứng: nạp nguồn vào trang Phân tích và chuyển trang."""
@@ -339,14 +480,91 @@ class MainWindow(QMainWindow):
         if dialog.exec():
             self._sync_account()
             if self._ctx.auth.signed_in:
-                self.notify("Đã đăng nhập: " + self._ctx.auth.email, "success")
+                auth = self._ctx.auth
+                perms = []
+                perms_fn = getattr(auth, "permissions", None)
+                if callable(perms_fn):
+                    with contextlib.suppress(Exception):
+                        perms = [PERMISSION_LABELS.get(str(p), str(p))
+                                 for p in (perms_fn() or [])]
+                label = ", ".join(perms) if perms else ""
+                msg = "Đã đăng nhập: " + auth.email
+                if label:
+                    msg += " · Quyền: " + label
+                self.notify(msg, "success")
                 return True
         self.notify("Cần đăng nhập để xuất dữ liệu Word / Excel. "
                     "Chưa đăng nhập thì chỉ xem được dữ liệu.", "warning")
         return False
 
+    def _is_admin(self) -> bool:
+        auth = self._ctx.auth
+        return bool(getattr(auth, "signed_in", False) and getattr(auth, "is_admin", False))
+
+    def _has_permission(self, permission: str) -> bool:
+        """Kiểm tra quyền của tài khoản đang đăng nhập (tương thích auth giả trong test)."""
+        auth = self._ctx.auth
+        if permission == "view":
+            return True
+        if not getattr(auth, "signed_in", False):
+            return False
+        check = getattr(auth, "has_permission", None)
+        if callable(check):
+            try:
+                return bool(check(permission))
+            except Exception:  # noqa: BLE001
+                return False
+        return permission != "manage_users"
+
+    def _ensure_permission(self, permission: str, reason: str = "") -> bool:
+        """Cho phép thao tác nếu tài khoản có quyền; chưa đăng nhập thì mời đăng nhập."""
+        if self._has_permission(permission):
+            return True
+        if (not getattr(self._ctx.auth, "signed_in", False)
+                and self._ensure_signed_in(reason or permission)
+                and self._has_permission(permission)):
+            return True
+        auth = self._ctx.auth
+        if getattr(auth, "signed_in", False):
+            label = PERMISSION_LABELS.get(permission, permission)
+            role_text = ""
+            role_fn = getattr(auth, "role_label", None)
+            if callable(role_fn):
+                try:
+                    role_text = str(role_fn() or "")
+                except Exception:  # noqa: BLE001
+                    role_text = ""
+            extra = f" ({role_text})" if role_text else ""
+            self.notify(
+                f"Tài khoản {auth.email}{extra} không có quyền: {label}. "
+                f"Liên hệ quản trị viên {ADMIN_EMAIL}.", "warning")
+        return False
+
     def _require_export_auth(self) -> bool:
-        return self._ensure_signed_in("export")
+        if self._has_permission("extract_data"):
+            return True
+        return self._ensure_permission("export", "export")
+
+    def _case_export_allowed(self, case_path: str | Path) -> bool:
+        """Chỉ cho xuất hồ sơ nằm trong thư mục dữ liệu của tài khoản đang đăng nhập."""
+        checker = getattr(self._ctx, "case_belongs_to_account", None)
+        ok = False
+        if callable(checker):
+            try:
+                ok = bool(checker(case_path))
+            except Exception:  # noqa: BLE001 - lỗi kiểm tra thì từ chối cho an toàn
+                ok = False
+        if not ok:
+            self.notify(
+                "Chỉ được xuất hồ sơ do tài khoản đang đăng nhập phân tích. "
+                "Hồ sơ này thuộc tài khoản khác hoặc chưa đăng nhập.", "warning")
+        return ok
+
+    def _require_report_auth(self) -> bool:
+        return self._ensure_permission("report", "report")
+
+    def _require_page_permission(self, permission: str) -> bool:
+        return self._ensure_permission(permission, permission)
 
     def _open_login(self) -> None:
         self._ensure_signed_in("settings")
@@ -360,25 +578,67 @@ class MainWindow(QMainWindow):
         head.setEnabled(False)
         menu.addSeparator()
         act_settings = menu.addAction("Mở Cài đặt tài khoản")
+        act_accounts = menu.addAction("Quản lý tài khoản") if self._is_admin() else None
         act_logout = menu.addAction("Đăng xuất")
         anchor = self.header.account_btn
         chosen = menu.exec(anchor.mapToGlobal(anchor.rect().bottomLeft()))
         if chosen is act_logout:
             self._sign_out()
+        elif chosen is act_accounts:
+            self._navigate("accounts")
         elif chosen is act_settings:
             self._navigate("settings")
 
     def _restore_session(self) -> None:
+        """Khôi phục phiên đã lưu trên luồng nền (gọi mạng Firebase + tải vai trò)."""
         auth = self._ctx.auth
         if auth.signed_in or not hasattr(auth, "has_saved_session"):
             return
         try:
             if not auth.has_saved_session():
                 return
-            if auth.restore():
-                self.notify("Đã khôi phục phiên đăng nhập: " + auth.email, "info")
+        except Exception:  # noqa: BLE001 - phiên lỗi thì chỉ cần đăng nhập lại
+            return
+        if self._restoring:
+            return
+        runner = getattr(self._ctx, "job_runner", None)
+        if runner is None:
+            self._finish_restore(restored=self._restore_now())
+            return
+        self._restoring = True
+
+        def work(rp) -> dict:
+            rp.status("Đang khôi phục phiên đăng nhập…")
+            try:
+                return {"ok": bool(auth.restore())}
+            except Exception as exc:  # noqa: BLE001 - mạng lỗi thì chỉ cần đăng nhập lại
+                return {"ok": False, "error": str(exc)}
+
+        runner.task("Khôi phục phiên đăng nhập", "auth", work, self._restore_listener)
+
+    def _restore_now(self) -> bool:
+        try:
+            return bool(self._ctx.auth.restore())
         except Exception:  # noqa: BLE001 - mạng lỗi thì chỉ cần đăng nhập lại
+            return False
+
+    def _on_restore_event(self, event: str, payload: object) -> None:
+        if event not in ("done", "error"):
+            return
+        if event == "error":
+            self._finish_restore(error="lỗi")
+            return
+        result = payload if isinstance(payload, dict) else {}
+        self._finish_restore(error=str(result.get("error") or ""),
+                             restored=bool(result.get("ok")))
+
+    def _finish_restore(self, error: str = "", restored: bool = False) -> None:
+        self._restoring = False
+        auth = self._ctx.auth
+        if error:
             self.notify("Không khôi phục được phiên đăng nhập.", "warning")
+        elif restored:
+            self.notify("Đã khôi phục phiên đăng nhập: " + auth.email, "info")
         self._sync_account()
 
     def _sign_out(self) -> None:
@@ -388,7 +648,14 @@ class MainWindow(QMainWindow):
 
     def _sync_account(self) -> None:
         auth = self._ctx.auth
-        self.header.set_account(auth.email, auth.signed_in)
+        role_text = ""
+        role_fn = getattr(auth, "role_label", None)
+        if callable(role_fn):
+            try:
+                role_text = str(role_fn() or "")
+            except Exception:  # noqa: BLE001
+                role_text = ""
+        self.header.set_account(auth.email, auth.signed_in, role_text)
         page = getattr(self, "page_settings", None)
         if page is not None:
             page.refresh_account()
@@ -396,6 +663,51 @@ class MainWindow(QMainWindow):
             page = getattr(self, name, None)
             if page is not None and hasattr(page, "set_signed_in"):
                 page.set_signed_in(auth.signed_in)
+        is_admin = self._is_admin()
+        hidden: set[str] = set()
+        if not is_admin:
+            hidden.add("accounts")
+        if not getattr(auth, "signed_in", False):
+            hidden.add("messages")
+        self.sidebar.set_hidden_items(hidden)
+        email = str(getattr(auth, "email", "") or "")
+        if email != self._message_email:
+            self._message_email = email
+            self._last_unread = 0
+        # Dữ liệu tách riêng theo tài khoản: đổi thư mục hồ sơ rồi làm mới các trang.
+        switcher = getattr(self._ctx, "switch_account", None)
+        if callable(switcher):
+            with contextlib.suppress(Exception):
+                switcher(email if getattr(auth, "signed_in", False) else "")
+        self._refresh_data_pages()
+        messages = getattr(self, "page_messages", None)
+        if messages is not None:
+            messages.refresh()
+        self._refresh_message_badge()
+        accounts = getattr(self, "page_accounts", None)
+        if accounts is not None:
+            if not is_admin and self.stack.currentWidget() is self._pages.get("accounts"):
+                self._navigate("dashboard")
+            accounts.refresh()
+
+    def _refresh_data_pages(self) -> None:
+        """Làm mới các trang dữ liệu sau khi đổi tài khoản (không giữ hồ sơ cũ)."""
+        for name in ("page_recovery", "page_web_storage"):
+            page = getattr(self, name, None)
+            clear = getattr(page, "clear_case", None)
+            if callable(clear):
+                with contextlib.suppress(Exception):
+                    clear()
+        for name, method in (("page_dashboard", "refresh"),
+                             ("page_cases", "refresh"),
+                             ("page_data", "refresh_cases"),
+                             ("page_reports", "refresh_cases"),
+                             ("page_evidence", "refresh")):
+            page = getattr(self, name, None)
+            fn = getattr(page, method, None)
+            if callable(fn):
+                with contextlib.suppress(Exception):
+                    fn()
 
     # ----------------------------------------------------------------- theme
     def _apply_qss(self, theme: str) -> None:
@@ -479,6 +791,24 @@ class MainWindow(QMainWindow):
         self.toast.reflow()
 
     def closeEvent(self, event) -> None:
+        # Tắt ứng dụng thì thoát phiên đăng nhập: lần sau mở phải đăng nhập lại.
+        timer = getattr(self, "_presence_timer", None)
+        if timer is not None:
+            timer.stop()
+        msg_timer = getattr(self, "_message_timer", None)
+        if msg_timer is not None:
+            msg_timer.stop()
+        auth = self._ctx.auth
+        sign_out = getattr(auth, "sign_out", None)
+        has_session = bool(getattr(auth, "signed_in", False))
+        if not has_session:
+            checker = getattr(auth, "has_saved_session", None)
+            if callable(checker):
+                with contextlib.suppress(Exception):
+                    has_session = bool(checker())
+        if callable(sign_out) and has_session:
+            with contextlib.suppress(Exception):
+                sign_out()
         # Không lưu được vị trí cửa sổ (settings hỏng) cũng không chặn việc đóng app.
         with contextlib.suppress(Exception):
             self._ctx.settings.set("window_geometry",

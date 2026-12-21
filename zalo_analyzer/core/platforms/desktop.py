@@ -14,6 +14,7 @@ không lưu vào case DB.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import tempfile
@@ -21,10 +22,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from zalo_analyzer.config.constants import DESKTOP_MEDIA_ROOTS
 from zalo_analyzer.core.db.sqlite_reader import SQLiteReadError, SQLiteSource
 from zalo_analyzer.core.evidence.fs_index import FsIndex
 from zalo_analyzer.core.evidence.sqlcipher import prepare_plain
-from zalo_analyzer.core.models import Account, Message, ParseResult
+from zalo_analyzer.core.models import Account, AttachmentSource, Message, ParseResult
 from zalo_analyzer.core.platforms.base import ParserError, ZaloParser
 from zalo_analyzer.core.platforms.contacts import normalize_phone
 from zalo_analyzer.core.platforms.tables import convert_rows, emit_messages, load_table, recovered_messages
@@ -43,6 +45,8 @@ _DIRECTION_COLUMNS = ("direction", "issent", "fromme", "issend", "outgoing")
 _ID_COLUMNS = ("msgid", "messageid", "msgidstr", "idstr", "id")
 # Tên người gửi do Zalo lưu kèm tin (`dName`); chỉ dùng khi danh bạ chưa có tên.
 _NAME_COLUMNS = ("dname", "sendername", "fromname", "displayname")
+# Cột đường dẫn tệp trên máy của Zalo PC (một số bản lưu sẵn đường dẫn ảnh/tệp đính kèm).
+_LOCAL_PATH_COLUMNS = ("localpath", "filepath", "fileurl", "thumbpath", "attachment")
 # Dòng Zalo PC tự sinh khi có người thu hồi tin: nội dung gốc đã bị xóa khỏi CSDL, chỉ còn thông báo này.
 _RECALL_NOTICE = "[Tin nhắn đã được thu hồi]"
 _TABLE_HINTS = ("message", "chat", "msg")
@@ -205,6 +209,7 @@ _CALL_TYPES = {0: "thoại", 1: "video"}
 
 
 def _payload_object(text: str) -> dict | None:
+    # PROBE
     """Đối tượng JSON của một tin không phải văn bản thường (None nếu không phải)."""
     if not text.startswith("{"):
         return None
@@ -278,33 +283,57 @@ def _display_phone(value) -> str:
     return text
 
 
-def describe_payload(text: str) -> tuple[str, str, str]:
-    """(nội dung đọc được, tham số cuộc gọi, JSON gốc) cho tin dạng JSON.
+def _msg_id(obj: dict) -> str:
+    """Khóa của tin: Zalo PC có bản để ngoài (`msgId`), có bản lồng trong `params`."""
+    for holder in (obj, obj.get("params")):
+        value = holder.get("msgId") if isinstance(holder, dict) else None
+        text = to_text(value).strip()
+        if text and text not in ("0", "None"):
+            return text
+    return ""
+
+
+def attachment_key(obj: dict, params: dict) -> str:
+    """Khóa nhận diện tệp của tin: `msgId` (số, tăng dần theo hội thoại) hoặc mã băm 32 ký tự.
+
+    Thư mục đính kèm của Zalo PC mang chính khóa này trong tên, nhờ đó nối được tin nhắn (đã giải mã) với
+    tệp trên đĩa dù tên tệp là mã băm của URL. `cliMsgId` là mã do máy gửi tự đặt, KHÔNG dùng để đối chiếu.
+    """
+    for value in (_msg_id(obj), params.get("thumbId"), obj.get("id")):
+        text = to_text(value).strip()
+        if text and (text.isdigit() or (len(text) == 32 and all(c in "0123456789abcdef" for c in text.lower()))):
+            return text
+    return ""
+
+
+def describe_payload(text: str) -> tuple[str, str, str, str]:
+    """(nội dung đọc được, tham số cuộc gọi, JSON gốc, khóa tệp đính kèm) cho tin dạng JSON.
 
     Nội dung gốc vẫn được giữ ở cột metadata để đối chiếu khi giám định, còn cột hiển thị
     đổi thành câu chữ (nhãn dán, cuộc gọi kèm thời lượng, liên kết, danh thiếp…).
     """
     obj = _payload_object(text)
     if obj is None:
-        return text, "", ""
+        return text, "", "", ""
     action = to_text(obj.get("action")).strip()
     params = _payload_params(obj)
+    key = attachment_key(obj, params)
     if action in _CALL_KINDS:
-        return _call_label(action, params), _call_detail(action, params), text
+        return _call_label(action, params), _call_detail(action, params), text, ""
     if "catId" in obj or str(obj.get("type")) == "7":
-        return "[Nhãn dán (sticker)]", "", text
+        return "[Nhãn dán (sticker)]", "", text, ""
     if "fileExt" in params:                      # tệp đính kèm: tên tệp nằm ở `title`
         name = to_text(obj.get("title")).strip()
         kind = to_text(params.get("fileExt")).strip().upper()
         size = _size_text(to_int(params.get("fileSize")))
         info = " · ".join(part for part in (name, kind, size) if part)
-        return ("[Tệp] " + info) if info else "[Tệp đính kèm]", "", text
+        return (("[Tệp] " + info) if info else "[Tệp đính kèm]"), "", text, key
     if (str(obj.get("type")) == "2" and "id" in obj) or "thumbUrl" in obj \
             or "thumb_height" in params or any(key in obj for key in ("hd", "normalUrl", "oriUrl")):
-        return "[Hình ảnh]", "", text
+        return "[Hình ảnh]", "", text, key
     if action == "recommened.link" or (obj.get("href") and obj.get("title")):
         title = to_text(params.get("mediaTitle") or obj.get("title")).strip()
-        return ("[Liên kết] " + title) if title else "[Liên kết]", "", text
+        return (("[Liên kết] " + title) if title else "[Liên kết]"), "", text, ""
     if action == "recommened.user":
         name = to_text(obj.get("title")).strip()
         phone = _display_phone(params.get("phone"))
@@ -314,18 +343,108 @@ def describe_payload(text: str) -> tuple[str, str, str]:
             except (ValueError, AttributeError, TypeError):
                 phone = ""
         info = " · ".join(part for part in (name, phone) if part)
-        return ("[Danh thiếp] " + info) if info else "[Danh thiếp]", "", text
+        return (("[Danh thiếp] " + info) if info else "[Danh thiếp]"), "", text, ""
     if "lat" in obj and ("lo" in obj or "lng" in obj):
         place = to_text(obj.get('desc')).strip() or f"{obj.get('lat')},{obj.get('lo') or obj.get('lng')}"
-        return "[Vị trí] " + place, "", text
-    if any(key in params for key in ("hd", "normalUrl", "oriUrl")):
-        return "[Hình ảnh]", "", text
+        return "[Vị trí] " + place, "", text, ""
+    if any(k in params for k in ("hd", "normalUrl", "oriUrl")):
+        return "[Hình ảnh]", "", text, key
     if "zinstant_data" in obj:
-        return "[Tin đặc biệt của Zalo (zinstant)]", "", text
+        return "[Tin đặc biệt của Zalo (zinstant)]", "", text, ""
     desc = to_text(obj.get("description")).strip()
     if desc and "\n" not in desc and not desc.startswith(("{", "[")):
-        return desc, "", text
-    return text, "", ""
+        return desc, "", text, ""
+    # Zalo PC: tin ảnh/tệp không phải lúc nào cũng kèm `type`, `thumbUrl` hay `fileExt` (bản PC lưu khá tối
+    # giản). Tin có khóa (msgId) là tin mang ảnh/tệp, phải mang khóa đi, nếu không sẽ mất liên kết với tệp
+    # đính kèm dù tệp vẫn nằm trên đĩa.
+    if key:
+        return "[Hình ảnh hoặc tệp đính kèm]", "", text, key
+    return text, "", "", ""
+
+_KEY_IN_NAME = re.compile(r"\b(\d{1,12}|[0-9a-f]{32})\b")
+_Z_PREFIX = re.compile(r"^z(\d{6,})_")
+
+
+def media_dirs(root: Path) -> list[tuple[str, Path]]:
+    """[(nhãn trong thư mục xuất, thư mục thật)] ở các thư mục chứa ảnh/tệp đính kèm Zalo PC.
+
+    Chỉ trả về thư mục thật sự có trong nguồn, để hồ sơ không ghi nguồn đính kèm rỗng. Tên trên đĩa là
+    `media` (chữ thường) nhưng đĩa/macOS mặc định không phân biệt hoa thường và bản cũ có thể là `Media`,
+    nên so khớp không phân biệt hoa/thường thay vì dựa vào đúng một cách viết.
+    """
+    out: list[tuple[str, Path]] = []
+    for label, suffix in DESKTOP_MEDIA_ROOTS:
+        wanted = Path(suffix).parts[-1].lower()
+        parent = root.joinpath(*Path(suffix).parts[:-1])
+        if not parent.is_dir():
+            continue
+        try:
+            children = sorted(parent.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.is_dir() and child.name.lower() == wanted:
+                out.append((label, child))
+                break
+    return out
+
+
+def _keys_of(name: str) -> list[str]:
+    """Khóa nhận diện tin nhắn rút từ TÊN tệp (chữ thường): `msgId` và mã băm 32 ký tự.
+
+    Zalo PC đặt tên ảnh là `z<msgId>_<mã băm>.jxl`, video là chính `<msgId>`, tệp tải về là `<mã băm>`.
+    `\b` không tách được `z` khỏi dãy số (cả hai đều là ký tự từ), nên msgId lấy bằng mẫu riêng.
+    """
+    stem = name.rsplit(".", 1)[0]
+    keys: list[str] = []
+    if name.isdigit():
+        keys.append(name)
+    prefixed = _Z_PREFIX.match(stem)
+    if prefixed:
+        keys.append(prefixed.group(1))
+    keys.extend(found.group(1) for found in _KEY_IN_NAME.finditer(stem))
+    return keys
+
+
+class MediaIndex:
+    """Chỉ mục tệp đính kèm Zalo PC: tên tệp / phần gốc tên / `msgId` -> tệp trên đĩa.
+
+    Kiểm chứng trên ảnh thật (C of Ken.E01), `ZaloData/media/<UIN>/ZaloDownloads/`:
+      * `picture/<hội thoại>/z<msgId>_<mã băm>.jxl`  — ảnh, msgId nằm ngay trong TÊN tệp;
+      * `video/[group/]<msgId>`                      — video đặt tên bằng chính msgId;
+      * `richThumb/[group/]z<msgId>_<mã băm>.jpg`    — ảnh thu nhỏ cùng gốc tên với ảnh lớn;
+      * `fileNoise/[group/]<mã băm>`                 — tệp tải về, chỉ có mã băm trong tên.
+    Tên thư mục con là MÃ HỘI THOẠI (hoặc UIN), không phải msgId, nên chỉ mục đi theo TÊN TỆP.
+    """
+
+    def __init__(self) -> None:
+        self.by_key: dict[str, Path] = {}     # khóa (msgId/mã băm) -> tệp ưu tiên (bản đầy đủ trước thu nhỏ)
+        self.by_name: dict[str, Path] = {}    # tên tệp đầy đủ (chữ thường) -> tệp
+
+    def add_dir(self, folder: Path) -> int:
+        """Nạp mọi tệp dưới một thư mục media. -> số tệp đã ghi nhận."""
+        found = 0
+        for cur, _dirs, names in os.walk(folder):
+            for name in names:
+                self._add(Path(cur) / name)
+                found += 1
+        return found
+
+    def _add(self, file: Path) -> None:
+        """`richThumb` nạp trước hay sau không quan trọng: bản thật luôn thắng nhờ thứ tự ưu tiên khóa."""
+        low = file.name.lower()
+        stem = low.rsplit(".", 1)[0]
+        self.by_name.setdefault(low, file)
+        for key in filter(None, (stem, low, *_keys_of(low))):
+            self.by_key.setdefault(key, file)
+
+    def file_for(self, key: str) -> Path | None:
+        """Tệp của một khóa; khóa có thể là msgId, tên tệp hoặc phần gốc tên."""
+        if not key:
+            return None
+        low = key.strip().lower()
+        return self.by_name.get(low) or self.by_key.get(low)
+
 
 def _pick_column(columns: list[str], wanted: tuple[str, ...]) -> str | None:
     """Cột khớp chính xác tên gợi ý trước, sau đó khớp nếu tên chứa gợi ý."""
@@ -362,7 +481,8 @@ class _Columns:
     """Cột đã chọn trong một bảng tin nhắn."""
 
     def __init__(self, content: str, ts: str | None, sender: str | None, receiver: str | None,
-                 direction: str | None, msg_id: str | None, name: str | None = None) -> None:
+                 direction: str | None, msg_id: str | None, name: str | None = None,
+                 local_path: str | None = None) -> None:
         self.content = content
         self.ts = ts
         self.sender = sender
@@ -370,11 +490,12 @@ class _Columns:
         self.direction = direction
         self.msg_id = msg_id
         self.name = name      # `dName`: tên người gửi do chính Zalo lưu kèm tin
+        self.local_path = local_path   # cột đường dẫn tệp đính kèm (nếu bảng có)
 
     @property
     def names(self) -> list[str]:
         return [c for c in (self.content, self.ts, self.sender, self.receiver, self.direction,
-                            self.msg_id, self.name) if c]
+                            self.msg_id, self.name, self.local_path) if c]
 
 
 @dataclass
@@ -416,6 +537,7 @@ class DesktopParser(ZaloParser):
 
     platform = "desktop"
     _recall_notices = 0   # số dòng "thu hồi" Zalo tự sinh (nội dung gốc không còn để phục hồi)
+    _media: MediaIndex | None = None   # chỉ mục tệp đính kèm theo khóa msgId (None khi chưa có thư mục media)
 
     def parse(self) -> ParseResult:
         rp = self.reporter
@@ -430,6 +552,15 @@ class DesktopParser(ZaloParser):
             raise ParserError("Không tìm thấy tài khoản Zalo Desktop nào trong thư mục Database/_production")
 
         result = ParseResult(platform=self.platform, source_dir=root)
+        # Ảnh/tệp đính kèm nằm ngoài các DB hội thoại, trong ZaloData/Media (và Cache): ghi nhận nguồn để
+        # bước xuất sao chép được, đúng như Android/iOS; chỉ mục ghi nhớ tệp theo khóa msgId.
+        media = MediaIndex()
+        for label, folder in media_dirs(root):
+            n = media.add_dir(folder)
+            result.attachments.append(AttachmentSource(label, folder))
+            if n:
+                rp.log(f"Tệp đính kèm {label}: {n} tệp")
+        self._media = media
         self._learned_names: dict[int, str] = {}   # tên người gửi học từ cột `dName` của tin nhắn
         self._group_mode = False
         self._recall_notices = 0
@@ -669,6 +800,7 @@ class DesktopParser(ZaloParser):
                 direction=_pick_column(columns, _DIRECTION_COLUMNS),
                 msg_id=_pick_column(columns, _ID_COLUMNS),
                 name=_pick_column(columns, _NAME_COLUMNS),
+                local_path=_pick_column(columns, _LOCAL_PATH_COLUMNS),
             )
             score = 10
             score += 3 if cols.ts else 0
@@ -691,7 +823,13 @@ class DesktopParser(ZaloParser):
                  note: str = '') -> Message:
         values = dict(zip(cols.names, row, strict=False))
         raw = decode_content(to_text(values.get(cols.content, "")), self.secret.strip())
-        content, call_detail, payload = describe_payload(raw)
+        content, call_detail, payload, att_key = describe_payload(raw)
+        # `local_path` là đường dẫn tệp đính kèm: cột `Attachment` sẵn có trong bảng tin nhắn của Zalo PC,
+        # nếu trống thì đoán từ chỉ mục Media (khóa msgId trong tên thư mục).
+        local_path = to_text(values.get(cols.local_path)).strip() if cols.local_path else ""
+        if not local_path and self._media is not None:
+            found = self._media.file_for(att_key)
+            local_path = str(found) if found else ""
         sender = to_int(values.get(cols.sender)) if cols.sender else None
         who = self._sender_name(values, cols)
         receiver = to_int(values.get(cols.receiver)) if cols.receiver else None
@@ -718,6 +856,7 @@ class DesktopParser(ZaloParser):
             receiver_id=receiver,
             timestamp_ms=_ts_ms(values.get(cols.ts)) if cols.ts else None,
             content=content,
+            local_path=local_path,
             metadata=payload,
             binnet_detail=call_detail,
             source_file=source,

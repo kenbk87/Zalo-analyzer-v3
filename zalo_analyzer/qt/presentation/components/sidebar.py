@@ -42,6 +42,8 @@ class Sidebar(QFrame):
         self._items = list(items)
         self._buttons: dict[str, QPushButton] = {}
         self._group_labels: dict[str, QLabel] = {}
+        self._hidden: set[str] = set()
+        self._badges: dict[str, int] = {}
         self._expanded = bool(expanded)
         width = self.EXPANDED_WIDTH if self._expanded else self.COLLAPSED_WIDTH
         self.setMinimumWidth(width)
@@ -142,6 +144,28 @@ class Sidebar(QFrame):
     def is_collapsed(self) -> bool:
         return not self._expanded
 
+    def set_badge(self, key: str, count: int) -> None:
+        """Hiện số thông báo mới (ví dụ tin nhắn chưa đọc) trên một mục."""
+        value = max(0, int(count))
+        if self._badges.get(key, 0) == value:
+            return
+        if value:
+            self._badges[key] = value
+        else:
+            self._badges.pop(key, None)
+        self._apply_state()
+
+    def badge(self, key: str) -> int:
+        return int(self._badges.get(key, 0))
+
+    def set_hidden_items(self, keys: set[str] | list[str] | tuple[str, ...]) -> None:
+        """Ẩn các mục không dùng được với vai trò hiện tại (ví dụ trang quản trị)."""
+        hidden = set(keys)
+        if hidden == self._hidden:
+            return
+        self._hidden = hidden
+        self._apply_state()
+
     # ----------------------------------------------------------- internal
     def _item(self, key: str) -> SidebarItem | None:
         return next((i for i in self._items if i.key == key), None)
@@ -209,14 +233,24 @@ class Sidebar(QFrame):
         """Cập nhật nhãn, tooltip, canh lề theo trạng thái hiện tại."""
         expanded = self._expanded
         self._title_widget.setVisible(expanded)
-        for label in self._group_labels.values():
-            label.setVisible(expanded)
+        for group, label in self._group_labels.items():
+            has_visible = any(it.group == group and it.key not in self._hidden
+                              for it in self._items)
+            label.setVisible(expanded and has_visible)
         for key, btn in self._buttons.items():
             item = self._item(key)
             if item is None:
                 continue
-            btn.setText(item.label if expanded else "")
-            btn.setToolTip("" if expanded else item.label)
+            btn.setVisible(key not in self._hidden)
+            count = self._badges.get(key, 0)
+            text = item.label if expanded else ""
+            if expanded and count:
+                text = f"{item.label}  ({count})"
+            btn.setText(text)
+            tip = "" if expanded else item.label
+            if count:
+                tip = (tip or item.label) + f" — {count} tin nhắn mới"
+            btn.setToolTip(tip)
             btn.setIconSize(QSize(16, 16) if expanded else QSize(20, 20))
         # Khi thu gọn, tiêu đề ẩn nên dùng hai khoảng trống hai bên để nút
         # hamburger nằm giữa; khi mở rộng, tiêu đề chiếm toàn bộ chỗ trống.

@@ -4,10 +4,12 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from zalo_analyzer.config.constants import PROJECT_ROOT
 from zalo_analyzer.qt.context import AppContext, _paths_for
+from zalo_analyzer.qt.domain.auth_entities import ADMIN_EMAIL
 
 
 class _NullSettings:
@@ -49,6 +51,56 @@ class DataDirFallbackTests(unittest.TestCase):
             for folder in (ctx.paths.case_dir, ctx.paths.work_dir,
                            ctx.paths.cache_dir):
                 self.assertTrue(folder.is_dir(), folder)
+
+    def test_each_account_gets_separate_data_folder(self) -> None:
+        from zalo_analyzer.qt.domain.entities import Evidence
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "za"
+            ctx = AppContext(_paths_for(root), settings=_NullSettings())
+            ctx.switch_account("an@example.com")
+            an_dir = ctx.paths.case_dir
+            self.assertNotEqual(an_dir, root / "cases")
+            self.assertTrue(an_dir.is_dir())
+            (an_dir / "ho_so_an.zalocase.sqlite").write_bytes(b"x")
+            ctx.evidence_repo.add_evidence(Evidence(path=Path("/bang/chung.zip"), kind="archive"))
+            ctx.switch_account("binh@example.com")
+            self.assertNotEqual(ctx.paths.case_dir, an_dir)
+            self.assertFalse((ctx.paths.case_dir / "ho_so_an.zalocase.sqlite").exists())
+            self.assertEqual(ctx.evidence_repo.list_evidence(), [])
+            # Quay lại tài khoản cũ vẫn còn đúng dữ liệu của mình.
+            ctx.switch_account("an@example.com")
+            self.assertTrue((ctx.paths.case_dir / "ho_so_an.zalocase.sqlite").exists())
+            self.assertEqual(len(ctx.evidence_repo.list_evidence()), 1)
+
+    def test_legacy_root_cases_move_to_admin_at_startup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "za"
+            (root / "cases").mkdir(parents=True)
+            (root / "cases" / "cu.zalocase.sqlite").write_bytes(b"x")
+            (root / "evidence.json").write_text('{"evidence": []}', encoding="utf-8")
+            ctx = AppContext(_paths_for(root), settings=_NullSettings())
+            # Chưa đăng nhập: thư mục gốc không còn hồ sơ cũ để thấy.
+            self.assertEqual(list((root / "cases").glob("*.zalocase.sqlite")), [])
+            self.assertEqual(list(ctx.paths.case_dir.glob("*.zalocase.sqlite")), [])
+            admin_root = root / "accounts" / ADMIN_EMAIL
+            self.assertTrue((admin_root / "cases" / "cu.zalocase.sqlite").is_file())
+            self.assertTrue((admin_root / "evidence.json").is_file())
+            ctx.switch_account(ADMIN_EMAIL)
+            self.assertTrue((ctx.paths.case_dir / "cu.zalocase.sqlite").is_file())
+
+    def test_case_ownership_follows_signed_in_account(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "za"
+            ctx = AppContext(_paths_for(root), settings=_NullSettings())
+            ctx.auth = SimpleNamespace(signed_in=True, email="an@example.com")
+            ctx.switch_account("an@example.com")
+            own = ctx.paths.case_dir / "a.zalocase.sqlite"
+            other = root / "accounts" / "binh@example.com" / "cases" / "b.zalocase.sqlite"
+            self.assertTrue(ctx.case_belongs_to_account(own))
+            self.assertFalse(ctx.case_belongs_to_account(other))
+            ctx.auth.signed_in = False
+            self.assertFalse(ctx.case_belongs_to_account(own))
 
     def test_blocked_dir_falls_back_to_first_writable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

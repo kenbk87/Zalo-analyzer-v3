@@ -6,10 +6,9 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -38,6 +37,7 @@ class ReportsPage(QWidget):
 
     # MainWindow gán hàm này: trả True nếu đã đăng nhập (hoặc vừa đăng nhập).
     require_auth = None
+    case_allowed = None
 
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -47,6 +47,8 @@ class ReportsPage(QWidget):
         self._last_dir: Path | None = None
         self._listener = QtJobListener(self)
         self._listener.event.connect(self._on_event)
+        self._pdf_listener = QtJobListener(self)
+        self._pdf_listener.event.connect(self._on_pdf_event)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -193,12 +195,15 @@ class ReportsPage(QWidget):
             else "Tạo PDF tóm tắt — cần đăng nhập")
 
     def _run_pdf(self) -> None:
-        """Xuất PDF tóm tắt ngay (không cần mẫu .docx)."""
+        """Xuất PDF tóm tắt ngay (không cần mẫu .docx); chạy ở luồng nền."""
         if self.require_auth is not None and not self.require_auth():
             return
         data = self.case_box.currentData()
         if not data:
             self.notify.emit("Chưa có hồ sơ để xuất PDF.", "warning")
+            return
+        check = getattr(self, "case_allowed", None)
+        if callable(check) and not check(data):
             return
         default = (self._ctx.paths.data_dir / "reports" /
                    (Path(data).stem + "_tom_tat.pdf"))
@@ -206,23 +211,50 @@ class ReportsPage(QWidget):
             self, "Xuất PDF tóm tắt", str(default), "PDF (*.pdf)")
         if not path:
             return
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.btn_pdf.setEnabled(False)
+        self.banner.setText("Đang tạo PDF tóm tắt (kiểm tra toàn vẹn ảnh gốc)…")
+        self.banner.setVisible(True)
         try:
             from ...application.generate_report_pdf import GenerateReportPdfUseCase
-            target = GenerateReportPdfUseCase(
-                self._ctx.case_repo, self._template_path()).execute(
-                    data, path, tz_hours=self._ctx.tz_hours,
-                    user=self._ctx.auth.email)
+            use = getattr(self._ctx, "use_pdf", None)
+            if use is not None:
+                use.execute_async(
+                    data, path, self._pdf_listener,
+                    tz_hours=self._ctx.tz_hours, user=self._ctx.auth.email,
+                    template=self._template_path())
+            else:
+                target = GenerateReportPdfUseCase(
+                    self._ctx.case_repo, self._template_path()).execute(
+                        data, path, tz_hours=self._ctx.tz_hours,
+                        user=self._ctx.auth.email)
+                self._on_pdf_event("done", {"path": str(target)})
         except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
-            self.notify.emit("Không xuất được PDF: %s" % exc, "danger")
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-        self._last_dir = target.parent
-        self.btn_open.setEnabled(True)
-        self.banner.setText("Đã xuất PDF tóm tắt: " + str(target))
-        self.banner.setVisible(True)
-        self.notify.emit("Đã xuất PDF: " + target.name, "success")
+            self._on_pdf_event("error", f"{type(exc).__name__}: {exc}")
+
+    def _on_pdf_event(self, event: str, payload) -> None:
+        auth = getattr(self._ctx, "auth", None)
+        self.set_signed_in(bool(getattr(auth, "signed_in", False)))
+        if event == "done":
+            target = Path(str((payload or {}).get("path") if isinstance(payload, dict) else ""))
+            self._last_dir = target.parent
+            self.btn_open.setEnabled(True)
+            self.banner.setText("Đã xuất PDF tóm tắt: " + str(target))
+            self.banner.setVisible(True)
+            self.log.appendPlainText("Đã xuất PDF tóm tắt: " + str(target))
+            self.notify.emit("Đã xuất PDF: " + target.name, "success")
+        elif event == "error":
+            detail = str(payload or "").strip()
+            first = detail.splitlines()[0] if detail else "không rõ nguyên nhân"
+            self.banner.setText("Xuất PDF thất bại: " + first +
+                                " — bấm 'Xuất PDF tóm tắt…' để thử lại.")
+            self.banner.setVisible(True)
+            self.log.appendPlainText("[ERROR]\n" + detail)
+            self.notify.emit("Xuất PDF thất bại: " + first, "danger")
+            from ..dialogs.export import LogDialog
+            LogDialog("Nhật ký xuất PDF (lỗi)", [detail], failed=True, parent=self).exec()
+        elif event == "cancelled":
+            self.banner.setText("Đã hủy xuất PDF.")
+            self.banner.setVisible(True)
 
     def _run(self) -> None:
         if self.require_auth is not None and not self.require_auth():
@@ -230,6 +262,9 @@ class ReportsPage(QWidget):
         data = self.case_box.currentData()
         if not data:
             self.notify.emit("Chưa có hồ sơ để tạo báo cáo.", "warning")
+            return
+        check = getattr(self, "case_allowed", None)
+        if callable(check) and not check(data):
             return
         out = self.output_edit.text().strip()
         if not out:
@@ -241,7 +276,8 @@ class ReportsPage(QWidget):
             return
         req = ReportRequest(case_path=Path(data), output=Path(out),
                             tz_hours=self._ctx.tz_hours, template=template,
-                            user=self._ctx.auth.email)
+                            user=self._ctx.auth.email,
+                            owner_dir=self._ctx.paths.case_dir)
         self.log.clear()
         self.progress.setValue(0)
         self.btn_run.setEnabled(False)

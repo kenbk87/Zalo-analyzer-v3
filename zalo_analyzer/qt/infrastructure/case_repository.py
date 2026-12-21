@@ -12,6 +12,7 @@ viết SQL trực tiếp — để giữ logic phân trang / lọc / sort ở co
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -112,13 +113,30 @@ class CaseRepository:
 
     DEFAULT_TZ = float(DEFAULT_TZ_HOURS)
 
-    def __init__(self, root_dir: Path | None = None) -> None:
+    def __init__(self, root_dir: Path | None = None,
+                 root_provider: Callable[[], Path | None] | None = None) -> None:
         # root_dir: thư mục chứa các case DB. Nếu None, repository không tự
         # liệt kê case mà chỉ truy vấn theo đường dẫn được truyền vào.
-        self._root = Path(root_dir) if root_dir else None
+        self._fixed_root = Path(root_dir) if root_dir else None
+        self._root_provider = root_provider
         # Case mở từ ngoài thư mục chuẩn (ví dụ sau khi phân tích xong) vẫn
         # phải hiện trong dashboard / danh sách cho tới khi khởi động lại.
         self._known: dict[Path, None] = {}
+
+    @property
+    def _root(self) -> Path | None:
+        """Thư mục case hiện tại (có thể đổi theo tài khoản đang đăng nhập)."""
+        if self._root_provider is None:
+            return self._fixed_root
+        try:
+            root = self._root_provider()
+        except Exception:  # noqa: BLE001 - lỗi lấy thư mục coi như chưa có
+            return None
+        return Path(root) if root else None
+
+    def clear_known(self) -> None:
+        """Xóa danh sách case mở từ bên ngoài (dùng khi đổi tài khoản)."""
+        self._known.clear()
 
     def register_case(self, path: Path,
                       tz_hours: float = DEFAULT_TZ_HOURS) -> CaseSummary | None:
@@ -529,10 +547,11 @@ class CaseRepository:
         """Nhật ký thao tác đầy đủ (cũ nhất trước) để hiển thị/kiểm tra."""
         return list(self.meta(Path(case)).get("audit") or [])
 
-    def verify_integrity(self, case: Path) -> dict:
+    def verify_integrity(self, case: Path,
+                         progress: Callable[[float], None] | None = None) -> dict:
         """Đối chiếu manifest, SHA-256 ảnh gốc và chuỗi hash audit."""
         from zalo_analyzer.core.evidence.manifest import verify_case_manifest
-        return verify_case_manifest(Path(case))
+        return verify_case_manifest(Path(case), progress=progress)
 
     def append_audit(self, case: Path, entries: list[dict]) -> None:
         """Ghi tiếp các mục audit của lần xuất vào meta case DB."""

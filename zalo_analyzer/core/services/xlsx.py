@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import zipfile
+from collections.abc import Callable
 from itertools import chain, islice
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
@@ -169,7 +170,9 @@ def _sheet_override(n: int) -> str:
 
 def write_xlsx(out: str | Path, headers, rows, *, sheet_name: str = "Messages",
                widths: list[int] | None = None, info: dict | None = None,
-               highlight_idx: int | None = None, links=None, link_idx: int | None = None) -> int:
+               highlight_idx: int | None = None, links=None, link_idx: int | None = None,
+               progress: Callable[[float], None] | None = None,
+               total_rows: int | None = None) -> int:
     """Ghi một tờ 'Messages' (tiêu đề + `rows`) và tờ 'Thông tin' (nếu có). Trả về số dòng dữ liệu.
 
     highlight_idx: chỉ số cột mà ô có nội dung sẽ được tô vàng nhạt (tin nhắn phục hồi).
@@ -208,8 +211,12 @@ def write_xlsx(out: str | Path, headers, rows, *, sheet_name: str = "Messages",
                 if len(buffer) >= 500:
                     fh.write("".join(buffer).encode("utf-8"))
                     buffer.clear()
+                    if progress is not None and total_rows:
+                        progress(min(99.0, total / total_rows * 100.0))
             if buffer:
                 fh.write("".join(buffer).encode("utf-8"))
+            if progress is not None:
+                progress(100.0)
             fh.write(b"</sheetData>")
             if total:
                 last = f"{_letters(width)}{total + 1}"

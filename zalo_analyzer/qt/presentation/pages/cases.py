@@ -5,7 +5,7 @@ trong CaseDetailPanel để dễ bảo trì và mở rộng độc lập.
 """
 from __future__ import annotations
 
-import csv
+import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,6 +28,7 @@ from ..components.table import SimpleTable
 from ..dialogs.case_close import CloseCaseDialog
 from ..dialogs.case_history import CaseHistoryDialog
 from ..dialogs.case_info import CaseInfoDialog
+from ..job_listener import QtJobListener
 from ..theme.icons import make_icon
 
 if TYPE_CHECKING:
@@ -44,12 +45,24 @@ class CasesPage(QWidget):
     case_updated = Signal(str)  # path có tên/thông tin/ghi chú thay đổi
     notify = Signal(str, str)  # (thông điệp, loại)
 
+    # MainWindow gán hàm kiểm tra quyền theo vai trò; None = không chặn (test).
+    require_permission = None
+    case_allowed = None
+
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("PageRoot")
         self._ctx = ctx
         self._cases = []
         self._current: Path | None = None
+        # Mỗi tác vụ nền có listener riêng để sự kiện không lẫn giữa các tác vụ.
+        self._history_listener = QtJobListener(self)
+        self._history_listener.event.connect(self._on_history_event)
+        self._package_listener = QtJobListener(self)
+        self._package_listener.event.connect(self._on_package_event)
+        self._list_listener = QtJobListener(self)
+        self._list_listener.event.connect(self._on_list_event)
+        self._history_name = ""
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -256,6 +269,8 @@ class CasesPage(QWidget):
 
     def _close_case(self, path: str) -> None:
         """Hỏi lý do rồi đánh dấu hồ sơ đã hoàn tất; dữ liệu giữ nguyên."""
+        if not self._allowed("edit_cases"):
+            return
         current = Path(path)
         case = next((c for c in self._cases
                      if str(c.case_path) == str(current)), None)
@@ -268,6 +283,8 @@ class CasesPage(QWidget):
                         lock_edit=values["lock_edit"])
 
     def _reopen_case(self, path: str) -> None:
+        if not self._allowed("edit_cases"):
+            return
         self._set_state(path, "active")
 
     def _set_state(self, path: str, state: str, reason: str = "",
@@ -305,6 +322,8 @@ class CasesPage(QWidget):
 
     def _edit_case(self, path: str) -> None:
         """Mở hộp thoại sửa tên, thông tin vụ việc và ghi chú của hồ sơ."""
+        if not self._allowed("edit_cases"):
+            return
         current = Path(path)
         case = next((c for c in self._cases
                      if str(c.case_path) == str(current)), None)
@@ -337,9 +356,19 @@ class CasesPage(QWidget):
                          "success")
         self.case_updated.emit(str(current))
 
+    def _allowed(self, permission: str) -> bool:
+        check = self.require_permission
+        return not callable(check) or bool(check(permission))
+
     def _export_list(self) -> None:
         """Xuất danh sách hồ sơ đang hiển thị ra CSV để lập bảng kê/báo cáo."""
+        if not self._allowed("export"):
+            return
         visible = self._visible_cases()
+        ownership = getattr(self._ctx, "case_belongs_to_account", None)
+        if callable(ownership):
+            with contextlib.suppress(Exception):
+                visible = [c for c in visible if bool(ownership(c.case_path))]
         if not visible:
             self.notify.emit("Không có hồ sơ nào đang hiển thị để xuất.",
                              "warning")
@@ -352,30 +381,46 @@ class CasesPage(QWidget):
             return
         if not path.lower().endswith(".csv"):
             path += ".csv"
-        try:
-            with open(path, "w", newline="", encoding="utf-8-sig") as fh:
-                writer = csv.writer(fh)
-                writer.writerow(["Tên", "Nền tảng", "Tin nhắn", "Phục hồi",
-                                 "Hội thoại", "Liên hệ", "Cuộc gọi",
-                                 "Trạng thái", "Ưu tiên", "Nhãn",
-                                 "Cập nhật", "Đường dẫn"])
-                for case in visible:
-                    writer.writerow([
-                        case.display_name, case.platform, case.messages,
-                        case.recovered, case.conversations, case.contacts,
-                        case.calls, case.state_label, case.priority_label,
-                        ", ".join(case.tags), case.updated_at,
-                        str(case.case_path)])
-        except OSError as exc:  # noqa: BLE001 - báo lỗi cho người dùng
-            self.notify.emit("Không xuất được danh sách: %s" % exc, "danger")
+        use = getattr(self._ctx, "use_export_list", None)
+        if use is None:
+            try:
+                from ...application.export_case_list import ExportCaseListUseCase
+                self._finish_list_export(ExportCaseListUseCase.write(visible, path))
+            except OSError as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+                self.notify.emit("Không xuất được danh sách: %s" % exc, "danger")
             return
-        self.notify.emit("Đã xuất danh sách hồ sơ: " + Path(path).name,
-                         "success")
+        self.btn_export_list.setEnabled(False)
+        try:
+            use.execute_async(visible, path, self._list_listener)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.btn_export_list.setEnabled(True)
+            self.notify.emit("Không xuất được danh sách: %s" % exc, "danger")
+
+    def _finish_list_export(self, result: dict) -> None:
+        self.btn_export_list.setEnabled(True)
+        name = Path(str((result or {}).get("path") or "")).name
+        self.notify.emit("Đã xuất danh sách hồ sơ: " + name, "success")
+
+    def _on_list_event(self, event: str, payload) -> None:
+        if event == "done":
+            self._finish_list_export(payload if isinstance(payload, dict) else {})
+        elif event == "error":
+            self.btn_export_list.setEnabled(True)
+            detail = str(payload or "").strip()
+            first = detail.splitlines()[0] if detail else "không rõ nguyên nhân"
+            self.notify.emit("Không xuất được danh sách: " + first, "danger")
+        elif event == "cancelled":
+            self.btn_export_list.setEnabled(True)
 
     def _package_case(self) -> None:
+        if not self._allowed("export"):
+            return
         path = self.detail_panel.case_path
         if not path:
             self.notify.emit("Chọn một hồ sơ trước khi xuất gói.", "warning")
+            return
+        check = getattr(self, "case_allowed", None)
+        if callable(check) and not check(path):
             return
         default = (self._ctx.paths.data_dir / "packages" /
                    (Path(path).stem + ".zalocase.zip"))
@@ -384,6 +429,23 @@ class CasesPage(QWidget):
             "Gói hồ sơ (*.zip);;Tất cả tệp (*)")
         if not out:
             return
+        use = getattr(self._ctx, "use_package", None)
+        if use is None:
+            self._package_sync(path, out)
+            return
+        self.btn_package.setEnabled(False)
+        self.btn_package.setText("Đang đóng gói…")
+        try:
+            use.execute_async(path, out, self._package_listener)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self._reset_package_button()
+            self.notify.emit("Không xuất được gói hồ sơ: %s" % exc, "danger")
+
+    def _reset_package_button(self) -> None:
+        self.btn_package.setEnabled(True)
+        self.btn_package.setText("Xuất gói hồ sơ…")
+
+    def _package_sync(self, path: str, out: str) -> None:
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             from ...application.package_case import PackageCaseUseCase
@@ -393,17 +455,46 @@ class CasesPage(QWidget):
             return
         finally:
             QApplication.restoreOverrideCursor()
+        self._finish_package(result)
+
+    def _finish_package(self, result: dict) -> None:
+        self._reset_package_button()
         self.notify.emit(
             "Đã xuất gói hồ sơ: %s (SHA-256 %s…)" % (
-                Path(result["path"]).name, result["sha256"][:16]),
+                Path(str((result or {}).get("path") or "")).name,
+                str((result or {}).get("sha256") or "")[:16]),
             "success")
 
+    def _on_package_event(self, event: str, payload) -> None:
+        if event == "done":
+            self._finish_package(payload if isinstance(payload, dict) else {})
+        elif event == "error":
+            self._reset_package_button()
+            detail = str(payload or "").strip()
+            first = detail.splitlines()[0] if detail else "không rõ nguyên nhân"
+            self.notify.emit("Không xuất được gói hồ sơ: " + first, "danger")
+        elif event == "cancelled":
+            self._reset_package_button()
+            self.notify.emit("Đã hủy đóng gói hồ sơ.", "warning")
+
     def _show_history(self, path: str) -> None:
-        """Mở lịch sử audit; kiểm tra manifest/chuỗi hash trước khi hiển thị."""
+        """Mở lịch sử audit; kiểm tra manifest/chuỗi hash chạy ở luồng nền."""
         current = Path(path)
         case = next((c for c in self._cases
                      if str(c.case_path) == str(current)), None)
-        name = case.display_name if case is not None else current.stem
+        self._history_name = (case.display_name if case is not None
+                              else current.stem)
+        use = getattr(self._ctx, "use_history", None)
+        if use is None:
+            self._history_sync(current)
+            return
+        self.notify.emit("Đang kiểm tra toàn vẹn ảnh gốc và đọc lịch sử hồ sơ…", "info")
+        try:
+            use.execute_async(current, self._history_listener)
+        except Exception as exc:  # noqa: BLE001 - báo lỗi cho người dùng
+            self.notify.emit("Không đọc được lịch sử hồ sơ: %s" % exc, "danger")
+
+    def _history_sync(self, current: Path) -> None:
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             entries = self._ctx.case_repo.audit_entries(current)
@@ -414,11 +505,29 @@ class CasesPage(QWidget):
             return
         finally:
             QApplication.restoreOverrideCursor()
-        CaseHistoryDialog(name, entries, integrity, self,
+        self._open_history(entries, integrity)
+
+    def _open_history(self, entries, integrity) -> None:
+        CaseHistoryDialog(self._history_name or "hồ sơ", list(entries),
+                          dict(integrity), self,
                           tz_hours=self._ctx.tz_hours).exec()
+
+    def _on_history_event(self, event: str, payload) -> None:
+        if event == "done":
+            data = payload if isinstance(payload, dict) else {}
+            self._open_history(list(data.get("entries") or []),
+                               dict(data.get("integrity") or {}))
+        elif event == "error":
+            detail = str(payload or "").strip()
+            first = detail.splitlines()[0] if detail else "không rõ nguyên nhân"
+            self.notify.emit("Không đọc được lịch sử hồ sơ: " + first, "danger")
+        elif event == "cancelled":
+            self.notify.emit("Đã hủy kiểm tra toàn vẹn hồ sơ.", "warning")
 
     def _delete_case(self, path: str) -> None:
         """Xác nhận rồi xóa hồ sơ đang chọn (DB + dữ liệu giải nén do app tạo)."""
+        if not self._allowed("edit_cases"):
+            return
         current = Path(path)
         case = next((c for c in self._cases
                      if str(c.case_path) == str(current)), None)

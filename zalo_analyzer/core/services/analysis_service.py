@@ -1,6 +1,8 @@
 """Pipeline: Detect -> Locate -> Parse (Normalize). Không phụ thuộc giao diện."""
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import asdict
 from pathlib import Path
 
@@ -62,6 +64,36 @@ class AnalysisService:
         self.audit = audit or AuditLog()
         self.last_source_kind = ""
 
+    def _sha256_file(self, path: Path) -> str:
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def _write_extraction_manifest(self, folder: Path, reporter: Reporter) -> None:
+        files = []
+        for p in sorted(folder.rglob("*")):
+            if p.is_file() and p.name != "extraction_manifest.json":
+                files.append({"path": str(p.relative_to(folder)).replace("\\", "/"),
+                             "sha256": self._sha256_file(p), "size": p.stat().st_size})
+        manifest = folder / "extraction_manifest.json"
+        manifest.write_text(json.dumps({"files": files}, ensure_ascii=False, indent=2), encoding="utf-8")
+        reporter.log(f"Đã lưu manifest trích xuất: {len(files)} tệp")
+
+    def _verify_extraction_manifest(self, folder: Path) -> None:
+        manifest = folder / "extraction_manifest.json"
+        if not manifest.is_file():
+            return
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        for item in data.get("files", []):
+            p = folder / item["path"]
+            if not p.is_file() or self._sha256_file(p) != item.get("sha256"):
+                raise RuntimeError(f"Tệp đã trích xuất bị thay đổi hoặc thiếu: {p}")
+
     def run(self, folder: str | Path, recover: bool = False, sink=None,
             platform_hint: str | None = None,
             base_dir: str | Path | None = None, secret: str = "") -> ParseResult:
@@ -70,6 +102,7 @@ class AnalysisService:
         folder = Path(folder)
         if not folder.is_dir():
             raise FileNotFoundError(f"Thư mục không tồn tại: {folder}")
+        self._verify_extraction_manifest(folder)
 
         with self.reporter.stage("Quét cấu trúc thư mục", 0, 5):
             self.reporter.log("Đang quét cấu trúc thư mục...")
@@ -159,6 +192,8 @@ class AnalysisService:
         if stats.selected == 0:
             raise PlatformNotFoundError("Không tìm thấy file dữ liệu Zalo nào trong file ảnh")
 
+        self._write_extraction_manifest(work, self.reporter)
+
         with self.reporter.stage("Đọc dữ liệu Zalo", 35, 88):
             result = self.run(work, recover, sink, secret=secret)
 
@@ -173,6 +208,13 @@ class AnalysisService:
                 if result.platform == "ios" and doc_prefix:
                     result.attachments.append(AttachmentSource(f"Documents/{acct.id}", archive=archive,
                                                                archive_prefix=doc_prefix))
+            if result.platform == "ios":
+                # Ảnh/video/tệp trong hộp cát ứng dụng (Documents/<uid>/image...): chưa đọc được mã tài khoản
+                # nào thì vẫn phải lấy, vì mọi LocalPath trỏ vào đây.
+                for label, prefix in collector.media_roots():
+                    if not label.startswith("Documents/"):
+                        continue
+                    result.attachments.append(AttachmentSource(label, archive=archive, archive_prefix=prefix))
             index_archive_names(collector.media_names, result.attachments, result.attachment_files)
             result.attachments, result.attachment_files = keep_used_sources(
                 result.attachments, result.attachment_files, result.referenced_names)
@@ -190,6 +232,7 @@ class AnalysisService:
         with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
             scan = extract_zalo_from_archive(reader, work, work, self.reporter,
                                              password=backup_password)
+        self._write_extraction_manifest(work, self.reporter)
         self.audit.add("itunes_backup", {
             "source": str(reader.path), "to": str(work),
             "files": len(scan.files), "domains": scan.domains,
@@ -204,8 +247,9 @@ class AnalysisService:
                         sink, secret: str) -> tuple[ParseResult, Path]:
         """Ảnh ổ cứng (NTFS thô/E01): dò ZaloData trong bảng MFT, chép DB hội thoại ra thư mục làm việc.
 
-        Chỉ DB hội thoại được chép (không giải nén cả ảnh); phần giải mã SQLCipher, giải XOR
-        và dựng hồ sơ do pipeline thường đảm nhiệm nên kết quả giống hệt nguồn dạng thư mục.
+        Chép cả thư mục `media` (ảnh/video/tệp tải về) chứ không chỉ DB: thiếu tệp thì báo cáo không kèm
+        được tệp đính kèm nào. Phần giải mã SQLCipher, giải XOR và dựng hồ sơ do pipeline thường đảm nhiệm
+        nên kết quả giống hệt nguồn dạng thư mục.
         """
         work = prepare_workdir(work_root, image, self.reporter)
         self.reporter.log(f"Ảnh ổ cứng {image.name}: đọc hệ thống tệp (NTFS/E01) để dò ZaloData…")
@@ -215,10 +259,14 @@ class AnalysisService:
             raise PlatformNotFoundError(f"Không đọc được ảnh ổ cứng {image.name}: {exc}") from exc
         try:
             with self.reporter.stage("Trích xuất dữ liệu Zalo từ ảnh ổ cứng", 0, 30):
-                tree = evidence.materialize(work)
+                # Kèm thư mục `media`: thiếu nó thì hồ sơ có 0 tệp đính kèm dù ảnh có sẵn ảnh/video/tài liệu.
+                tree = evidence.materialize(work, with_media=True)
             databases, accounts = evidence.databases, list(evidence.accounts)
+            media_files = evidence.media_copied
         finally:
             evidence.close()
+        if tree is not None:
+            self._write_extraction_manifest(tree, self.reporter)
         if tree is None or not databases:
             raise PlatformNotFoundError(
                 "Không thấy ZaloData/Database/_production/…/Core/Message trong ảnh ổ cứng")
@@ -226,6 +274,10 @@ class AnalysisService:
             "source": str(image), "to": str(tree), "databases": databases, "accounts": accounts,
         })
         self.reporter.log(f"Tìm thấy {databases} DB hội thoại của {len(accounts)} tài khoản trong ảnh")
+        if media_files:
+            self.reporter.log(f"Đã chép {media_files} tệp ảnh/tài liệu đính kèm từ thư mục media của ảnh")
+        else:
+            self.reporter.log("Ảnh không có thư mục media (ZaloData/media): báo cáo sẽ không kèm tệp đính kèm")
         with self.reporter.stage("Đọc dữ liệu Zalo", 30, 88):
             result = self.run(tree, recover, sink, secret=secret)
         self.last_source_kind = "desktop_image"
@@ -249,6 +301,7 @@ class AnalysisService:
                 with self.reporter.stage("Trích xuất ảnh sao lưu iTunes", 0, 25):
                     scan = extract_itunes_backup(source, work, self.reporter,
  password=backup_password)
+                self._write_extraction_manifest(work, self.reporter)
                 self.audit.add("itunes_backup", {
                     "source": str(source), "to": str(work),
                     "files": len(scan.files), "domains": scan.domains,
@@ -269,6 +322,7 @@ class AnalysisService:
             with self.reporter.stage("Trích xuất Android Backup", 0, 25):
                 stats = extract_android_backup(source, work, self.reporter,
  password=backup_password)
+            self._write_extraction_manifest(work, self.reporter)
             self.audit.add("android_backup", {
                 "source": str(source), "to": str(work),
                 "entries": stats["entries"], "files": stats["selected"],
@@ -291,6 +345,7 @@ class AnalysisService:
                                                      backup_password, secret)
             with self.reporter.stage("Giải nén ảnh", 0, 35):
                 folder = extract_archive(source, work_root, self.reporter)
+            self._write_extraction_manifest(folder, self.reporter)
             self.audit.add("extract", {"archive": str(source), "to": str(folder)})
             self.last_source_kind = "archive"
             with self.reporter.stage("Đọc dữ liệu Zalo", 35, 88):

@@ -51,7 +51,9 @@ class ResolveTests(unittest.TestCase):
         out = {}
         src = [AttachmentSource("Pictures/Zalo", archive=Path("/i.zip"), archive_prefix="A/Zalo")]
         index_archive_names(["A/Zalo/x/Photo.JPG", "A/other/y.jpg", "a/zalo/z.mp4"], src, out)
-        self.assertEqual(out, {"photo.jpg": (0, "x/Photo.JPG"), "z.mp4": (0, "z.mp4")})
+        # Kèm khóa theo phần gốc tên như khi quét thư mục: DB ghi "...jpg" còn đĩa giữ "...jxl" vẫn phải khớp.
+        self.assertEqual(out, {"photo.jpg": (0, "x/Photo.JPG"), "\x00stem:photo": (0, "x/Photo.JPG"),
+                                "z.mp4": (0, "z.mp4"), "\x00stem:z": (0, "z.mp4")})
 
 
 class UsedSourceTests(unittest.TestCase):

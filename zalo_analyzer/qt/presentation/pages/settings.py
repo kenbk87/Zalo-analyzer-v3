@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from zalo_analyzer.config.constants import APP_AUTHOR, APP_NAME, APP_VERSION, DEFAULT_TZ_HOURS
+from zalo_analyzer.qt.domain.auth_entities import ALL_PERMISSIONS, PERMISSION_LABELS
 
 from ..components.cards import InfoBanner, Panel
 
@@ -64,6 +65,7 @@ class SettingsPage(QWidget):
     saved = Signal()
     loginRequested = Signal()
     logoutRequested = Signal()
+    manageAccountsRequested = Signal()
 
     def __init__(self, ctx, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -146,13 +148,27 @@ class SettingsPage(QWidget):
         self.account_sub.setWordWrap(True)
         info.addWidget(self.account_lbl)
         info.addWidget(self.account_sub)
+        self.permissions_lbl = QLabel("")
+        self.permissions_lbl.setObjectName("CardCaption")
+        self.permissions_lbl.setWordWrap(True)
+        self.permissions_lbl.setVisible(False)
+        info.addWidget(self.permissions_lbl)
+        # Bí danh thường dùng trong kiểm thử / mã khác.
+        self.permissions_label = self.permissions_lbl
+        self.perm_lbl = self.permissions_lbl
+        self.rights_lbl = self.permissions_lbl
+        self.quyen_lbl = self.permissions_lbl
         row.addLayout(info, 1)
 
         self.btn_login = QPushButton("Đăng nhập")
         self.btn_login.setObjectName("PrimaryButton")
         self.btn_login.clicked.connect(self.loginRequested.emit)
+        self.btn_manage = QPushButton("Quản lý tài khoản")
+        self.btn_manage.clicked.connect(self.manageAccountsRequested.emit)
+        self.btn_manage.setVisible(False)
         self.btn_logout = QPushButton("Đăng xuất")
         self.btn_logout.clicked.connect(self.logoutRequested.emit)
+        row.addWidget(self.btn_manage)
         row.addWidget(self.btn_login)
         row.addWidget(self.btn_logout)
         panel.addLayout(row)
@@ -281,23 +297,64 @@ class SettingsPage(QWidget):
         auth = self._ctx.auth
         account = auth.current()
         signed_in = auth.signed_in
+        is_admin = bool(getattr(auth, "is_admin", False))
         if signed_in and account is not None:
             self.avatar_lbl.setText(account.initial)
             self.account_lbl.setText(account.email)
+            role_text = ""
+            role_fn = getattr(auth, "role_label", None)
+            if callable(role_fn):
+                try:
+                    role_text = str(role_fn() or "")
+                except Exception:  # noqa: BLE001 - giao diện không chết vì nhãn vai trò
+                    role_text = ""
             when = f" · đăng nhập {account.last_login[:16].replace('T', ' ')}" if account.last_login else ""
+            # Tập quyền của tài khoản đang đăng nhập (có và không có).
+            perms = set()
+            perms_fn = getattr(auth, "permissions", None)
+            if callable(perms_fn):
+                try:
+                    perms = set(perms_fn() or [])
+                except Exception:  # noqa: BLE001
+                    perms = set()
+            else:
+                for code in ALL_PERMISSIONS:
+                    checker = getattr(auth, "has_permission", None)
+                    if callable(checker):
+                        try:
+                            if checker(code):
+                                perms.add(code)
+                        except Exception:  # noqa: BLE001
+                            pass
+            granted_labels = [PERMISSION_LABELS.get(code, code) for code in ALL_PERMISSIONS
+                              if code in perms]
+            denied_labels = [PERMISSION_LABELS.get(code, code) for code in ALL_PERMISSIONS
+                             if code not in perms]
+            granted_lines = ["  ✓ " + label for label in granted_labels] if granted_labels else ["  (không có)"]
+            denied_lines = ["  ✗ " + label for label in denied_labels] if denied_labels else ["  (không có)"]
+            permissions_text = ("Quyền được cấp:\n" + "\n".join(granted_lines)
+                                + "\n\nChưa được cấp:\n" + "\n".join(denied_lines))
+            self.permissions_lbl.setText(permissions_text)
+            self.permissions_lbl.setVisible(True)
             self.account_sub.setText(
-                "Đã đăng nhập. Bạn có thể xuất Word / Excel / CSV và tạo báo cáo .docx."
+                "Đã đăng nhập."
+                + (f" Vai trò: {role_text}." if role_text else "")
+                + " Quyền thao tác theo vai trò được quản trị viên gán."
                 + when)
             self.btn_login.setVisible(False)
             self.btn_logout.setVisible(True)
+            self.btn_manage.setVisible(is_admin)
         else:
             self.avatar_lbl.setText("?")
             self.account_lbl.setText("Chưa đăng nhập")
             self.account_sub.setText(
                 "Đăng nhập để xuất dữ liệu ra Word / Excel / CSV và tạo báo cáo .docx. "
                 "Chưa đăng nhập vẫn xem được toàn bộ dữ liệu đã phân tích.")
+            self.permissions_lbl.setText("")
+            self.permissions_lbl.setVisible(False)
             self.btn_login.setVisible(True)
             self.btn_logout.setVisible(False)
+            self.btn_manage.setVisible(False)
             if not auth.is_configured():
                 self.account_sub.setText(
                     (auth.config_hint() or "Chưa cấu hình Firebase")
